@@ -1,7 +1,11 @@
 import { createEffect, createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { t } from '../i18n';
 import type { AppConfig } from '../api/client';
-import { fetchOpenCodeGoModels, type OpenCodeGoModel } from '../api/opencodeGo';
+import {
+  fetchOpenCodeGoModels,
+  fetchOpenRouterModels,
+  type LlmModelOption,
+} from '../api/llmModels';
 import { createConfigTab } from '../state/configTab';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -157,10 +161,11 @@ export const LlmPage: Component = () => {
   const [validationError, setValidationError] = createSignal<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
   const [selectedPreset, setSelectedPreset] = createSignal<PresetKey | null>(null);
-  const [openCodeGoModels, setOpenCodeGoModels] = createSignal<OpenCodeGoModel[]>([]);
-  const [openCodeGoModelsLoading, setOpenCodeGoModelsLoading] = createSignal(false);
-  const [openCodeGoModelsLoaded, setOpenCodeGoModelsLoaded] = createSignal(false);
-  const [openCodeGoModelsError, setOpenCodeGoModelsError] = createSignal<string | null>(null);
+  const [modelCatalog, setModelCatalog] = createSignal<LlmModelOption[]>([]);
+  const [modelCatalogLoading, setModelCatalogLoading] = createSignal(false);
+  const [modelCatalogLoadedFor, setModelCatalogLoadedFor] = createSignal<PresetKey | null>(null);
+  const [modelCatalogError, setModelCatalogError] = createSignal<string | null>(null);
+  const [modelSearchQuery, setModelSearchQuery] = createSignal('');
   const providerLinks = createMemo(() => {
     const key = selectedPreset();
     return key ? getProviderLinks(key) : undefined;
@@ -168,26 +173,59 @@ export const LlmPage: Component = () => {
 
   const isOpenCodeGo = () =>
     tab.form.llm_base_url.trim().toLowerCase().startsWith('https://opencode.ai/inference/go/');
+  const isOpenRouter = () =>
+    tab.form.llm_base_url.trim().toLowerCase().startsWith('https://openrouter.ai/api/v1');
+  const modelCatalogProvider = (): PresetKey | null =>
+    isOpenCodeGo() ? 'opencode_go' : isOpenRouter() ? 'openrouter' : null;
+  const modelCatalogHint = () => modelCatalogProvider() === 'openrouter'
+    ? (t('llmModelsOpenRouterHint') as string)
+    : (t('llmModelsSourceHint') as string);
+  const openRouterApiKey = () => {
+    const key = tab.form.llm_api_key.trim();
+    return key && !key.includes('*') ? key : undefined;
+  };
 
-  const loadOpenCodeGoModels = async () => {
-    setOpenCodeGoModelsLoading(true);
-    setOpenCodeGoModelsError(null);
+  let modelCatalogRequestId = 0;
+  const loadModelCatalog = async () => {
+    const providerKey = modelCatalogProvider();
+    if (!providerKey) return;
+    const requestId = ++modelCatalogRequestId;
+    if (modelCatalogLoadedFor() !== providerKey) setModelCatalog([]);
+    setModelCatalogLoading(true);
+    setModelCatalogError(null);
     try {
-      setOpenCodeGoModels(await fetchOpenCodeGoModels());
-      setOpenCodeGoModelsLoaded(true);
+      const models = providerKey === 'openrouter'
+        ? await fetchOpenRouterModels(openRouterApiKey())
+        : await fetchOpenCodeGoModels();
+      if (requestId === modelCatalogRequestId && modelCatalogProvider() === providerKey) {
+        setModelCatalog(models);
+        setModelCatalogLoadedFor(providerKey);
+      }
     } catch (error) {
-      setOpenCodeGoModelsError(error instanceof Error ? error.message : String(error));
-      setOpenCodeGoModelsLoaded(true);
+      if (requestId === modelCatalogRequestId && modelCatalogProvider() === providerKey) {
+        setModelCatalogError(error instanceof Error ? error.message : String(error));
+        setModelCatalogLoadedFor(providerKey);
+      }
     } finally {
-      setOpenCodeGoModelsLoading(false);
+      if (requestId === modelCatalogRequestId) setModelCatalogLoading(false);
     }
   };
 
   createEffect(() => {
-    if (!tab.loading() && isOpenCodeGo() && !openCodeGoModelsLoaded()) {
-      void loadOpenCodeGoModels();
+    const providerKey = modelCatalogProvider();
+    if (!tab.loading() && providerKey && modelCatalogLoadedFor() !== providerKey) {
+      void loadModelCatalog();
     }
   });
+
+  const visibleModels = () => {
+    const providerKey = modelCatalogProvider();
+    if (!providerKey || modelCatalogLoadedFor() !== providerKey) return [];
+    const query = modelSearchQuery().trim().toLocaleLowerCase();
+    return modelCatalog().filter((model) =>
+      !query || model.name.toLocaleLowerCase().includes(query) || model.id.toLocaleLowerCase().includes(query),
+    );
+  };
 
   createEffect(() => {
     void tab.form.llm_api_key;
@@ -221,8 +259,9 @@ export const LlmPage: Component = () => {
     tab.setForm('llm_model', preset.llm_model);
     setSelectedPreset(key);
     setAdvancedOpen(preset.advanced);
-    setOpenCodeGoModelsLoaded(false);
-    setOpenCodeGoModelsError(null);
+    setModelCatalogLoadedFor(null);
+    setModelCatalogError(null);
+    setModelSearchQuery('');
   };
 
   const handleSave = async () => {
@@ -339,46 +378,66 @@ export const LlmPage: Component = () => {
                 value={tab.form.llm_model}
                 onInput={(event) => tab.setForm('llm_model', event.currentTarget.value)}
               />
-              <Show when={isOpenCodeGo()}>
+              <Show when={modelCatalogProvider()}>
                 <div class="sm:col-span-2 flex flex-col gap-2">
                   <div class="flex flex-wrap items-center gap-3">
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={openCodeGoModelsLoading()}
-                      onClick={() => void loadOpenCodeGoModels()}
+                      disabled={modelCatalogLoading()}
+                      onClick={() => void loadModelCatalog()}
                     >
-                      {openCodeGoModelsLoading()
+                      {modelCatalogLoading()
                         ? (t('llmModelsLoading') as string)
                         : (t('llmModelsRefresh') as string)}
                     </Button>
                     <span class="text-xs text-[var(--color-text-muted)]">
-                      {t('llmModelsSourceHint') as string}
+                      {modelCatalogHint()}
                     </span>
                   </div>
-                  <Show when={openCodeGoModelsError()}>
-                    <p class="m-0 text-xs text-red-400" role="alert">{openCodeGoModelsError()}</p>
+                  <Show when={modelCatalogError()}>
+                    <p class="m-0 text-xs text-red-400" role="alert">{modelCatalogError()}</p>
                   </Show>
-                  <Show when={openCodeGoModels().length > 0}>
+                  <Show when={modelCatalog().length > 0 && modelCatalogLoadedFor() === modelCatalogProvider()}>
+                    <label class="flex flex-col gap-1.5 text-[0.8rem] text-[var(--color-text-secondary)]">
+                      {t('llmModelsSearch') as string}
+                      <input
+                        type="search"
+                        class="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-input)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none focus:border-[var(--color-border-accent)]"
+                        placeholder={t('llmModelsSearchPlaceholder') as string}
+                        value={modelSearchQuery()}
+                        onInput={(event) => setModelSearchQuery(event.currentTarget.value)}
+                      />
+                    </label>
                     <label class="flex flex-col gap-1.5 text-[0.8rem] text-[var(--color-text-secondary)]">
                       {t('llmModelsFromApi') as string}
                       <select
                         class="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-input)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none focus:border-[var(--color-border-accent)]"
-                        value={openCodeGoModels().some((model) => model.id === tab.form.llm_model)
+                        value={visibleModels().some((model) => model.id === tab.form.llm_model)
                           ? tab.form.llm_model
                           : ''}
                         onChange={(event) => {
-                          if (event.currentTarget.value) {
-                            tab.setForm('llm_model', event.currentTarget.value);
+                          const model = visibleModels().find((item) => item.id === event.currentTarget.value);
+                          if (!model) return;
+                          tab.setForm('llm_model', model.id);
+                          if (model.supportsTools !== undefined) {
+                            tab.setForm('llm_supports_tools', model.supportsTools);
                           }
+                          if (model.supportsVision !== undefined) {
+                            tab.setForm('llm_supports_vision', model.supportsVision);
+                          }
+                          setModelSearchQuery('');
                         }}
                       >
                         <option value="">{t('llmModelsChoose') as string}</option>
-                        <For each={openCodeGoModels()}>
+                        <For each={visibleModels()}>
                           {(model) => <option value={model.id}>{model.name} ({model.id})</option>}
                         </For>
                       </select>
                     </label>
+                    <Show when={visibleModels().length === 0}>
+                      <p class="m-0 text-xs text-[var(--color-text-muted)]">{t('llmModelsNoMatches') as string}</p>
+                    </Show>
                   </Show>
                 </div>
               </Show>
