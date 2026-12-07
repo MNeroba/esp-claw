@@ -193,6 +193,7 @@ static esp_err_t claw_core_llm_ensure_runtime_locked(claw_core_handle_t core,
 
 esp_err_t claw_core_llm_chat_messages(claw_core_handle_t core,
                                       const char *system_prompt,
+                                      const char *session_id,
                                       cJSON *messages,
                                       const char *tools_json,
                                       claw_core_llm_response_t *out_response,
@@ -217,6 +218,7 @@ esp_err_t claw_core_llm_chat_messages(claw_core_handle_t core,
     request.system_prompt = system_prompt;
     request.messages = messages;
     request.tools_json = tools_json;
+    request.session_id = session_id;
     request.abort_flag = &core->inflight_abort;
 
 #if CLAW_CORE_LOG_FULL_LLM_REQUEST

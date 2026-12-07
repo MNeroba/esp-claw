@@ -526,9 +526,16 @@ static esp_err_t app_cap_register_im_tg(const app_claw_config_t *config,
                         }),
                         TAG, "Failed to set Telegram attachment config");
 
-    if (config->tg_bot_token[0]) {
+    if (config->tg_bot_token[0] && config->tg_admin_user_id[0]) {
+        esp_err_t err = cap_im_tg_set_admin_user_id(config->tg_admin_user_id);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Telegram disabled: admin User ID must be a positive numeric ID");
+            return ESP_OK;
+        }
         ESP_RETURN_ON_ERROR(cap_im_tg_set_token(config->tg_bot_token),
                             TAG, "Failed to set Telegram bot token");
+    } else if (config->tg_bot_token[0]) {
+        ESP_LOGW(TAG, "Telegram disabled: configure the admin User ID to enable it");
     }
 
     return ESP_OK;

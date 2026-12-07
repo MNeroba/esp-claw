@@ -1,8 +1,7 @@
-export type Lang = "en" | "zh-cn";
+export type Lang = "en";
 
 export const SITE_LOCALES: { id: Lang; label: string }[] = [
   { id: "en", label: "English" },
-  { id: "zh-cn", label: "中文" },
 ];
 
 export function localeHref(lang: Lang, pagePath: string): string {
@@ -13,5 +12,5 @@ export function localeHref(lang: Lang, pagePath: string): string {
 }
 
 export function htmlLangAttribute(lang: Lang): string {
-  return lang === "zh-cn" ? "zh-CN" : "en";
+  return lang;
 }

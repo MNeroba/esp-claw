@@ -24,29 +24,10 @@ typedef struct {
 } http_server_wifi_status_t;
 
 typedef struct {
-    bool active;
-    bool configured;
-    bool completed;
-    bool persisted;
-    char session_key[64];
-    char status[32];
-    char message[160];
-    char qr_data_url[256];
-    char account_id[64];
-    char user_id[96];
-    char token[256];
-    char base_url[160];
-} http_server_wechat_login_status_t;
-
-typedef struct {
     esp_err_t (*load_config)(app_config_t *config);
     esp_err_t (*save_config)(const app_config_t *config);
     esp_err_t (*get_wifi_status)(http_server_wifi_status_t *status);
     esp_err_t (*restart_device)(void);
-    esp_err_t (*wechat_login_start)(const char *account_id, bool force);
-    esp_err_t (*wechat_login_get_status)(http_server_wechat_login_status_t *status);
-    esp_err_t (*wechat_login_cancel)(void);
-    esp_err_t (*wechat_login_mark_persisted)(void);
 } http_server_services_t;
 
 typedef struct {

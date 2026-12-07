@@ -15,7 +15,7 @@
  * prefix so that the resulting URLs are `/en/foo` rather than `//en/foo`.
  *
  * `locale` is extracted from the file URL path segment immediately after
- * `content/docs/`, e.g. `.../content/docs/zh-cn/...` → `zh-cn`.
+ * `content/docs/`, e.g. `.../content/docs/en/...` → `en`.
  *
  * Node types handled
  * ──────────────────

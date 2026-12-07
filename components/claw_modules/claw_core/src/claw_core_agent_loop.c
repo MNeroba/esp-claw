@@ -303,6 +303,7 @@ void claw_core_agent_loop_task(void *arg)
             claw_core_control_set_phase(core, CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP);
             err = claw_core_llm_chat_messages(core,
                                               system_prompt,
+                                              request.view.session_id,
                                               messages,
                                               tools_json,
                                               &llm_response,

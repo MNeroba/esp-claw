@@ -1,6 +1,7 @@
-import { createEffect, createMemo, createSignal, Show, type Component } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { t } from '../i18n';
 import type { AppConfig } from '../api/client';
+import { fetchOpenCodeGoModels, type OpenCodeGoModel } from '../api/opencodeGo';
 import { createConfigTab } from '../state/configTab';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -14,17 +15,7 @@ import { LabelLink } from '../components/ui/LabelLink';
 import { getProviderLinks } from '../constants/externalLinks';
 import { pushToast } from '../state/toast';
 
-type PresetKey =
-  | 'openai'
-  | 'bailian'
-  | 'deepseek'
-  | 'anthropic'
-  | 'kimi_global'
-  | 'kimi_cn'
-  | 'minimax_global'
-  | 'minimax_cn'
-  | 'anthropic_compatible'
-  | 'openai_compatible';
+type PresetKey = 'opencode_go' | 'openrouter' | 'openai_compatible';
 
 type ProviderPreset = {
   llm_backend_type: string;
@@ -42,109 +33,31 @@ type ProviderPreset = {
 };
 
 const PROVIDER_PRESETS: Record<PresetKey, ProviderPreset> = {
-  openai: {
-    llm_backend_type: 'openai_responses',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.openai.com/v1',
-    llm_auth_type: 'bearer',
-    llm_max_tokens_field: 'max_output_tokens',
-    llm_reasoning_effort: 'medium',
-    llm_default_image_max_bytes: '524288',
-    llm_supports_tools: true,
-    llm_supports_vision: true,
-    llm_image_remote_url_only: false,
-    llm_model: 'gpt-5.6-sol',
-    advanced: false,
-  },
-  bailian: {
+  opencode_go: {
     llm_backend_type: 'openai_compatible',
     llm_endpoint_provider: 'static',
-    llm_base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    llm_base_url: 'https://opencode.ai/inference/go/openai/v1',
     llm_auth_type: 'bearer',
     llm_max_tokens_field: 'max_tokens',
-    llm_default_image_max_bytes: '524288',
-    llm_supports_tools: true,
-    llm_supports_vision: true,
-    llm_image_remote_url_only: false,
-    llm_model: 'qwen3.6-plus',
-    advanced: false,
-  },
-  deepseek: {
-    llm_backend_type: 'openai_compatible',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.deepseek.com',
-    llm_auth_type: 'bearer',
-    llm_max_tokens_field: 'max_completion_tokens',
+    llm_reasoning_effort: 'max',
     llm_default_image_max_bytes: '524288',
     llm_supports_tools: true,
     llm_supports_vision: false,
     llm_image_remote_url_only: false,
-    llm_model: 'deepseek-v4-pro',
+    llm_model: 'deepseek-v4.1-flash',
     advanced: false,
   },
-  anthropic: {
-    llm_backend_type: 'anthropic_compatible',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.anthropic.com/v1',
-    llm_auth_type: 'api-key',
-    llm_max_tokens_field: 'max_tokens',
-    llm_default_image_max_bytes: '524288',
-    llm_supports_tools: true,
-    llm_supports_vision: true,
-    llm_image_remote_url_only: false,
-    llm_model: 'claude-sonnet-4-6',
-    advanced: false,
-  },
-  kimi_global: {
+  openrouter: {
     llm_backend_type: 'openai_compatible',
     llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.moonshot.ai/v1',
+    llm_base_url: 'https://openrouter.ai/api/v1',
     llm_auth_type: 'bearer',
-    llm_max_tokens_field: 'max_completion_tokens',
-    llm_default_image_max_bytes: '524288',
-    llm_supports_tools: true,
-    llm_supports_vision: true,
-    llm_image_remote_url_only: false,
-    llm_model: 'kimi-k2.6',
-    advanced: false,
-  },
-  kimi_cn: {
-    llm_backend_type: 'openai_compatible',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.moonshot.cn/v1',
-    llm_auth_type: 'bearer',
-    llm_max_tokens_field: 'max_completion_tokens',
-    llm_default_image_max_bytes: '524288',
-    llm_supports_tools: true,
-    llm_supports_vision: true,
-    llm_image_remote_url_only: false,
-    llm_model: 'kimi-k2.6',
-    advanced: false,
-  },
-  minimax_global: {
-    llm_backend_type: 'anthropic_compatible',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.minimax.io/anthropic/v1',
-    llm_auth_type: 'api-key',
     llm_max_tokens_field: 'max_tokens',
     llm_default_image_max_bytes: '524288',
     llm_supports_tools: true,
-    llm_supports_vision: true,
+    llm_supports_vision: false,
     llm_image_remote_url_only: false,
-    llm_model: 'MiniMax-M3',
-    advanced: false,
-  },
-  minimax_cn: {
-    llm_backend_type: 'anthropic_compatible',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.minimaxi.com/anthropic/v1',
-    llm_auth_type: 'api-key',
-    llm_max_tokens_field: 'max_tokens',
-    llm_default_image_max_bytes: '524288',
-    llm_supports_tools: true,
-    llm_supports_vision: true,
-    llm_image_remote_url_only: false,
-    llm_model: 'MiniMax-M3',
+    llm_model: 'deepseek/deepseek-v4.1-flash',
     advanced: false,
   },
   openai_compatible: {
@@ -160,32 +73,12 @@ const PROVIDER_PRESETS: Record<PresetKey, ProviderPreset> = {
     llm_model: 'gpt-5.4',
     advanced: true,
   },
-  anthropic_compatible: {
-    llm_backend_type: 'anthropic_compatible',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.anthropic.com/v1',
-    llm_auth_type: 'api-key',
-    llm_max_tokens_field: 'max_tokens',
-    llm_default_image_max_bytes: '524288',
-    llm_supports_tools: true,
-    llm_supports_vision: true,
-    llm_image_remote_url_only: false,
-    llm_model: 'claude-sonnet-4-6',
-    advanced: true,
-  },
 };
 
 const PRESET_BUTTONS: PresetKey[] = [
-  'openai',
-  'bailian',
-  'deepseek',
-  'anthropic',
-  'kimi_global',
-  'kimi_cn',
-  'minimax_global',
-  'minimax_cn',
+  'opencode_go',
+  'openrouter',
   'openai_compatible',
-  'anthropic_compatible',
 ];
 
 type LlmForm = {
@@ -215,26 +108,12 @@ function parseBool(value: string | undefined): boolean {
 
 function presetLabel(key: PresetKey): string {
   switch (key) {
-    case 'openai':
-      return t('llmProviderOpenai') as string;
-    case 'bailian':
-      return t('setupLlmProviderBailian') as string;
-    case 'deepseek':
-      return t('llmProviderDeepSeek') as string;
-    case 'anthropic':
-      return t('llmProviderAnthropic') as string;
-    case 'kimi_global':
-      return t('llmProviderKimiGlobal') as string;
-    case 'kimi_cn':
-      return t('llmProviderKimiCn') as string;
-    case 'minimax_global':
-      return t('llmProviderMinimaxGlobal') as string;
-    case 'minimax_cn':
-      return t('llmProviderMinimaxCn') as string;
+    case 'opencode_go':
+      return t('llmProviderOpenCodeGo') as string;
+    case 'openrouter':
+      return t('llmProviderOpenRouter') as string;
     case 'openai_compatible':
       return t('llmProviderOpenaiCompatible') as string;
-    case 'anthropic_compatible':
-      return t('llmProviderAnthropicCompatible') as string;
   }
 }
 
@@ -278,9 +157,36 @@ export const LlmPage: Component = () => {
   const [validationError, setValidationError] = createSignal<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
   const [selectedPreset, setSelectedPreset] = createSignal<PresetKey | null>(null);
+  const [openCodeGoModels, setOpenCodeGoModels] = createSignal<OpenCodeGoModel[]>([]);
+  const [openCodeGoModelsLoading, setOpenCodeGoModelsLoading] = createSignal(false);
+  const [openCodeGoModelsLoaded, setOpenCodeGoModelsLoaded] = createSignal(false);
+  const [openCodeGoModelsError, setOpenCodeGoModelsError] = createSignal<string | null>(null);
   const providerLinks = createMemo(() => {
     const key = selectedPreset();
     return key ? getProviderLinks(key) : undefined;
+  });
+
+  const isOpenCodeGo = () =>
+    tab.form.llm_base_url.trim().toLowerCase().startsWith('https://opencode.ai/inference/go/');
+
+  const loadOpenCodeGoModels = async () => {
+    setOpenCodeGoModelsLoading(true);
+    setOpenCodeGoModelsError(null);
+    try {
+      setOpenCodeGoModels(await fetchOpenCodeGoModels());
+      setOpenCodeGoModelsLoaded(true);
+    } catch (error) {
+      setOpenCodeGoModelsError(error instanceof Error ? error.message : String(error));
+      setOpenCodeGoModelsLoaded(true);
+    } finally {
+      setOpenCodeGoModelsLoading(false);
+    }
+  };
+
+  createEffect(() => {
+    if (!tab.loading() && isOpenCodeGo() && !openCodeGoModelsLoaded()) {
+      void loadOpenCodeGoModels();
+    }
   });
 
   createEffect(() => {
@@ -315,6 +221,8 @@ export const LlmPage: Component = () => {
     tab.setForm('llm_model', preset.llm_model);
     setSelectedPreset(key);
     setAdvancedOpen(preset.advanced);
+    setOpenCodeGoModelsLoaded(false);
+    setOpenCodeGoModelsError(null);
   };
 
   const handleSave = async () => {
@@ -431,6 +339,49 @@ export const LlmPage: Component = () => {
                 value={tab.form.llm_model}
                 onInput={(event) => tab.setForm('llm_model', event.currentTarget.value)}
               />
+              <Show when={isOpenCodeGo()}>
+                <div class="sm:col-span-2 flex flex-col gap-2">
+                  <div class="flex flex-wrap items-center gap-3">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={openCodeGoModelsLoading()}
+                      onClick={() => void loadOpenCodeGoModels()}
+                    >
+                      {openCodeGoModelsLoading()
+                        ? (t('llmModelsLoading') as string)
+                        : (t('llmModelsRefresh') as string)}
+                    </Button>
+                    <span class="text-xs text-[var(--color-text-muted)]">
+                      {t('llmModelsSourceHint') as string}
+                    </span>
+                  </div>
+                  <Show when={openCodeGoModelsError()}>
+                    <p class="m-0 text-xs text-red-400" role="alert">{openCodeGoModelsError()}</p>
+                  </Show>
+                  <Show when={openCodeGoModels().length > 0}>
+                    <label class="flex flex-col gap-1.5 text-[0.8rem] text-[var(--color-text-secondary)]">
+                      {t('llmModelsFromApi') as string}
+                      <select
+                        class="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-input)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none focus:border-[var(--color-border-accent)]"
+                        value={openCodeGoModels().some((model) => model.id === tab.form.llm_model)
+                          ? tab.form.llm_model
+                          : ''}
+                        onChange={(event) => {
+                          if (event.currentTarget.value) {
+                            tab.setForm('llm_model', event.currentTarget.value);
+                          }
+                        }}
+                      >
+                        <option value="">{t('llmModelsChoose') as string}</option>
+                        <For each={openCodeGoModels()}>
+                          {(model) => <option value={model.id}>{model.name} ({model.id})</option>}
+                        </For>
+                      </select>
+                    </label>
+                  </Show>
+                </div>
+              </Show>
               <TextInput
                 label={t('llmMaxTokens')}
                 placeholder={t('llmMaxTokensPlaceholder') as string}

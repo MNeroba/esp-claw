@@ -1,21 +1,16 @@
 import { For, type Component } from 'solid-js';
 import type { AppConfig } from '../../api/client';
-import {
-  BOCHA_API_KEY_URL,
-  BRAVE_API_KEY_URL,
-  TAVILY_API_KEY_URL,
-} from '../../constants/externalLinks';
+import { BRAVE_API_KEY_URL, TAVILY_API_KEY_URL } from '../../constants/externalLinks';
 import { t } from '../../i18n';
 import { SelectInput, TextInput } from '../ui/FormField';
 import { LabelLink } from '../ui/LabelLink';
 
 export type SearchConfig = Pick<
   AppConfig,
-  'search_provider' | 'search_bocha_key' | 'search_tavily_key' | 'search_brave_key'
+  'search_provider' | 'search_tavily_key' | 'search_brave_key'
 >;
 
 const SEARCH_KEYS = [
-  { field: 'search_bocha_key', label: 'webreqBochaKey', url: BOCHA_API_KEY_URL },
   { field: 'search_tavily_key', label: 'webreqTavilyKey', url: TAVILY_API_KEY_URL },
   { field: 'search_brave_key', label: 'webreqBraveKey', url: BRAVE_API_KEY_URL },
 ] as const;
@@ -31,7 +26,6 @@ export const SearchFields: Component<{
       value={props.form.search_provider}
       onChange={(event) => props.onChange('search_provider', event.currentTarget.value)}
     >
-      <option value="bocha">Bocha</option>
       <option value="tavily">Tavily</option>
       <option value="brave">Brave Search</option>
     </SelectInput>

@@ -262,13 +262,13 @@ router --last                      # last match stats
 
     ```sh
     router --emit-message --source-cap <source_cap> --channel <channel> --chat-id <chat_id> --text <text...>
-    # router --emit-message --source-cap qq_gateway --channel qq --chat-id 123456 --text hello world
+    # router --emit-message --source-cap tg_gateway --channel telegram --chat-id 123456789 --text hello world
     ```
 
     | Arg | Meaning | Example |
     |------|------|------|
-    | `source_cap` | Source capability name | `qq_gateway` |
-    | `channel` | Source channel | `qq` |
+    | `source_cap` | Source capability name | `tg_gateway` |
+    | `channel` | Source channel | `telegram` |
     | `chat_id` | Chat id (group / topic, etc.) | `123456` |
     | `text...` | Message text (spaces allowed; words concatenate) | `hello world` |
 

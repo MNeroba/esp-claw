@@ -55,6 +55,7 @@ typedef struct {
     uint32_t timeout_ms;
     uint32_t max_tokens;
     size_t image_max_bytes;
+    bool opencode_go;
 } claw_llm_backend_config_t;
 
 typedef struct {
@@ -92,6 +93,7 @@ typedef struct {
     const char *system_prompt;
     cJSON *messages;
     const char *tools_json;
+    const char *session_id;
     volatile bool *abort_flag;
 } claw_llm_chat_request_t;
 

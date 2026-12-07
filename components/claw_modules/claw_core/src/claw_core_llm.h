@@ -33,6 +33,7 @@ esp_err_t claw_core_llm_init(const claw_core_llm_config_t *config,
                              char **out_error_message);
 esp_err_t claw_core_llm_chat_messages(claw_core_handle_t core,
                                       const char *system_prompt,
+                                      const char *session_id,
                                       cJSON *messages,
                                       const char *tools_json,
                                       claw_core_llm_response_t *out_response,

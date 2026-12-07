@@ -15,7 +15,7 @@ import ClawAnimationRaw from "@/assets/logos/claw-animation.svg?raw";
 import ClawAnimationUrl from "@/assets/logos/claw-animation.svg?url";
 
 export function getStaticPaths() {
-  return [{ params: { lang: "en" } }, { params: { lang: "zh-cn" } }];
+  return [{ params: { lang: "en" } }];
 }
 
 const { lang } = Astro.params as { lang: Lang };

@@ -2,30 +2,24 @@ import {
   For,
   Show,
   batch,
+  createEffect,
   createMemo,
   createSignal,
   Match,
-  onCleanup,
   onMount,
   Switch,
   type Component,
 } from 'solid-js';
 import { createStore } from 'solid-js/store';
-import { generate } from 'lean-qr';
-import type { AppConfig, WechatLoginStatus } from '../api/client';
-import {
-  cancelWechatLogin,
-  diffConfigPatch,
-  pollWechatLoginStatus,
-  startWechatLogin,
-} from '../api/client';
+import type { AppConfig } from '../api/client';
+import { fetchOpenCodeGoModels, type OpenCodeGoModel } from '../api/opencodeGo';
+import { diffConfigPatch } from '../api/client';
 import { LanguageSwitcher } from '../components/layout/LanguageSwitcher';
 import { Banner } from '../components/ui/Banner';
 import { Button } from '../components/ui/Button';
 import { TextInput } from '../components/ui/FormField';
 import { LabelLink } from '../components/ui/LabelLink';
 import { getProviderLinks } from '../constants/externalLinks';
-import { WECHAT_DEFAULT_BASE_URL, WECHAT_DEFAULT_CDN_BASE_URL } from '../constants/wechat';
 import { SearchFields, type SearchConfig } from '../components/system/SearchFields';
 import { t } from '../i18n';
 import { appConfig, ensureConfigGroups, saveConfig, configGeneration } from '../state/config';
@@ -47,18 +41,9 @@ type SetupWizardPageProps = {
   onRestartRequest: (targetTab: TabId) => void;
 };
 
-type ProviderKey =
-  | 'openai'
-  | 'bailian'
-  | 'deepseek'
-  | 'anthropic'
-  | 'kimi_global'
-  | 'kimi_cn'
-  | 'minimax_global'
-  | 'minimax_cn'
-  | 'openai_compatible'
-  | 'anthropic_compatible';
-type PlatformId = 'wechat' | 'feishu' | 'qq' | 'telegram';
+type ProviderKey = 'opencode_go' | 'openrouter' | 'openai_compatible';
+type PlatformId = 'telegram';
+
 
 type LlmForm = {
   llm_api_key: string;
@@ -78,16 +63,10 @@ type LlmForm = {
 };
 
 type ImForm = {
-  wechat_token: string;
-  wechat_base_url: string;
-  wechat_cdn_base_url: string;
-  wechat_account_id: string;
-  qq_app_id: string;
-  qq_app_secret: string;
-  feishu_app_id: string;
-  feishu_app_secret: string;
   tg_bot_token: string;
+  tg_admin_user_id: string;
 };
+
 
 type SearchForm = SearchConfig & {
   search_http_allowlist: string;
@@ -108,102 +87,30 @@ type ProviderPreset = {
 };
 
 const PROVIDER_PRESETS: Record<ProviderKey, ProviderPreset> = {
-  openai: {
-    llm_backend_type: 'openai_responses',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.openai.com/v1',
-    llm_auth_type: 'bearer',
-    llm_default_image_max_bytes: '524288',
-    llm_max_tokens_field: 'max_output_tokens',
-    llm_reasoning_effort: 'medium',
-    llm_supports_tools: 'true',
-    llm_supports_vision: 'true',
-    llm_image_remote_url_only: 'false',
-    llm_model: 'gpt-5.6-sol',
-  },
-  bailian: {
+  opencode_go: {
     llm_backend_type: 'openai_compatible',
     llm_endpoint_provider: 'static',
-    llm_base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    llm_base_url: 'https://opencode.ai/inference/go/openai/v1',
     llm_auth_type: 'bearer',
     llm_default_image_max_bytes: '524288',
     llm_max_tokens_field: 'max_tokens',
-    llm_supports_tools: 'true',
-    llm_supports_vision: 'true',
-    llm_image_remote_url_only: 'false',
-    llm_model: 'qwen3.6-plus',
-  },
-  deepseek: {
-    llm_backend_type: 'openai_compatible',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.deepseek.com',
-    llm_auth_type: 'bearer',
-    llm_default_image_max_bytes: '524288',
-    llm_max_tokens_field: 'max_completion_tokens',
+    llm_reasoning_effort: 'max',
     llm_supports_tools: 'true',
     llm_supports_vision: 'false',
     llm_image_remote_url_only: 'false',
-    llm_model: 'deepseek-v4-pro',
+    llm_model: 'deepseek-v4.1-flash',
   },
-  anthropic: {
-    llm_backend_type: 'anthropic_compatible',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.anthropic.com/v1',
-    llm_auth_type: 'api-key',
-    llm_default_image_max_bytes: '524288',
-    llm_max_tokens_field: 'max_tokens',
-    llm_supports_tools: 'true',
-    llm_supports_vision: 'true',
-    llm_image_remote_url_only: 'false',
-    llm_model: 'claude-sonnet-4-6',
-  },
-  kimi_global: {
+  openrouter: {
     llm_backend_type: 'openai_compatible',
     llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.moonshot.ai/v1',
+    llm_base_url: 'https://openrouter.ai/api/v1',
     llm_auth_type: 'bearer',
-    llm_default_image_max_bytes: '524288',
-    llm_max_tokens_field: 'max_completion_tokens',
-    llm_supports_tools: 'true',
-    llm_supports_vision: 'true',
-    llm_image_remote_url_only: 'false',
-    llm_model: 'kimi-k2.6',
-  },
-  kimi_cn: {
-    llm_backend_type: 'openai_compatible',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.moonshot.cn/v1',
-    llm_auth_type: 'bearer',
-    llm_default_image_max_bytes: '524288',
-    llm_max_tokens_field: 'max_completion_tokens',
-    llm_supports_tools: 'true',
-    llm_supports_vision: 'true',
-    llm_image_remote_url_only: 'false',
-    llm_model: 'kimi-k2.6',
-  },
-  minimax_global: {
-    llm_backend_type: 'anthropic_compatible',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.minimax.io/anthropic/v1',
-    llm_auth_type: 'api-key',
     llm_default_image_max_bytes: '524288',
     llm_max_tokens_field: 'max_tokens',
     llm_supports_tools: 'true',
-    llm_supports_vision: 'true',
+    llm_supports_vision: 'false',
     llm_image_remote_url_only: 'false',
-    llm_model: 'MiniMax-M3',
-  },
-  minimax_cn: {
-    llm_backend_type: 'anthropic_compatible',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.minimaxi.com/anthropic/v1',
-    llm_auth_type: 'api-key',
-    llm_default_image_max_bytes: '524288',
-    llm_max_tokens_field: 'max_tokens',
-    llm_supports_tools: 'true',
-    llm_supports_vision: 'true',
-    llm_image_remote_url_only: 'false',
-    llm_model: 'MiniMax-M3',
+    llm_model: 'deepseek/deepseek-v4.1-flash',
   },
   openai_compatible: {
     llm_backend_type: 'openai_compatible',
@@ -217,34 +124,10 @@ const PROVIDER_PRESETS: Record<ProviderKey, ProviderPreset> = {
     llm_image_remote_url_only: 'false',
     llm_model: 'gpt-5.4',
   },
-  anthropic_compatible: {
-    llm_backend_type: 'anthropic_compatible',
-    llm_endpoint_provider: 'static',
-    llm_base_url: 'https://api.anthropic.com/v1',
-    llm_auth_type: 'api-key',
-    llm_default_image_max_bytes: '524288',
-    llm_max_tokens_field: 'max_tokens',
-    llm_supports_tools: 'true',
-    llm_supports_vision: 'true',
-    llm_image_remote_url_only: 'false',
-    llm_model: 'claude-sonnet-4-6',
-  },
 };
 
-const PRESET_BUTTONS: ProviderKey[] = [
-  'openai',
-  'bailian',
-  'deepseek',
-  'anthropic',
-  'kimi_global',
-  'kimi_cn',
-  'minimax_global',
-  'minimax_cn',
-  'openai_compatible',
-  'anthropic_compatible',
-];
-
-const PLATFORM_ORDER: PlatformId[] = ['wechat', 'feishu', 'qq', 'telegram'];
+const PRESET_BUTTONS: ProviderKey[] = ['opencode_go', 'openrouter', 'openai_compatible'];
+const PLATFORM_ORDER: PlatformId[] = ['telegram'];
 
 function llmFromConfig(config: Partial<AppConfig>): LlmForm {
   return {
@@ -267,22 +150,14 @@ function llmFromConfig(config: Partial<AppConfig>): LlmForm {
 
 function imFromConfig(config: Partial<AppConfig>): ImForm {
   return {
-    wechat_token: config.wechat_token ?? '',
-    wechat_base_url: config.wechat_base_url ?? '',
-    wechat_cdn_base_url: config.wechat_cdn_base_url ?? '',
-    wechat_account_id: config.wechat_account_id ?? '',
-    qq_app_id: config.qq_app_id ?? '',
-    qq_app_secret: config.qq_app_secret ?? '',
-    feishu_app_id: config.feishu_app_id ?? '',
-    feishu_app_secret: config.feishu_app_secret ?? '',
     tg_bot_token: config.tg_bot_token ?? '',
+    tg_admin_user_id: config.tg_admin_user_id ?? '',
   };
 }
 
 function searchFromConfig(config: Partial<AppConfig>): SearchForm {
   return {
     search_provider: config.search_provider ?? 'tavily',
-    search_bocha_key: config.search_bocha_key ?? '',
     search_brave_key: config.search_brave_key ?? '',
     search_tavily_key: config.search_tavily_key ?? '',
     search_http_allowlist: config.search_http_allowlist ?? '',
@@ -310,22 +185,14 @@ function llmToPatch(form: LlmForm): Partial<AppConfig> {
 
 function imToPatch(form: ImForm): Partial<AppConfig> {
   return {
-    wechat_token: form.wechat_token,
-    wechat_base_url: form.wechat_base_url.trim(),
-    wechat_cdn_base_url: form.wechat_cdn_base_url.trim(),
-    wechat_account_id: form.wechat_account_id.trim(),
-    qq_app_id: form.qq_app_id.trim(),
-    qq_app_secret: form.qq_app_secret,
-    feishu_app_id: form.feishu_app_id.trim(),
-    feishu_app_secret: form.feishu_app_secret,
     tg_bot_token: form.tg_bot_token.trim(),
+    tg_admin_user_id: form.tg_admin_user_id.trim(),
   };
 }
 
 function searchToPatch(form: SearchForm): Partial<AppConfig> {
   return {
     search_provider: form.search_provider,
-    search_bocha_key: form.search_bocha_key.trim(),
     search_brave_key: form.search_brave_key.trim(),
     search_tavily_key: form.search_tavily_key.trim(),
     search_http_allowlist: form.search_http_allowlist.trim(),
@@ -333,237 +200,32 @@ function searchToPatch(form: SearchForm): Partial<AppConfig> {
 }
 
 function isAdvancedProvider(key: ProviderKey): boolean {
-  return key === 'openai_compatible' || key === 'anthropic_compatible';
+  return key === 'openai_compatible';
 }
 
 function providerLabel(key: ProviderKey): string {
   switch (key) {
-    case 'openai':
-      return t('llmProviderOpenai') as string;
-    case 'bailian':
-      return t('setupLlmProviderBailian') as string;
-    case 'deepseek':
-      return t('llmProviderDeepSeek') as string;
-    case 'anthropic':
-      return t('llmProviderAnthropic') as string;
-    case 'kimi_global':
-      return t('llmProviderKimiGlobal') as string;
-    case 'kimi_cn':
-      return t('llmProviderKimiCn') as string;
-    case 'minimax_global':
-      return t('llmProviderMinimaxGlobal') as string;
-    case 'minimax_cn':
-      return t('llmProviderMinimaxCn') as string;
+    case 'opencode_go':
+      return t('llmProviderOpenCodeGo') as string;
+    case 'openrouter':
+      return t('llmProviderOpenRouter') as string;
     case 'openai_compatible':
       return t('llmProviderOpenaiCompatible') as string;
-    case 'anthropic_compatible':
-      return t('llmProviderAnthropicCompatible') as string;
   }
 }
 
 function selectedPlatformsFromForm(form: ImForm): PlatformId[] {
-  const out: PlatformId[] = [];
-  if (isWechatConfiguredLikeIm(form)) {
-    out.push('wechat');
-  }
-  if (form.feishu_app_id.trim() || form.feishu_app_secret.trim()) out.push('feishu');
-  if (form.qq_app_id.trim() || form.qq_app_secret.trim()) out.push('qq');
-  if (form.tg_bot_token.trim()) out.push('telegram');
-  return out;
+  return form.tg_bot_token.trim() || form.tg_admin_user_id.trim() ? ['telegram'] : [];
 }
 
-function platformLabel(id: PlatformId): string {
-  switch (id) {
-    case 'wechat':
-      return t('imWechatTitle') as string;
-    case 'feishu':
-      return t('imFeishuTitle') as string;
-    case 'qq':
-      return t('imQqTitle') as string;
-    case 'telegram':
-      return t('imTelegramTitle') as string;
-  }
-}
-
-function isWechatConfiguredLikeIm(form: ImForm): boolean {
-  const token = form.wechat_token.trim();
-  const baseUrl = form.wechat_base_url.trim();
-  const cdnBaseUrl = form.wechat_cdn_base_url.trim();
-  const accountId = form.wechat_account_id.trim();
-  const normalizedAccountId = accountId.toLowerCase();
-
-  const onlyDefaultPrefill =
-    !token && !!baseUrl && !!cdnBaseUrl && (!accountId || normalizedAccountId === 'default');
-
-  if (onlyDefaultPrefill) return false;
-  return !!token || !!accountId;
-}
-
-function isHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
+function platformLabel(_id: PlatformId): string {
+  return t('imTelegramTitle') as string;
 }
 
 function isTelegramToken(value: string): boolean {
   return /^\d+:[A-Za-z0-9_-]{20,}$/.test(value);
 }
 
-const WechatWizardPanel: Component<{
-  configured: boolean;
-  accountId: string;
-  onConfigured: (data: WechatLoginStatus) => void;
-}> = (props) => {
-  const [status, setStatus] = createSignal<WechatLoginStatus | null>(null);
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-  let canvasRef: HTMLCanvasElement | undefined;
-  let pollTimer: ReturnType<typeof setTimeout> | null = null;
-
-  const stopPolling = () => {
-    if (pollTimer) {
-      clearTimeout(pollTimer);
-      pollTimer = null;
-    }
-  };
-
-  const renderQr = (data?: string) => {
-    if (!canvasRef) return;
-    if (!data) {
-      canvasRef.getContext('2d')?.clearRect(0, 0, canvasRef.width, canvasRef.height);
-      return;
-    }
-    try {
-      generate(data).toCanvas(canvasRef);
-    } catch {
-      /* ignore render errors */
-    }
-  };
-
-  const applyStatus = (data: WechatLoginStatus) => {
-    setStatus(data);
-    setError(null);
-    renderQr(data.qr_data_url);
-    if (data.completed && data.token) {
-      stopPolling();
-      props.onConfigured(data);
-    }
-  };
-
-  const poll = async () => {
-    try {
-      const data = await pollWechatLoginStatus();
-      applyStatus(data);
-      if (data.active && !data.completed) {
-        pollTimer = setTimeout(poll, 1500);
-      }
-    } catch (err) {
-      setError((err as Error).message);
-      stopPolling();
-    }
-  };
-
-  onMount(() => {
-    void poll();
-  });
-
-  onCleanup(stopPolling);
-
-  const startLogin = async () => {
-    setBusy(true);
-    setError(null);
-    stopPolling();
-    try {
-      const data = await startWechatLogin('', true);
-      applyStatus(data);
-      pollTimer = setTimeout(poll, 1000);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const cancelLogin = async () => {
-    setBusy(true);
-    setError(null);
-    stopPolling();
-    try {
-      await cancelWechatLogin();
-      setStatus({ status: 'cancelled', message: t('wechatLoginCancelledMsg') as string });
-      renderQr('');
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const statusText = () => {
-    const s = status()?.status;
-    return s ? (t('wechatLoginStatusPrefix') as string) + s : (t('wechatLoginStatus') as string);
-  };
-
-  return (
-    <div class="flex flex-col gap-4 mt-4">
-      <Show
-        when={!props.configured}
-        fallback={
-          <Banner kind="success">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span>{t('setupWechatConfigured')}</span>
-              <span class="font-mono text-[0.8rem] text-[var(--color-text-primary)]">
-                AccountID: {props.accountId || (t('sysInfoNone') as string)}
-              </span>
-            </div>
-          </Banner>
-        }
-      >
-        <>
-          <div class="flex items-center justify-between gap-3 flex-wrap">
-            <p class="text-[0.82rem] text-[var(--color-text-muted)] m-0">{statusText()}</p>
-            <div class="flex gap-2">
-              <Button size="sm" variant="secondary" onClick={startLogin} disabled={busy()}>
-                {t('wechatLoginGenerate')}
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={cancelLogin}
-                disabled={busy() || !status()?.active}
-              >
-                {t('wechatLoginCancel')}
-              </Button>
-            </div>
-          </div>
-
-          <Banner kind="error" message={error() ?? undefined} />
-
-          <Show when={status()?.qr_data_url}>
-            <div class="flex flex-col items-center gap-2 py-2">
-              <canvas
-                ref={canvasRef}
-                class="block w-full max-w-[200px] rounded-xl bg-white p-2.5"
-                style={{ 'image-rendering': 'pixelated' }}
-              />
-              <a
-                href={status()!.qr_data_url!}
-                target="_blank"
-                rel="noopener noreferrer"
-                class="text-[0.82rem] text-[var(--color-accent-soft)] hover:underline"
-              >
-                {t('wechatLoginOpenLink')}
-              </a>
-            </div>
-          </Show>
-        </>
-      </Show>
-    </div>
-  );
-};
 
 export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
   const [step, setStep] = createSignal(0);
@@ -573,10 +235,12 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
   const [llmForm, setLlmForm] = createStore<LlmForm>(llmFromConfig({}));
   const [imForm, setImForm] = createStore<ImForm>(imFromConfig({}));
   const [searchForm, setSearchForm] = createStore<SearchForm>(searchFromConfig({}));
-  const [provider, setProvider] = createSignal<ProviderKey>('openai');
+  const [provider, setProvider] = createSignal<ProviderKey>('opencode_go');
+  const [openCodeGoModels, setOpenCodeGoModels] = createSignal<OpenCodeGoModel[]>([]);
+  const [openCodeGoModelsLoading, setOpenCodeGoModelsLoading] = createSignal(false);
+  const [openCodeGoModelsLoaded, setOpenCodeGoModelsLoaded] = createSignal(false);
+  const [openCodeGoModelsError, setOpenCodeGoModelsError] = createSignal<string | null>(null);
   const [selectedPlatforms, setSelectedPlatforms] = createSignal<PlatformId[]>([]);
-  const [wechatAdvancedOpen, setWechatAdvancedOpen] = createSignal(false);
-  const isWechatConfigured = createMemo(() => isWechatConfiguredLikeIm(imForm));
 
   let llmBaseline: Partial<AppConfig> = {};
   let imBaseline: Partial<AppConfig> = {};
@@ -603,6 +267,14 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
         const config = appConfig();
         const nextLlm = llmFromConfig(config);
         const nextIm = imFromConfig(config);
+        const baseUrl = nextLlm.llm_base_url.trim().toLowerCase();
+        setProvider(
+          baseUrl.startsWith('https://opencode.ai/inference/go/')
+            ? 'opencode_go'
+            : baseUrl.startsWith('https://openrouter.ai/api/v1')
+              ? 'openrouter'
+              : 'openai_compatible',
+        );
         const hasAnyLlmConfig = [
           nextLlm.llm_api_key,
           nextLlm.llm_model,
@@ -616,15 +288,9 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
         llmBaseline = llmToPatch(nextLlm);
         imBaseline = imToPatch(nextIm);
         searchBaseline = searchToPatch(nextSearch);
-        // Keep the stored baseline so repaired URLs are saved with this step.
-        setImForm('wechat_base_url', nextIm.wechat_base_url.trim() || WECHAT_DEFAULT_BASE_URL);
-        setImForm('wechat_cdn_base_url', nextIm.wechat_cdn_base_url.trim() || WECHAT_DEFAULT_CDN_BASE_URL);
         setSelectedPlatforms(selectedPlatformsFromForm(nextIm));
-        setWechatAdvancedOpen(
-          !!(nextIm.wechat_token || nextIm.wechat_base_url || nextIm.wechat_account_id),
-        );
         if (!hasAnyLlmConfig) {
-          applyPreset('openai');
+          applyPreset('opencode_go');
         }
       });
     } catch (err) {
@@ -645,6 +311,28 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
     PLATFORM_ORDER.filter((id) => !selectedPlatforms().includes(id)),
   );
   const providerLinks = createMemo(() => getProviderLinks(provider()));
+  const isOpenCodeGo = () =>
+    llmForm.llm_base_url.trim().toLowerCase().startsWith('https://opencode.ai/inference/go/');
+
+  const loadOpenCodeGoModels = async () => {
+    setOpenCodeGoModelsLoading(true);
+    setOpenCodeGoModelsError(null);
+    try {
+      setOpenCodeGoModels(await fetchOpenCodeGoModels());
+      setOpenCodeGoModelsLoaded(true);
+    } catch (error) {
+      setOpenCodeGoModelsError(error instanceof Error ? error.message : String(error));
+      setOpenCodeGoModelsLoaded(true);
+    } finally {
+      setOpenCodeGoModelsLoading(false);
+    }
+  };
+
+  createEffect(() => {
+    if (isOpenCodeGo() && !openCodeGoModelsLoaded()) {
+      void loadOpenCodeGoModels();
+    }
+  });
 
   const applyPreset = (key: ProviderKey) => {
     const preset = PROVIDER_PRESETS[key];
@@ -660,6 +348,8 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
     setLlmForm('llm_supports_vision', preset.llm_supports_vision);
     setLlmForm('llm_image_remote_url_only', preset.llm_image_remote_url_only);
     setLlmForm('llm_model', preset.llm_model);
+    setOpenCodeGoModelsLoaded(false);
+    setOpenCodeGoModelsError(null);
   };
 
   const next = () => setStep((value) => Math.min(value + 1, steps().length - 1));
@@ -728,93 +418,21 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
     });
   };
 
-  const validatePlatform = (label: string, fields: Array<[string, string]>) => {
-    const hasAny = fields.some(([value]) => value.trim().length > 0);
-    if (!hasAny) return null;
-    const missing = fields.filter(([value]) => value.trim().length === 0).map(([, name]) => name);
-    if (missing.length === 0) return null;
-    return (t('imValidationIncompletePlatform') as string)
-      .replace('{platform}', label)
-      .replace('{fields}', missing.join(' / '));
-  };
 
   const saveIm = async () => {
-    const selected = new Set(selectedPlatforms());
-    const message =
-      (selected.has('wechat')
-        ? (() => {
-            if (!isWechatConfiguredLikeIm(imForm)) {
-              return t('setupWechatLoginRequired') as string;
-            }
-
-            const token = imForm.wechat_token.trim();
-            const baseUrl = imForm.wechat_base_url.trim();
-            const cdnBaseUrl = imForm.wechat_cdn_base_url.trim();
-            const accountId = imForm.wechat_account_id.trim();
-            const normalizedAccountId = accountId.toLowerCase();
-
-            const onlyDefaultPrefill =
-              !token &&
-              !!baseUrl &&
-              !!cdnBaseUrl &&
-              (!accountId || normalizedAccountId === 'default');
-
-            if (onlyDefaultPrefill) return null;
-
-            const startedConfig = !!token || !!accountId;
-            if (!startedConfig) return null;
-
-            const missing = [
-              !token ? (t('wechatToken') as string) : null,
-              !baseUrl ? (t('wechatBaseUrl') as string) : null,
-              !cdnBaseUrl ? (t('wechatCdnBaseUrl') as string) : null,
-              !accountId ? (t('wechatAccountId') as string) : null,
-            ].filter((value): value is string => !!value);
-
-            if (missing.length > 0) {
-              return (t('imValidationIncompletePlatform') as string)
-                .replace('{platform}', t('imWechatTitle') as string)
-                .replace('{fields}', missing.join(' / '));
-            }
-
-            if (!isHttpUrl(baseUrl)) {
-              return (t('imValidationInvalidField') as string)
-                .replace('{platform}', t('imWechatTitle') as string)
-                .replace('{field}', t('wechatBaseUrl') as string);
-            }
-
-            if (!isHttpUrl(cdnBaseUrl)) {
-              return (t('imValidationInvalidField') as string)
-                .replace('{platform}', t('imWechatTitle') as string)
-                .replace('{field}', t('wechatCdnBaseUrl') as string);
-            }
-
-            return null;
-          })()
-        : null) ??
-      (selected.has('qq')
-        ? validatePlatform(t('imQqTitle') as string, [
-            [imForm.qq_app_id, t('qqAppId') as string],
-            [imForm.qq_app_secret, t('qqAppSecret') as string],
-          ])
-        : null) ??
-      (selected.has('feishu')
-        ? validatePlatform(t('imFeishuTitle') as string, [
-            [imForm.feishu_app_id, t('feishuAppId') as string],
-            [imForm.feishu_app_secret, t('feishuAppSecret') as string],
-          ])
-        : null) ??
-      (selected.has('telegram')
-        ? (validatePlatform(t('imTelegramTitle') as string, [
-            [imForm.tg_bot_token, t('tgBotToken') as string],
-          ]) ??
-          (imForm.tg_bot_token.trim() !== imBaseline.tg_bot_token &&
-          !isTelegramToken(imForm.tg_bot_token.trim())
+    const token = imForm.tg_bot_token.trim();
+    const adminId = imForm.tg_admin_user_id.trim();
+    const message = token && !adminId
+      ? (t('tgAdminUserIdRequired') as string)
+      : adminId && !token
+        ? (t('tgBotTokenRequired') as string)
+        : adminId && !/^[1-9]\d{0,19}$/.test(adminId)
+          ? (t('tgAdminUserIdInvalid') as string)
+          : token && token !== imBaseline.tg_bot_token && !isTelegramToken(token)
             ? (t('imValidationInvalidField') as string)
                 .replace('{platform}', t('imTelegramTitle') as string)
                 .replace('{field}', t('tgBotToken') as string)
-            : null))
-        : null);
+            : null;
 
     if (message) {
       setError(message);
@@ -836,158 +454,40 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
   };
 
   const addPlatform = (id: PlatformId) => {
-    setSelectedPlatforms((prev) => [...prev, id]);
+    setSelectedPlatforms((prev) => (prev.includes(id) ? prev : [...prev, id]));
   };
 
   const clearPlatform = (id: PlatformId) => {
     setSelectedPlatforms((prev) => prev.filter((item) => item !== id));
-    if (id === 'wechat') {
-      setImForm('wechat_token', '');
-      setImForm('wechat_base_url', WECHAT_DEFAULT_BASE_URL);
-      setImForm('wechat_cdn_base_url', WECHAT_DEFAULT_CDN_BASE_URL);
-      setImForm('wechat_account_id', '');
-    } else if (id === 'feishu') {
-      setImForm('feishu_app_id', '');
-      setImForm('feishu_app_secret', '');
-    } else if (id === 'qq') {
-      setImForm('qq_app_id', '');
-      setImForm('qq_app_secret', '');
-    } else {
-      setImForm('tg_bot_token', '');
-    }
-  };
-
-  const onWechatLoginComplete = (data: WechatLoginStatus) => {
-    batch(() => {
-      if (data.token) setImForm('wechat_token', data.token);
-      setImForm('wechat_base_url', data.base_url?.trim() || WECHAT_DEFAULT_BASE_URL);
-      if (data.account_id) setImForm('wechat_account_id', data.account_id);
-      if (!imForm.wechat_cdn_base_url.trim()) {
-        setImForm('wechat_cdn_base_url', WECHAT_DEFAULT_CDN_BASE_URL);
-      }
-    });
-    setWechatAdvancedOpen(true);
-    pushToast(t('imWechatCredsFilled') as string, 'info', 6000);
+    setImForm('tg_bot_token', '');
+    setImForm('tg_admin_user_id', '');
   };
 
   const renderPlatformCard = (id: PlatformId) => (
     <div class="rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-white/[0.02] overflow-hidden">
-      {/* Card header */}
       <div class="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--color-border-subtle)] bg-white/[0.015]">
-        <h3 class="m-0 text-[0.9rem] font-semibold text-[var(--color-text-primary)]">
-          {platformLabel(id)}
-        </h3>
+        <h3 class="m-0 text-[0.9rem] font-semibold text-[var(--color-text-primary)]">{platformLabel(id)}</h3>
         <Button variant="danger-ghost" size="sm" onClick={() => clearPlatform(id)}>
           {t('setupImRemove')}
         </Button>
       </div>
-
-      {/* Card body */}
       <div class="p-5">
-        <Show when={id === 'wechat'}>
-          <Banner kind="info" message={t('wechatLoginNote') as string} />
-          <WechatWizardPanel
-            configured={isWechatConfigured()}
-            accountId={imForm.wechat_account_id.trim()}
-            onConfigured={onWechatLoginComplete}
+        <div class="grid gap-4 sm:grid-cols-2">
+          <TextInput
+            type="password"
+            label={t('tgBotToken')}
+            value={imForm.tg_bot_token}
+            onInput={(event) => setImForm('tg_bot_token', event.currentTarget.value)}
           />
-          {/* Collapsible advanced credentials */}
-          <div class="mt-4 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] overflow-hidden">
-            <button
-              type="button"
-              class="w-full flex items-center justify-between px-4 py-2.5 text-[0.8rem] font-medium text-[var(--color-text-secondary)] hover:bg-white/[0.04] transition text-left"
-              onClick={() => setWechatAdvancedOpen((v) => !v)}
-            >
-              <span>{t('imAdvancedSettings')}</span>
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                class={`h-3.5 w-3.5 text-[var(--color-text-muted)] transition-transform duration-150 ${wechatAdvancedOpen() ? 'rotate-180' : ''}`}
-                aria-hidden="true"
-              >
-                <polyline points="6 9 12 15 18 9" />
-              </svg>
-            </button>
-            <Show when={wechatAdvancedOpen()}>
-              <div class="border-t border-[var(--color-border-subtle)] px-4 pt-4 pb-5 grid gap-4 sm:grid-cols-2">
-                <TextInput
-                  type="password"
-                  label={t('wechatToken')}
-                  value={imForm.wechat_token}
-                  onInput={(e) => setImForm('wechat_token', e.currentTarget.value)}
-                />
-                <TextInput
-                  label={t('wechatAccountId')}
-                  placeholder={t('wechatAccountIdPlaceholder') as string}
-                  value={imForm.wechat_account_id}
-                  onInput={(e) => setImForm('wechat_account_id', e.currentTarget.value)}
-                />
-                <TextInput
-                  type="url"
-                  label={t('wechatBaseUrl')}
-                  placeholder={t('wechatBaseUrlPlaceholder') as string}
-                  value={imForm.wechat_base_url}
-                  readOnly
-                />
-                <TextInput
-                  type="url"
-                  label={t('wechatCdnBaseUrl')}
-                  placeholder={t('wechatCdnBaseUrlPlaceholder') as string}
-                  value={imForm.wechat_cdn_base_url}
-                  readOnly
-                />
-              </div>
-            </Show>
-          </div>
-        </Show>
-
-        <Show when={id === 'feishu'}>
-          <div class="grid gap-4 sm:grid-cols-2">
-            <TextInput
-              label={t('feishuAppId')}
-              value={imForm.feishu_app_id}
-              onInput={(event) => setImForm('feishu_app_id', event.currentTarget.value)}
-            />
-            <TextInput
-              type="password"
-              label={t('feishuAppSecret')}
-              value={imForm.feishu_app_secret}
-              onInput={(event) => setImForm('feishu_app_secret', event.currentTarget.value)}
-            />
-          </div>
-        </Show>
-
-        <Show when={id === 'qq'}>
-          <div class="grid gap-4 sm:grid-cols-2">
-            <TextInput
-              label={t('qqAppId')}
-              value={imForm.qq_app_id}
-              onInput={(event) => setImForm('qq_app_id', event.currentTarget.value)}
-            />
-            <TextInput
-              type="password"
-              label={t('qqAppSecret')}
-              value={imForm.qq_app_secret}
-              onInput={(event) => setImForm('qq_app_secret', event.currentTarget.value)}
-            />
-          </div>
-        </Show>
-
-        <Show when={id === 'telegram'}>
-          <div class="grid gap-4 sm:grid-cols-2">
-            <TextInput
-              type="password"
-              label={t('tgBotToken')}
-              value={imForm.tg_bot_token}
-              onInput={(event) => setImForm('tg_bot_token', event.currentTarget.value)}
-            />
-          </div>
-        </Show>
+          <TextInput
+            type="text"
+            label={t('tgAdminUserId')}
+            placeholder="123456789"
+            value={imForm.tg_admin_user_id}
+            onInput={(event) => setImForm('tg_admin_user_id', event.currentTarget.value)}
+          />
+        </div>
+        <p class="mt-3 text-xs leading-relaxed text-[var(--color-text-muted)]">{t('tgAdminUserIdHint')}</p>
       </div>
     </div>
   );
@@ -1095,6 +595,49 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
                       value={llmForm.llm_model}
                       onInput={(event) => setLlmForm('llm_model', event.currentTarget.value)}
                     />
+                    <Show when={isOpenCodeGo()}>
+                      <div class="sm:col-span-2 flex flex-col gap-2">
+                        <div class="flex flex-wrap items-center gap-3">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={openCodeGoModelsLoading()}
+                            onClick={() => void loadOpenCodeGoModels()}
+                          >
+                            {openCodeGoModelsLoading()
+                              ? (t('llmModelsLoading') as string)
+                              : (t('llmModelsRefresh') as string)}
+                          </Button>
+                          <span class="text-xs text-[var(--color-text-muted)]">
+                            {t('llmModelsSourceHint') as string}
+                          </span>
+                        </div>
+                        <Show when={openCodeGoModelsError()}>
+                          <p class="m-0 text-xs text-red-400" role="alert">{openCodeGoModelsError()}</p>
+                        </Show>
+                        <Show when={openCodeGoModels().length > 0}>
+                          <label class="flex flex-col gap-1.5 text-[0.8rem] text-[var(--color-text-secondary)]">
+                            {t('llmModelsFromApi') as string}
+                            <select
+                              class="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-input)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none focus:border-[var(--color-border-accent)]"
+                              value={openCodeGoModels().some((model) => model.id === llmForm.llm_model)
+                                ? llmForm.llm_model
+                                : ''}
+                              onChange={(event) => {
+                                if (event.currentTarget.value) {
+                                  setLlmForm('llm_model', event.currentTarget.value);
+                                }
+                              }}
+                            >
+                              <option value="">{t('llmModelsChoose') as string}</option>
+                              <For each={openCodeGoModels()}>
+                                {(model) => <option value={model.id}>{model.name} ({model.id})</option>}
+                              </For>
+                            </select>
+                          </label>
+                        </Show>
+                      </div>
+                    </Show>
                     <TextInput
                       type="password"
                       label={
@@ -1113,7 +656,7 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
                       onInput={(event) => setLlmForm('llm_api_key', event.currentTarget.value)}
                     />
 
-                    <Show when={provider() === 'openai'}>
+                    <Show when={provider() === 'opencode_go'}>
                       <TextInput
                         label={t('llmReasoningEffort')}
                         placeholder={t('llmReasoningEffortPlaceholder') as string}

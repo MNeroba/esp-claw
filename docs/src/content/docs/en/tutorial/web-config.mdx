@@ -87,7 +87,7 @@ For easier onboarding, ESP-Claw includes presets for common LLM providers. For t
 ESP-Claw also supports custom LLM providers. Currently, ESP-Claw supports two backend types: OpenAI-compatible API and Anthropic-compatible API.
 You need to provide Base URL manually, and configure fields like Max Tokens field name if required by the provider.
 
-ESP-Claw recommends models at least comparable to `gpt-5.4`, `qwen3.6-plus`, `deepseek-v4-pro`, and `claude-sonnet-4-6` to unlock its full potential.
+This fork offers OpenCode Go, OpenRouter, and OpenAI-compatible API presets. OpenCode Go can retrieve the current list of available chat models from its model-list API.
 If you use other models, tune LLM advanced options such as “supports vision input” to match the model capabilities.
 
 <Aside type="tip" title="Pay attention to Base URL format">
@@ -113,44 +113,17 @@ If you use other models, tune LLM advanced options such as “supports vision in
 
 </Aside>
 
-### IM Settings <RestartBadge />
+### Telegram Settings <RestartBadge />
 
-The IM settings page lets you connect or adjust different instant messaging platforms, including WeChat, QQ, Feishu, Telegram, and more.
+Telegram is the only supported messaging platform in this fork. Create a bot with [@BotFather](https://t.me/botfather), then enter its Bot Token and the administrator's numeric Telegram User ID.
 
-#### WeChat
-
-To enable WeChat, click “Generate QR” and scan it with WeChat “Scan” to complete setup. Save and restart for changes to take effect.
-
-WeChat Base URL and CDN Base URL in Advanced settings usually do not need changes. Default values are:
-
-```text
-https://ilinkai.weixin.qq.com # WeChat Base URL
-https://novac2c.cdn.weixin.qq.com/c2c # WeChat CDN Base URL
-```
-
-#### QQ
-
-To enable QQ, create a QQ bot on [QQ Open Platform](https://q.qq.com/qqbot/openclaw/login.html), then fill App ID and App Secret in the corresponding fields.
-Save and restart for changes to take effect.
-
-#### Feishu
-
-To enable Feishu, create a Feishu bot app on [Feishu Open Platform - Create Feishu Agent App](https://open.feishu.cn/page/launcher?from=backend_oneclick), then fill App ID and App Secret in the corresponding fields.
-Save and restart for changes to take effect.
-
-Note: Lark international edition is not supported yet.
-
-#### Telegram
-
-To enable Telegram, chat with [@botfather](https://t.me/botfather) in Telegram app, create a bot, and obtain Bot Token. Then fill the Bot Token field.
-Save and restart for changes to take effect.
+The bot accepts private messages only when the sender ID matches the configured administrator. Other users, group chats, and outgoing messages to other chats are blocked. Both fields are required to enable Telegram; leave both empty to disable it. Save and restart for changes to take effect.
 
 ### Network & Search Settings
 
-ESP-Claw can connect to Bocha, Brave, or Tavily search APIs to retrieve online resources during runtime; it can also issue HTTP requests (GET/POST/...) for real-time online access.
+This fork connects to Brave Search or Tavily for online resources; it can also issue HTTP requests (GET/POST/...) for real-time online access.
 
 **Search provider and API key**: only the selected provider's key is shown; switching providers preserves other keys. Select a provider and enter its key, then save and restart. Missing keys or failed requests do not trigger a provider switch.
-- Bocha API Key: obtain one from the [Bocha console](https://open.bochaai.com/).
 - Brave Search API Key: Brave Search API Key, see [Brave API docs](https://api-dashboard.search.brave.com/documentation/guides/authentication).
 - Tavily API Key: Tavily API Key, see [Tavily API docs](https://docs.tavily.com/documentation/quickstart).
 
@@ -184,7 +157,7 @@ Lua Modules Management controls whether Lua modules **translated from IDF low-le
 ## File Management
 
 The Web configuration page provides simple file management, so you can browse and read/write filesystem files directly without going through LLM.
-For ESP-Claw runtime filesystem structure, see [Filesystem layout](@lang/reference-project/boot-and-runtime#文件系统).
+For ESP-Claw runtime filesystem structure, see [Filesystem layout](@lang/reference-project/boot-and-runtime#filesystem-layout).
 
 By default, File Management is read-only. Write actions are enabled only after turning on “Admin Mode” (Dev Mode).
 After enabling “Admin Mode”, you can manually add Skills, edit automation rules, modify Lua scripts, and more.

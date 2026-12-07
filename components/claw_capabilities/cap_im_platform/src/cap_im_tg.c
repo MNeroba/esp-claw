@@ -70,6 +70,7 @@ typedef struct {
 
 typedef struct {
     char bot_token[192];
+    char admin_user_id[32];
     char attachment_root_dir[128];
     size_t max_inbound_file_bytes;
     bool enable_inbound_attachments;
@@ -95,6 +96,33 @@ static void cap_im_tg_init_defaults(void)
     s_tg.enable_inbound_attachments = false;
     s_tg.next_update_id = 0;
     s_tg_initialized = true;
+}
+
+static bool cap_im_tg_admin_user_id_is_valid(const char *user_id)
+{
+    if (!user_id || !user_id[0] || user_id[0] == '0' || strlen(user_id) > 20) {
+        return false;
+    }
+
+    for (const char *cursor = user_id; *cursor; ++cursor) {
+        if (*cursor < '0' || *cursor > '9') {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static bool cap_im_tg_is_allowed_chat_id(const char *chat_id)
+{
+    return chat_id && s_tg.admin_user_id[0] && strcmp(chat_id, s_tg.admin_user_id) == 0;
+}
+
+static bool cap_im_tg_is_authorized_private_message(const char *sender_id, const char *chat_id)
+{
+    return sender_id && chat_id &&
+           cap_im_tg_is_allowed_chat_id(sender_id) &&
+           strcmp(chat_id, sender_id) == 0;
 }
 
 static int64_t cap_im_tg_now_ms(void)
@@ -656,6 +684,11 @@ static void cap_im_tg_handle_update(cJSON *update_json)
     }
     snprintf(message_id, sizeof(message_id), "%" PRId64, (int64_t)message_id_json->valuedouble);
 
+    if (!cap_im_tg_is_authorized_private_message(sender_id, chat_id)) {
+        ESP_LOGW(TAG, "Ignored Telegram message from non-admin or non-private chat");
+        return;
+    }
+
     caption = cJSON_GetStringValue(cJSON_GetObjectItem(message_json, "caption"));
     photo_json = cap_im_tg_select_best_photo(message_json);
     if (s_tg.enable_inbound_attachments && photo_json) {
@@ -1090,6 +1123,11 @@ static esp_err_t cap_im_tg_send_media(const char *chat_id,
     const char *method = is_image ? "sendPhoto" : "sendDocument";
     const char *field_name = is_image ? "photo" : "document";
 
+    if (!cap_im_tg_is_allowed_chat_id(chat_id)) {
+        ESP_LOGW(TAG, "Blocked Telegram media send to a non-admin chat");
+        return ESP_ERR_INVALID_ARG;
+    }
+
     err = cap_im_tg_send_multipart_file(method, field_name, chat_id, path, caption, is_image);
     if (err != ESP_OK) {
         ESP_LOGE(TAG,
@@ -1130,8 +1168,8 @@ static void cap_im_tg_poll_task(void *arg)
 
 static esp_err_t cap_im_tg_gateway_init(void)
 {
-    if (s_tg.bot_token[0] == '\0') {
-        ESP_LOGW(TAG, "Telegram bot token not configured");
+    if (s_tg.bot_token[0] == '\0' || s_tg.admin_user_id[0] == '\0') {
+        ESP_LOGW(TAG, "Telegram disabled until bot token and admin User ID are configured");
         return ESP_OK;
     }
 
@@ -1143,8 +1181,8 @@ static esp_err_t cap_im_tg_gateway_start(void)
 {
     BaseType_t ok;
 
-    if (s_tg.bot_token[0] == '\0') {
-        ESP_LOGW(TAG, "Telegram not configured, skipping start");
+    if (s_tg.bot_token[0] == '\0' || s_tg.admin_user_id[0] == '\0') {
+        ESP_LOGW(TAG, "Telegram is disabled; bot token and admin User ID are required");
         return ESP_OK;
     }
     if (s_tg.poll_task) {
@@ -1439,6 +1477,20 @@ esp_err_t cap_im_tg_set_token(const char *bot_token)
     return ESP_OK;
 }
 
+esp_err_t cap_im_tg_set_admin_user_id(const char *admin_user_id)
+{
+    if (!s_tg_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (!admin_user_id || (admin_user_id[0] && !cap_im_tg_admin_user_id_is_valid(admin_user_id))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    strlcpy(s_tg.admin_user_id, admin_user_id, sizeof(s_tg.admin_user_id));
+    return ESP_OK;
+}
+
 esp_err_t cap_im_tg_set_attachment_config(
     const cap_im_tg_attachment_config_t *config)
 {
@@ -1469,8 +1521,8 @@ esp_err_t cap_im_tg_start(void)
         return ESP_ERR_INVALID_STATE;
     }
 
-    if (s_tg.bot_token[0] == '\0') {
-        ESP_LOGE(TAG, "Telegram bot token is not configured");
+    if (s_tg.bot_token[0] == '\0' || s_tg.admin_user_id[0] == '\0') {
+        ESP_LOGE(TAG, "Telegram requires both a bot token and admin User ID");
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -1493,6 +1545,10 @@ esp_err_t cap_im_tg_send_text(const char *chat_id, const char *text)
     esp_err_t last_err = ESP_OK;
 
     if (!chat_id || !text || text[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!cap_im_tg_is_allowed_chat_id(chat_id)) {
+        ESP_LOGW(TAG, "Blocked Telegram send to a non-admin chat");
         return ESP_ERR_INVALID_ARG;
     }
     if (s_tg.bot_token[0] == '\0') {

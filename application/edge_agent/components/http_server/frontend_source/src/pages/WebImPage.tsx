@@ -85,7 +85,7 @@ export const WebImPage: Component = () => {
           </div>
           <div class="px-4 py-4"><select aria-label={t('chatAll')} class="w-full bg-transparent text-xs text-[var(--color-text-muted)] outline-none" value={chat.source()} onChange={e => void chat.filter(e.currentTarget.value).catch(err => setActionError(err.message))}>
             <option value="all">{t('chatAll')}</option>
-            <For each={[...new Set(['web', 'wechat', 'telegram', 'feishu', 'qq', ...chat.sessions().map(s => s.source)])]}>{source => <option value={source}>{source === 'web' ? 'Web' : source}</option>}</For>
+            <For each={[...new Set(['web', 'telegram', ...chat.sessions().map(s => s.source).filter(source => source === 'web' || source === 'telegram')])]}>{source => <option value={source}>{source === 'web' ? 'Web' : source}</option>}</For>
           </select></div>
           <nav class="min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label={t('chatSessions')}>
             <Show when={!chat.sessions().length}><p class="px-3 text-xs leading-6 text-[var(--color-text-muted)]">{t('chatEmptyList')}</p></Show>

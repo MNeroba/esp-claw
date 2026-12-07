@@ -15,7 +15,7 @@ import Box from "@lucide/astro/icons/box";
 import ArrowUpRight from "@lucide/astro/icons/arrow-up-right";
 
 export function getStaticPaths() {
-  return [{ params: { lang: "en" } }, { params: { lang: "zh-cn" } }];
+  return [{ params: { lang: "en" } }];
 }
 
 const { lang } = Astro.params as { lang: Lang };

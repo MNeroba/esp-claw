@@ -26,9 +26,7 @@
 #include "cmd_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#if CONFIG_APP_CLAW_CAP_IM_WECHAT
-#include "cap_im_wechat.h"
-#endif
+
 #include "app_config.h"
 
 #define APP_ENABLE_MEM_LOG        (0)
@@ -131,6 +129,8 @@ static esp_err_t main_save_config(const app_config_t *config)
 
 static void main_copy_claw_to_app_config(const app_claw_config_t *src, app_config_t *dst)
 {
+    strlcpy(dst->tg_bot_token, src->tg_bot_token, sizeof(dst->tg_bot_token));
+    strlcpy(dst->tg_admin_user_id, src->tg_admin_user_id, sizeof(dst->tg_admin_user_id));
     strlcpy(dst->llm_api_key, src->llm_api_key, sizeof(dst->llm_api_key));
     strlcpy(dst->llm_backend_type, src->llm_backend_type, sizeof(dst->llm_backend_type));
     strlcpy(dst->llm_endpoint_provider, src->llm_endpoint_provider, sizeof(dst->llm_endpoint_provider));
@@ -203,54 +203,7 @@ static esp_err_t main_restart_device(void)
     return ESP_OK;
 }
 
-#if CONFIG_APP_CLAW_CAP_IM_WECHAT
-static esp_err_t main_wechat_login_start(const char *account_id, bool force)
-{
-    return cap_im_wechat_qr_login_start(account_id, force);
-}
 
-static esp_err_t main_wechat_login_get_status(http_server_wechat_login_status_t *status)
-{
-    esp_err_t ret = ESP_OK;
-    cap_im_wechat_qr_login_status_t *raw = NULL;
-
-    ESP_RETURN_ON_FALSE(status, ESP_ERR_INVALID_ARG, TAG, "status is NULL");
-
-    raw = calloc(1, sizeof(*raw));
-    ESP_RETURN_ON_FALSE(raw, ESP_ERR_NO_MEM, TAG, "Failed to allocate login status");
-
-    ESP_GOTO_ON_ERROR(cap_im_wechat_qr_login_get_status(raw), cleanup, TAG,
-                      "Failed to query WeChat login status");
-
-    memset(status, 0, sizeof(*status));
-    status->active = raw->active;
-    status->configured = raw->configured;
-    status->completed = raw->completed;
-    status->persisted = raw->persisted;
-    strlcpy(status->session_key, raw->session_key, sizeof(status->session_key));
-    strlcpy(status->status, raw->status, sizeof(status->status));
-    strlcpy(status->message, raw->message, sizeof(status->message));
-    strlcpy(status->qr_data_url, raw->qr_data_url, sizeof(status->qr_data_url));
-    strlcpy(status->account_id, raw->account_id, sizeof(status->account_id));
-    strlcpy(status->user_id, raw->user_id, sizeof(status->user_id));
-    strlcpy(status->token, raw->token, sizeof(status->token));
-    strlcpy(status->base_url, raw->base_url, sizeof(status->base_url));
-
-cleanup:
-    free(raw);
-    return ret;
-}
-
-static esp_err_t main_wechat_login_cancel(void)
-{
-    return cap_im_wechat_qr_login_cancel();
-}
-
-static esp_err_t main_wechat_login_mark_persisted(void)
-{
-    return cap_im_wechat_qr_login_mark_persisted();
-}
-#endif
 
 static esp_err_t init_nvs(void)
 {
@@ -434,12 +387,7 @@ void app_main(void)
             .save_config = main_save_config,
             .get_wifi_status = main_get_wifi_status,
             .restart_device = main_restart_device,
-#if CONFIG_APP_CLAW_CAP_IM_WECHAT
-            .wechat_login_start = main_wechat_login_start,
-            .wechat_login_get_status = main_wechat_login_get_status,
-            .wechat_login_cancel = main_wechat_login_cancel,
-            .wechat_login_mark_persisted = main_wechat_login_mark_persisted,
-#endif
+
         },
     }));
     ESP_ERROR_CHECK(wifi_manager_register_state_callback(on_wifi_state_changed, NULL));

@@ -85,8 +85,7 @@ export function createConfigTab<T extends object>(options: ConfigTabOptions<T>):
     load();
   });
 
-  /* Keep the form in sync if another tab updates the same group (e.g. a
-   * wechat login writes wechat_token). Only refresh the baseline when the
+  /* Keep the form in sync if another tab updates the same group. Only refresh the baseline when the
    * form is not dirty, so we never clobber in-progress edits. */
   createEffect(() => {
     void appConfig();

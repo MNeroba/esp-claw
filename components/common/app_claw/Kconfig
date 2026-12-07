@@ -78,7 +78,7 @@ menu "App Claw Config"
         config APP_CLAW_CAP_IM_QQ
             bool "Enable QQ capability"
             select APP_CLAW_CAP_EVENT_ROUTER
-            default y
+            default n
             help
                 Enable the QQ capability and keep app_claw's direct dependency
                 on cap_im_qq.
@@ -86,7 +86,7 @@ menu "App Claw Config"
         config APP_CLAW_CAP_IM_FEISHU
             bool "Enable Feishu capability"
             select APP_CLAW_CAP_EVENT_ROUTER
-            default y
+            default n
             help
                 Enable the Feishu capability and keep app_claw's direct dependency
                 on cap_im_feishu.
@@ -102,7 +102,7 @@ menu "App Claw Config"
         config APP_CLAW_CAP_IM_WECHAT
             bool "Enable WeChat capability"
             select APP_CLAW_CAP_EVENT_ROUTER
-            default y
+            default n
             help
                 Enable the WeChat capability and keep app_claw's direct dependency
                 on cap_im_wechat.

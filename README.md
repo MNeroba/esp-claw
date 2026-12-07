@@ -28,9 +28,6 @@
   <a href="https://esp-claw.com/en/flash/">Online Flashing</a>
   |
   <a href="https://esp-claw.com/en/reference-project/build-from-source/">Build from Source</a>
-  |
-  <a href="./README_CN.md">简体中文</a>
-
 </div>
 
 **ESP-Claw** is Espressif's **Chat Coding** AI agent framework for IoT devices. It defines device behavior through conversation and completes the full loop of sensing, decision-making, and execution locally on Espressif chips. Inspired by the OpenClaw concept and reimplemented in C, ESP-Claw is lightweight, intelligent, and continuously evolving. With just an ESP32-series chip that costs only a few dollars, you can experience what makes ESP-Claw so nimble.
@@ -160,19 +157,17 @@ You can find practical examples in our [documentation](https://esp-claw.com/en/t
   </picture>
 </div>
 
-**LLM**: ESP-Claw now supports both OpenAI-style APIs and Anthropic-style APIs. It natively supports GPT models from OpenAI, Qwen models from Alibaba Cloud Bailian, Claude models from Anthropic, DeepSeek models from DeepSeek API, and also supports custom endpoints.
+**LLM**: This fork provides presets for OpenCode Go, OpenRouter, and OpenAI-compatible APIs. OpenCode Go loads its available chat models from the official model-list API.
 
 > [!TIP]
 >
-> ESP-Claw's self-programming capability depends on models with strong tool use and instruction-following ability. We recommend `gpt-5.4`, `qwen3.6-plus`, `claude4.6-sonnet`, `deepseek-v4-pro` or models with comparable capability.
+> ESP-Claw's agent features depend on models with strong tool-use and instruction-following ability. The OpenCode Go preset selects DeepSeek V4.1 Flash and can load the current model list from OpenCode.
 
-**IM**: ESP-Claw supports Telegram, QQ, Feishu, and WeChat, and can be extended further.
+**IM**: This fork supports Telegram only. It requires a bot token and the owner's numeric Telegram User ID. The bot accepts private messages from that ID and ignores other users and group chats.
 
 ## Development Plan
 
-ESP-Claw is still under active development. Feel free to open an issue to report problems or request features. You can also share your ideas through our [online survey (in Chinese)](https://fcn5wbhnyubf.feishu.cn/share/base/form/shrcndYcjbGFY1ymttTSyYoGIPh).
-
-[Click here to view our TODO List (in Chinese)](https://fcn5wbhnyubf.feishu.cn/wiki/SRlgwWUYei4WmykU8uMcUtzTnFf?table=tblWSgzWcyW7jv7B&view=vewaP9B0KX) and vote for the features or issues you care about. That helps us prioritize them sooner.
+ESP-Claw is still under active development. Open an issue in this fork to report problems or request features.
 
 ## Security
 

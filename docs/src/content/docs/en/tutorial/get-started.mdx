@@ -53,18 +53,12 @@ Before flashing, prepare a computer with Chrome or Edge installed. Web flashing 
 
 4. **Configure other options**
 
-   - Configure LLM: Supports GPT (OpenAI), Qwen (Alibaba Bailian), Claude (Anthropic), and DeepSeek (DeepSeek API). Generate an API Key as prompted and enter it.
+   - Configure an LLM using one of the fork's presets: OpenCode Go, OpenRouter, or OpenAI-compatible API. Enter the API key for your chosen service.
       <Aside type="note" title="Please select a model with strong reasoning ability">
          ESP-Claw's self-programming, complex tool combination, and other advanced features rely on the ability of strong reasoning models.
-         We recommend using GPT-5.4, Qwen3.6-plus, Claude4.6-sonnet, DeepSeek v4 Pro, or similar performance models to get the best experience.
+         The OpenCode Go preset starts with DeepSeek V4.1 Flash and can load the current chat-model list from OpenCode.
       </Aside>
-   - Configure chat apps to connect: currently supports Telegram, QQ Bot (OpenClaw), Feishu, and WeChat ClawBot. You can fill several at once.
-     | Chat app | Setting | Help |
-     | --- | --- | --- |
-     | Telegram | Bot token | [Telegram Bot docs](https://core.telegram.org/bots#6-create-a-token) |
-     | QQ Bot | ID and secret | [QQ Bot site](https://q.qq.com/qqbot/openclaw/) |
-     | Feishu | App ID and secret | [Feishu doc](https://www.feishu.cn/content/article/7602519239445974205) |
-     | WeChat ClawBot | Automatic configuration via WeChat QR scan | N/A |
+   - Configure Telegram with a bot token and the administrator's numeric User ID. Only private messages from this user are accepted; messages from other users and group chats are ignored. Leave both fields empty to keep Telegram disabled. See [Telegram Bot docs](https://core.telegram.org/bots#6-create-a-token).
    - Configure search engine:
       <Aside type="tip">
          After a search engine is configured, ESP-Claw can retrieve up-to-date information from the web. Weather queries also depend on search engine support.

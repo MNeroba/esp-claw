@@ -21,14 +21,12 @@ export const WebReqPage: Component<{ onRestartRequest: () => void }> = (props) =
     groups: ['search'],
     toForm: (config: Partial<AppConfig>) => ({
       search_provider: config.search_provider ?? 'tavily',
-      search_bocha_key: config.search_bocha_key ?? '',
       search_brave_key: config.search_brave_key ?? '',
       search_tavily_key: config.search_tavily_key ?? '',
       search_http_allowlist: config.search_http_allowlist ?? '',
     }),
     fromForm: (form) => ({
       search_provider: form.search_provider,
-      search_bocha_key: form.search_bocha_key.trim(),
       search_brave_key: form.search_brave_key.trim(),
       search_tavily_key: form.search_tavily_key.trim(),
       search_http_allowlist: form.search_http_allowlist.trim(),

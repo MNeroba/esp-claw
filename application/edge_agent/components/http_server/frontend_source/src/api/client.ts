@@ -24,19 +24,10 @@ export type AppConfig = {
   llm_supports_tools: string;
   llm_supports_vision: string;
   llm_image_remote_url_only: string;
-  qq_app_id: string;
-  qq_app_secret: string;
-  qq_msg_type: string;
-  feishu_app_id: string;
-  feishu_app_secret: string;
   tg_bot_token: string;
-  wechat_token: string;
-  wechat_base_url: string;
-  wechat_cdn_base_url: string;
-  wechat_account_id: string;
+  tg_admin_user_id: string;
   search_brave_key: string;
   search_provider: string;
-  search_bocha_key: string;
   search_tavily_key: string;
   search_http_allowlist: string;
   enabled_cap_groups: string;
@@ -68,20 +59,11 @@ export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
     'llm_image_remote_url_only',
   ],
   im: [
-    'qq_app_id',
-    'qq_app_secret',
-    'qq_msg_type',
-    'feishu_app_id',
-    'feishu_app_secret',
     'tg_bot_token',
-    'wechat_token',
-    'wechat_base_url',
-    'wechat_cdn_base_url',
-    'wechat_account_id',
+    'tg_admin_user_id',
   ],
   search: [
     'search_provider',
-    'search_bocha_key',
     'search_brave_key',
     'search_tavily_key',
     'search_http_allowlist',
@@ -97,13 +79,9 @@ export const SECRET_CONFIG_FIELDS: readonly (keyof AppConfig)[] = [
   'wifi_password',
   'ap_password',
   'llm_api_key',
-  'qq_app_secret',
-  'feishu_app_secret',
   'tg_bot_token',
-  'wechat_token',
   'search_brave_key',
   'search_tavily_key',
-  'search_bocha_key',
 ];
 
 /** Build a partial-write patch containing only keys whose values differ
@@ -155,23 +133,6 @@ export type FileEntry = {
   path: string;
   is_dir: boolean;
   size: number;
-};
-
-export type WechatLoginStatus = {
-  ok?: boolean;
-  active?: boolean;
-  completed?: boolean;
-  configured?: boolean;
-  session_key?: string;
-  status?: string;
-  message?: string;
-  qr_data_url?: string;
-  /** Returned only when `completed=true` – the actual WeChat token. The
-   * frontend must display this for user review and save it explicitly. */
-  token?: string;
-  account_id?: string;
-  user_id?: string;
-  base_url?: string;
 };
 
 async function parseError(response: Response, fallback: string): Promise<Error> {
@@ -417,34 +378,6 @@ export async function downloadFolderTar(
 
   parts.push(makeBlobBytes(TAR_BLOCK * 2));
   return new Blob(parts, { type: 'application/x-tar' });
-}
-
-export async function startWechatLogin(accountId: string, force = true) {
-  return request<WechatLoginStatus>(
-    '/api/wechat/login/start',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account_id: accountId, force }),
-    },
-    'Failed to start WeChat login',
-  );
-}
-
-export async function pollWechatLoginStatus() {
-  return request<WechatLoginStatus>(
-    '/api/wechat/login/status',
-    undefined,
-    'Failed to read WeChat login status',
-  );
-}
-
-export async function cancelWechatLogin() {
-  return request<WechatLoginStatus>(
-    '/api/wechat/login/cancel',
-    { method: 'POST' },
-    'Failed to cancel WeChat login',
-  );
 }
 
 export async function restartDevice() {

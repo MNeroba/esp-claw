@@ -7,6 +7,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define CLAW_LLM_DEFAULT_TIMEOUT_MS (120 * 1000)
 #define CLAW_LLM_DEFAULT_MAX_TOKENS 8192
@@ -28,6 +29,13 @@ static char *dup_or_null(const char *value)
 static bool string_is_empty(const char *value)
 {
     return !value || value[0] == '\0';
+}
+
+static bool is_opencode_go_endpoint(const char *base_url)
+{
+    static const char prefix[] = "https://opencode.ai/inference/go/";
+
+    return base_url && strncasecmp(base_url, prefix, sizeof(prefix) - 1) == 0;
 }
 
 static void runtime_config_free(claw_llm_runtime_config_t *config)
@@ -193,6 +201,7 @@ esp_err_t claw_llm_runtime_init(claw_llm_runtime_t **out_runtime,
             .timeout_ms = runtime->config.timeout_ms,
             .max_tokens = runtime->config.max_tokens,
             .image_max_bytes = runtime->config.image_max_bytes,
+            .opencode_go = is_opencode_go_endpoint(runtime->config.base_url),
         };
         err = runtime->backend->init(&backend_config, &runtime->profile, runtime->endpoint,
                                      &runtime->backend_ctx, out_error_message);

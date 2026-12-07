@@ -91,19 +91,19 @@ export const BasicPage: Component<{ onRestartRequest: () => void }> = (props) =>
   };
 
   const timezoneHint = () =>
-    currentLocale() === 'zh-cn' ? (
+    currentLocale() === 'ru' ? (
       <>
-        仅接受 POSIX TZ 字符串，符号与日常 UTC 表示相反。北京时间（UTC+8）应写作 "CST-8"
-        ，纽约（UTC-5）写作 "EST5"。可在
+        Используйте только строку POSIX TZ. Знак обратен привычной записи UTC: для Риги (UTC+2) укажите
+        "EET-2", для Нью-Йорка (UTC−5) — "EST5". Список соответствий часовых поясов можно посмотреть в
         <a
           href="https://github.com/nayarsystems/posix_tz_db/blob/master/zones.csv"
           target="_blank"
           rel="noopener noreferrer"
           class="underline underline-offset-2 hover:text-[var(--color-text-primary)]"
         >
-          此表格
+          этой таблице
         </a>
-        查阅 IANA 时区与 POSIX 表达转换关系。
+        .
       </>
     ) : (
       (t('timezoneHelp') as string)

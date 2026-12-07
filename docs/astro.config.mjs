@@ -34,17 +34,14 @@ export default defineConfig({
       sidebar: [
         {
           label: "Tutorial",
-          translations: {
-            en: "Tutorial",
-            "zh-CN": "使用指南",
-          },
+          translations: { en: "Tutorial" },
           items: [
-            { slug: "tutorial", label: "Welcome", translations: { en: "Welcome", "zh-CN": "欢迎" } }, // `index.mdx`
+            { slug: "tutorial", label: "Welcome", translations: { en: "Welcome" } }, // `index.mdx`
             { slug: "tutorial/supported-list" },
             { slug: "tutorial/bom" },
             { slug: "tutorial/assemble" },
             { slug: "tutorial/get-started" },
-            { slug: "tutorial/first-interactions", translations: { en: "First interactions", "zh-CN": "上手体验" } },
+            { slug: "tutorial/first-interactions", translations: { en: "First interactions" } },
             { slug: "tutorial/web-config" },
             { slug: "tutorial/skills-lab" },
             { slug: "tutorial/faq" },
@@ -55,30 +52,21 @@ export default defineConfig({
           items: [
             {
               label: "Project Architecture",
-              translations: {
-                en: "Project Architecture",
-                "zh-CN": "项目架构",
-              },
+              translations: { en: "Project Architecture" },
               items: [
                 { autogenerate: { directory: "reference-project" } },
               ]
             },
             {
               label: "Core",
-              translations: {
-                en: "Core",
-                "zh-CN": "核心 Core",
-              },
+              translations: { en: "Core" },
               items: [
                 { autogenerate: { directory: "reference-core" } },
               ]
             },
             {
               label: "Capabilities",
-              translations: {
-                en: "Capabilities",
-                "zh-CN": "能力 Capabilities",
-              },
+              translations: { en: "Capabilities" },
               items: [
                 { slug: "reference-cap"},
                 { slug: "reference-cap/implement-capability" },
@@ -100,7 +88,6 @@ export default defineConfig({
           ],
           translations: {
             en: "Reference",
-            "zh-CN": "开发参考",
           },
         },
       ],
@@ -110,10 +97,6 @@ export default defineConfig({
         en: {
           label: "English",
           lang: "en",
-        },
-        "zh-cn": {
-          label: "中文",
-          lang: "zh-CN",
         },
       },
       components: {

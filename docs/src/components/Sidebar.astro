@@ -49,10 +49,10 @@ function getGroupKind(group: SidebarGroup): { kind: string; icon: typeof FileTex
   if (label === "tutorial" || href.includes("/tutorial/")) {
     return { kind: "tutorial", icon: Rocket };
   }
-  if (label.includes("guide") || label.includes("指南") || href.includes("/guides/")) {
+  if (label.includes("guide") || href.includes("/guides/")) {
     return { kind: "guides", icon: BookOpen };
   }
-  if (label.includes("reference") || label.includes("参考") || href.includes("/reference-")) {
+  if (label.includes("reference") || href.includes("/reference-")) {
     return { kind: "reference", icon: Info };
   }
   return { kind: "other", icon: FileText };

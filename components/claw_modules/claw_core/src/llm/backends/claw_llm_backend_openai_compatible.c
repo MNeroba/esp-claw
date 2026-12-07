@@ -13,6 +13,9 @@
 
 #include "llm/claw_llm_http_transport.h"
 #include "llm/media/claw_media_pipeline.h"
+#include "mbedtls/sha256.h"
+
+#define OPENCODE_SESSION_HEADER_VALUE_SIZE 29
 
 typedef struct {
     claw_endpoint_handle_t endpoint;
@@ -20,7 +23,30 @@ typedef struct {
     uint32_t timeout_ms;
     uint32_t max_tokens;
     size_t image_max_bytes;
+    bool opencode_go;
 } openai_compatible_backend_ctx_t;
+
+static esp_err_t make_opencode_session_id(const char *session_id,
+                                          char out_value[OPENCODE_SESSION_HEADER_VALUE_SIZE])
+{
+    static const char hex[] = "0123456789abcdef";
+    unsigned char digest[32];
+
+    if (!session_id || !session_id[0] || !out_value) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (mbedtls_sha256((const unsigned char *)session_id, strlen(session_id), digest, 0) != 0) {
+        return ESP_FAIL;
+    }
+
+    memcpy(out_value, "ses_", 4);
+    for (size_t i = 0; i < 12; i++) {
+        out_value[4 + (i * 2)] = hex[digest[i] >> 4];
+        out_value[5 + (i * 2)] = hex[digest[i] & 0x0f];
+    }
+    out_value[OPENCODE_SESSION_HEADER_VALUE_SIZE - 1] = '\0';
+    return ESP_OK;
+}
 
 static char *dup_printf(const char *fmt, ...)
 {
@@ -284,6 +310,7 @@ static esp_err_t openai_compatible_init(const claw_llm_backend_config_t *config,
     ctx->timeout_ms = config->timeout_ms;
     ctx->max_tokens = config->max_tokens;
     ctx->image_max_bytes = config->image_max_bytes;
+    ctx->opencode_go = config->opencode_go;
     if (!ctx->model) {
         *out_error_message = dup_printf("Out of memory copying backend config");
         free(ctx);
@@ -303,12 +330,30 @@ static esp_err_t openai_compatible_chat(void *backend_ctx,
     openai_compatible_backend_ctx_t *ctx = (openai_compatible_backend_ctx_t *)backend_ctx;
     claw_llm_http_json_request_t http_request = {0};
     claw_llm_http_response_t http_response = {0};
+    claw_llm_http_header_t session_headers[2] = {0};
+    char session_header_value[OPENCODE_SESSION_HEADER_VALUE_SIZE] = {0};
     char *post_data = NULL;
     esp_err_t err;
 
     if (!ctx || !profile || !request || !request->system_prompt || !request->messages ||
             !out_response || !out_error_message) {
         return ESP_ERR_INVALID_ARG;
+    }
+
+    if (ctx->opencode_go) {
+        if (!request->session_id || !request->session_id[0]) {
+            *out_error_message = dup_printf("OpenCode Go requires a stable conversation session ID");
+            return ESP_ERR_INVALID_ARG;
+        }
+        err = make_opencode_session_id(request->session_id, session_header_value);
+        if (err != ESP_OK) {
+            *out_error_message = dup_printf("Failed to create OpenCode session ID");
+            return err;
+        }
+        session_headers[0].name = "x-opencode-session";
+        session_headers[0].value = session_header_value;
+        session_headers[1].name = "User-Agent";
+        session_headers[1].value = "ESP-Claw/edge-agent";
     }
 
     err = build_chat_body(ctx, profile, request, &post_data, out_error_message);
@@ -319,6 +364,10 @@ static esp_err_t openai_compatible_chat(void *backend_ctx,
     http_request.body = post_data;
     http_request.timeout_ms = ctx->timeout_ms;
     http_request.abort_flag = request->abort_flag;
+    if (ctx->opencode_go) {
+        http_request.headers = session_headers;
+        http_request.header_count = 2;
+    }
 
     err = claw_llm_http_post_endpoint(ctx->endpoint, profile->chat_path, &http_request,
                                       &http_response, out_error_message);

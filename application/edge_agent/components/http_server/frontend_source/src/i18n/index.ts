@@ -2,18 +2,18 @@ import { createMemo, createSignal } from 'solid-js';
 import * as i18n from '@solid-primitives/i18n';
 
 import { en, type Dict } from './en';
-import { zhCn } from './zh-cn';
+import { ru } from './ru';
 
-export type Locale = 'en' | 'zh-cn';
+export type Locale = 'en' | 'ru';
 
 const dictionaries: Record<Locale, Dict> = {
   en,
-  'zh-cn': zhCn,
+  ru,
 };
 
 export const LOCALES: { id: Locale; label: string }[] = [
   { id: 'en', label: 'English' },
-  { id: 'zh-cn', label: '简体中文' },
+  { id: 'ru', label: 'Русский' },
 ];
 
 const STORAGE_KEY = 'esp-claw-lang';
@@ -35,8 +35,9 @@ function detectLocale(): Locale {
   }
 
   const nav = (navigator.language || '').toLowerCase();
-  if (nav.startsWith('zh')) return 'zh-cn';
-  return 'en';
+  if (nav.startsWith('en')) return 'en';
+  if (nav.startsWith('ru')) return 'ru';
+  return 'ru';
 }
 
 const [locale, setLocaleInternal] = createSignal<Locale>(detectLocale());
@@ -56,7 +57,7 @@ export function setLocale(next: Locale) {
   } catch {
     /* ignore */
   }
-  document.documentElement.lang = next === 'zh-cn' ? 'zh-CN' : 'en';
+  document.documentElement.lang = next === 'ru' ? 'ru' : 'en';
   document.title = dictionaries[next].docTitle;
 }
 
