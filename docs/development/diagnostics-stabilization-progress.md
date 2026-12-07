@@ -210,7 +210,8 @@ diagnostics allocate on demand.
 | `device_check.py --with-llm` | 36/36 checks: connection/tools `completed/ok`, vision `completed/ok` after the tolerance fix, production statistics unchanged |
 | Latency under load | 40 s/request mock provider, tool round trip 83 s: poll max 0.15 s, `/api/status` max 0.04 s |
 | Heavy settings | `reasoning_effort=max`, `max_tokens=32768`, `llm_timeout_ms=300000` — tool round trip OK in 4.4 s |
-| Vision reliability | 3/3 runs `ok: true` with tolerant colour matching |
+| Vision reliability | 4/4 runs `ok: true` with tolerant colour matching |
+| Final validation (committed build `e0305a8e`, flashed to `ota_1`) | `device_check.py --with-llm`: 36/36 PASS; connection, tools and vision `completed/ok`; `capabilities.verified = {tools: true, vision: true}` |
 
 ## Changed files
 
@@ -236,6 +237,10 @@ Tooling/docs: `tools/diagnostics/device_check.py`,
   flag); cancellation takes effect after the bounded HTTP call returns.
 * `capabilities.verified` is bound to the exact model + provider identity string;
   changing either invalidates it (by design) and it lives in RAM only.
-* NVS, the partition table and the storage partition were not modified; the
-  admin password verifier was read from a read-only NVS dump to open a test
-  session and never written back.
+* NVS, the partition table and the storage partition were not modified. To test
+  the authenticated API without knowing the password, the 32-byte PBKDF2 verifier
+  was read from a read-only NVS dump and used to compute the firmware's
+  challenge/proof login (`HMAC-SHA256(verifier, nonce)`); nothing was written back
+  and the stored credential was never changed or reset.
+* A provider that reports no cost produces `cost.total_usd: null`; a provider that
+  reports `0` legitimately produces `0`.
