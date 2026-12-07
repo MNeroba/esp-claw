@@ -52,6 +52,9 @@ esp_err_t http_server_init(const http_server_config_t *config)
 
     memset(&s_ctx, 0, sizeof(s_ctx));
     strlcpy(s_ctx.storage_base_path, config->storage_base_path, sizeof(s_ctx.storage_base_path));
+    strlcpy(s_ctx.firmware_version,
+            config->firmware_version ? config->firmware_version : "unknown",
+            sizeof(s_ctx.firmware_version));
     s_ctx.services = config->services;
     // Identify this server lifetime without persisting state in NVS.
     snprintf(s_ctx.boot_id, sizeof(s_ctx.boot_id), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
@@ -97,6 +100,7 @@ esp_err_t http_server_start(void)
     ESP_RETURN_ON_ERROR(http_server_register_lua_modules_routes(s_ctx.server), TAG, "Failed to register Lua module routes");
     ESP_RETURN_ON_ERROR(http_server_register_config_routes(s_ctx.server), TAG, "Failed to register config routes");
     ESP_RETURN_ON_ERROR(http_server_register_status_routes(s_ctx.server), TAG, "Failed to register status routes");
+    ESP_RETURN_ON_ERROR(http_server_register_llm_routes(s_ctx.server), TAG, "Failed to register LLM routes");
     ESP_RETURN_ON_ERROR(http_server_register_files_routes(s_ctx.server), TAG, "Failed to register files routes");
 #if CONFIG_APP_CLAW_LUA_MODULE_HTTP_SERVER
     ESP_RETURN_ON_ERROR(http_server_register_lua_app_routes(s_ctx.server), TAG, "Failed to register Lua app routes");

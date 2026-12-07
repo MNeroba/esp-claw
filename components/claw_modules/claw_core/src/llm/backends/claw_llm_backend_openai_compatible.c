@@ -6,6 +6,7 @@
 #include "llm/backends/claw_llm_backend_openai_compatible.h"
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -20,11 +21,80 @@
 typedef struct {
     claw_endpoint_handle_t endpoint;
     char *model;
+    char *reasoning_effort;
     uint32_t timeout_ms;
     uint32_t max_tokens;
     size_t image_max_bytes;
     bool opencode_go;
 } openai_compatible_backend_ctx_t;
+
+static uint32_t json_u32(cJSON *json)
+{
+    double value = cJSON_IsNumber(json) ? json->valuedouble : 0.0;
+    if (value <= 0.0) {
+        return 0;
+    }
+    return value >= (double)UINT32_MAX ? UINT32_MAX : (uint32_t)value;
+}
+
+static void add_usage_metrics(cJSON *root, claw_llm_response_t *response)
+{
+    cJSON *usage = cJSON_GetObjectItemCaseSensitive(root, "usage");
+    cJSON *details;
+    cJSON *opencode;
+    cJSON *opencode_tokens;
+    cJSON *cost;
+
+    if (!cJSON_IsObject(usage)) {
+        return;
+    }
+    response->has_usage = true;
+    response->prompt_tokens = json_u32(cJSON_GetObjectItemCaseSensitive(usage, "prompt_tokens"));
+    response->completion_tokens = json_u32(cJSON_GetObjectItemCaseSensitive(usage, "completion_tokens"));
+    response->total_tokens = json_u32(cJSON_GetObjectItemCaseSensitive(usage, "total_tokens"));
+    details = cJSON_GetObjectItemCaseSensitive(usage, "completion_tokens_details");
+    response->reasoning_tokens = details ?
+                                 json_u32(cJSON_GetObjectItemCaseSensitive(details, "reasoning_tokens")) : 0;
+
+    opencode = cJSON_GetObjectItemCaseSensitive(usage, "opencode");
+    opencode_tokens = opencode ? cJSON_GetObjectItemCaseSensitive(opencode, "tokens") : NULL;
+    if (cJSON_IsObject(opencode_tokens)) {
+        uint32_t input = json_u32(cJSON_GetObjectItemCaseSensitive(opencode_tokens, "input"));
+        uint32_t output = json_u32(cJSON_GetObjectItemCaseSensitive(opencode_tokens, "output"));
+        uint32_t reasoning = json_u32(cJSON_GetObjectItemCaseSensitive(opencode_tokens, "reasoning"));
+        if (input || output) {
+            response->prompt_tokens = input;
+            response->completion_tokens = output;
+            response->reasoning_tokens = reasoning;
+        }
+    }
+    if (response->total_tokens == 0) {
+        response->total_tokens = (uint64_t)response->prompt_tokens + response->completion_tokens;
+    }
+    cost = cJSON_GetObjectItemCaseSensitive(usage, "cost");
+    if (cJSON_IsNumber(cost)) {
+        response->cost_available = true;
+        response->cost_usd = cost->valuedouble;
+    }
+}
+
+static esp_err_t make_opencode_session_id(const char *session_id,
+                                          char out_value[OPENCODE_SESSION_HEADER_VALUE_SIZE]);
+
+static esp_err_t add_opencode_headers(const char *session_id,
+                                      claw_llm_http_header_t headers[2],
+                                      char session_header_value[OPENCODE_SESSION_HEADER_VALUE_SIZE])
+{
+    esp_err_t err = make_opencode_session_id(session_id, session_header_value);
+    if (err != ESP_OK) {
+        return err;
+    }
+    headers[0].name = "x-opencode-session";
+    headers[0].value = session_header_value;
+    headers[1].name = "User-Agent";
+    headers[1].value = "ESP-Claw/edge-agent";
+    return ESP_OK;
+}
 
 static esp_err_t make_opencode_session_id(const char *session_id,
                                           char out_value[OPENCODE_SESSION_HEADER_VALUE_SIZE])
@@ -96,6 +166,7 @@ static esp_err_t parse_chat_response(const char *body,
     cJSON *reasoning_content;
     cJSON *tool_calls;
     cJSON *tool_call;
+    cJSON *finish_reason;
     size_t tool_count = 0;
     size_t tool_index = 0;
 
@@ -128,6 +199,19 @@ static esp_err_t parse_chat_response(const char *body,
             return ESP_FAIL;
         }
     }
+
+    finish_reason = cJSON_GetObjectItemCaseSensitive(choice0, "finish_reason");
+    if (cJSON_IsString(finish_reason) && finish_reason->valuestring) {
+        out_response->finish_reason = strdup(finish_reason->valuestring);
+        if (!out_response->finish_reason) {
+            cJSON_Delete(root);
+            *out_error_message = dup_printf("Out of memory copying finish reason");
+            return ESP_ERR_NO_MEM;
+        }
+        out_response->incomplete = strcmp(finish_reason->valuestring, "length") == 0;
+    }
+
+    add_usage_metrics(root, out_response);
 
     out_response->raw_message_json = cJSON_PrintUnformatted(message);
     if (!out_response->raw_message_json) {
@@ -200,7 +284,43 @@ static esp_err_t parse_chat_response(const char *body,
         }
     }
 
-    if (!out_response->text && out_response->tool_call_count == 0) {
+    if (out_response->incomplete) {
+        static const char notice[] = "\n\n⚠️ Ответ прерван: достигнут лимит выходных токенов. Увеличьте Max Tokens или попросите продолжить.";
+        if (out_response->tool_call_count > 0) {
+            for (size_t i = 0; i < out_response->tool_call_count; i++) {
+                free(out_response->tool_calls[i].id);
+                free(out_response->tool_calls[i].name);
+                free(out_response->tool_calls[i].arguments_json);
+            }
+            free(out_response->tool_calls);
+            out_response->tool_calls = NULL;
+            out_response->tool_call_count = 0;
+            cJSON_DeleteItemFromObjectCaseSensitive(message, "tool_calls");
+        }
+        char *partial = dup_printf("%s%s", out_response->text ? out_response->text : "", notice);
+        if (!partial) {
+            cJSON_Delete(root);
+            *out_error_message = dup_printf("Out of memory marking incomplete response");
+            return ESP_ERR_NO_MEM;
+        }
+        free(out_response->text);
+        out_response->text = partial;
+        cJSON_DeleteItemFromObjectCaseSensitive(message, "content");
+        if (!cJSON_AddStringToObject(message, "content", out_response->text)) {
+            cJSON_Delete(root);
+            *out_error_message = dup_printf("Out of memory sanitizing partial response");
+            return ESP_ERR_NO_MEM;
+        }
+        free(out_response->raw_message_json);
+        out_response->raw_message_json = cJSON_PrintUnformatted(message);
+        if (!out_response->raw_message_json) {
+            cJSON_Delete(root);
+            *out_error_message = dup_printf("Out of memory copying partial response");
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    if (!out_response->text && out_response->tool_call_count == 0 && !out_response->incomplete) {
         cJSON_Delete(root);
         *out_error_message = dup_printf("LLM returned empty text response");
         return ESP_FAIL;
@@ -235,6 +355,9 @@ static esp_err_t build_chat_body(const openai_compatible_backend_ctx_t *ctx,
 
     cJSON_AddStringToObject(body, "model", ctx->model);
     cJSON_AddNumberToObject(body, profile->max_tokens_field, ctx->max_tokens);
+    if (ctx->reasoning_effort && ctx->reasoning_effort[0]) {
+        cJSON_AddStringToObject(body, "reasoning_effort", ctx->reasoning_effort);
+    }
 
     cJSON_AddStringToObject(system_msg, "role", "system");
     cJSON_AddStringToObject(system_msg, "content", request->system_prompt);
@@ -307,12 +430,14 @@ static esp_err_t openai_compatible_init(const claw_llm_backend_config_t *config,
 
     ctx->endpoint = endpoint;
     ctx->model = strdup(config->model);
+    ctx->reasoning_effort = config->reasoning_effort ? strdup(config->reasoning_effort) : NULL;
     ctx->timeout_ms = config->timeout_ms;
     ctx->max_tokens = config->max_tokens;
     ctx->image_max_bytes = config->image_max_bytes;
     ctx->opencode_go = config->opencode_go;
-    if (!ctx->model) {
+    if (!ctx->model || (config->reasoning_effort && !ctx->reasoning_effort)) {
         *out_error_message = dup_printf("Out of memory copying backend config");
+        free(ctx->reasoning_effort);
         free(ctx);
         return ESP_ERR_NO_MEM;
     }
@@ -330,7 +455,7 @@ static esp_err_t openai_compatible_chat(void *backend_ctx,
     openai_compatible_backend_ctx_t *ctx = (openai_compatible_backend_ctx_t *)backend_ctx;
     claw_llm_http_json_request_t http_request = {0};
     claw_llm_http_response_t http_response = {0};
-    claw_llm_http_header_t session_headers[2] = {0};
+    claw_llm_http_header_t headers[2] = {0};
     char session_header_value[OPENCODE_SESSION_HEADER_VALUE_SIZE] = {0};
     char *post_data = NULL;
     esp_err_t err;
@@ -345,15 +470,11 @@ static esp_err_t openai_compatible_chat(void *backend_ctx,
             *out_error_message = dup_printf("OpenCode Go requires a stable conversation session ID");
             return ESP_ERR_INVALID_ARG;
         }
-        err = make_opencode_session_id(request->session_id, session_header_value);
+        err = add_opencode_headers(request->session_id, headers, session_header_value);
         if (err != ESP_OK) {
             *out_error_message = dup_printf("Failed to create OpenCode session ID");
             return err;
         }
-        session_headers[0].name = "x-opencode-session";
-        session_headers[0].value = session_header_value;
-        session_headers[1].name = "User-Agent";
-        session_headers[1].value = "ESP-Claw/edge-agent";
     }
 
     err = build_chat_body(ctx, profile, request, &post_data, out_error_message);
@@ -365,7 +486,7 @@ static esp_err_t openai_compatible_chat(void *backend_ctx,
     http_request.timeout_ms = ctx->timeout_ms;
     http_request.abort_flag = request->abort_flag;
     if (ctx->opencode_go) {
-        http_request.headers = session_headers;
+        http_request.headers = headers;
         http_request.header_count = 2;
     }
 
@@ -447,6 +568,9 @@ static esp_err_t openai_compatible_infer_media(void *backend_ctx,
 
     cJSON_AddStringToObject(body, "model", ctx->model);
     cJSON_AddNumberToObject(body, profile->max_tokens_field, ctx->max_tokens);
+    if (ctx->reasoning_effort && ctx->reasoning_effort[0]) {
+        cJSON_AddStringToObject(body, "reasoning_effort", ctx->reasoning_effort);
+    }
 
     cJSON_AddStringToObject(system_msg, "role", "system");
     cJSON_AddStringToObject(system_msg, "content", request->system_prompt ? request->system_prompt : "");
@@ -482,6 +606,22 @@ static esp_err_t openai_compatible_infer_media(void *backend_ctx,
 
     http_request.body = post_data;
     http_request.timeout_ms = ctx->timeout_ms;
+    claw_llm_http_header_t headers[2] = {0};
+    char session_header_value[OPENCODE_SESSION_HEADER_VALUE_SIZE] = {0};
+    if (ctx->opencode_go) {
+        if (!request->session_id || !request->session_id[0]) {
+            err = ESP_ERR_INVALID_ARG;
+            *out_error_message = dup_printf("OpenCode Go requires a stable conversation session ID");
+            goto cleanup;
+        }
+        err = add_opencode_headers(request->session_id, headers, session_header_value);
+        if (err != ESP_OK) {
+            *out_error_message = dup_printf("Failed to create OpenCode session ID");
+            goto cleanup;
+        }
+        http_request.headers = headers;
+        http_request.header_count = 2;
+    }
 
     err = claw_llm_http_post_endpoint(ctx->endpoint, profile->chat_path, &http_request,
                                       &http_response, out_error_message);
@@ -528,6 +668,7 @@ static void openai_compatible_deinit(void *backend_ctx)
     }
 
     free(ctx->model);
+    free(ctx->reasoning_effort);
     free(ctx);
 }
 

@@ -24,6 +24,8 @@ idf_component_register(
         "src"
     REQUIRES
         esp_http_client
+        esp_timer
+        heap
         http_reuse
         esp-tls
         freertos
@@ -46,4 +48,18 @@ if(NOT CLAW_GIT_VERSION)
     set(CLAW_GIT_VERSION "unknown")
 endif()
 
-target_compile_definitions(${COMPONENT_LIB} PRIVATE CLAW_GIT_VERSION="${CLAW_GIT_VERSION}")
+set(CLAW_GIT_COMMIT "unknown")
+execute_process(
+    COMMAND git -C "${CMAKE_CURRENT_LIST_DIR}/../../.." rev-parse --short=12 HEAD
+    OUTPUT_VARIABLE CLAW_GIT_COMMIT
+    ERROR_QUIET
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+)
+if(NOT CLAW_GIT_COMMIT)
+    set(CLAW_GIT_COMMIT "unknown")
+endif()
+
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    CLAW_GIT_VERSION="${CLAW_GIT_VERSION}"
+    CLAW_GIT_COMMIT="${CLAW_GIT_COMMIT}"
+)

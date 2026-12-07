@@ -39,6 +39,7 @@ typedef struct {
     httpd_handle_t server;
     char boot_id[17];
     char storage_base_path[HTTP_SERVER_PATH_MAX];
+    char firmware_version[32];
     http_server_services_t services;
 } http_server_ctx_t;
 
@@ -70,6 +71,7 @@ esp_err_t http_server_register_capabilities_routes(httpd_handle_t server);
 esp_err_t http_server_register_lua_modules_routes(httpd_handle_t server);
 esp_err_t http_server_register_config_routes(httpd_handle_t server);
 esp_err_t http_server_register_status_routes(httpd_handle_t server);
+esp_err_t http_server_register_llm_routes(httpd_handle_t server);
 esp_err_t http_server_register_files_routes(httpd_handle_t server);
 #if CONFIG_APP_CLAW_LUA_MODULE_HTTP_SERVER
 esp_err_t http_server_register_lua_app_routes(httpd_handle_t server);

@@ -125,6 +125,11 @@ struct claw_core_state {
     uint32_t inflight_request_id;
     char inflight_session_id[CLAW_CORE_INFLIGHT_SESSION_ID_SIZE];
     claw_core_agent_loop_phase_t agent_loop_phase;
+    uint64_t diagnostics_messages_received;
+    uint64_t diagnostics_tool_calls;
+    uint64_t diagnostics_successful_runs;
+    uint64_t diagnostics_failed_runs;
+    bool diagnostics_last_run_failed;
     volatile bool inflight_abort;
     claw_core_control_abort_reason_t inflight_abort_reason;
     claw_core_inbox_item_t run_inbox[CLAW_CORE_RUN_INBOX_CAPACITY];

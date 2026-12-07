@@ -1170,6 +1170,27 @@ esp_err_t cap_scheduler_list_json(char *buf, size_t size)
     return ESP_OK;
 }
 
+esp_err_t cap_scheduler_get_counts(uint32_t *out_total, uint32_t *out_enabled)
+{
+    uint32_t total = 0;
+    uint32_t enabled = 0;
+
+    if (!out_total || !out_enabled) return ESP_ERR_INVALID_ARG;
+    if (!s_cap_scheduler.initialized) return ESP_ERR_INVALID_STATE;
+
+    cap_scheduler_lock();
+    for (size_t i = 0; i < s_cap_scheduler.max_items; i++) {
+        const cap_scheduler_entry_t *entry = &s_cap_scheduler.entries[i];
+        if (!entry->occupied) continue;
+        if (total < UINT32_MAX) total++;
+        if (entry->item.enabled && enabled < UINT32_MAX) enabled++;
+    }
+    cap_scheduler_unlock();
+    *out_total = total;
+    *out_enabled = enabled;
+    return ESP_OK;
+}
+
 esp_err_t cap_scheduler_get_state_json(const char *id, char *buf, size_t size)
 {
     cap_scheduler_snapshot_t *snapshot = NULL;

@@ -85,8 +85,21 @@ typedef struct {
     char *text;
     char *reasoning_content;
     char *raw_message_json;
+    char *finish_reason;
     claw_llm_tool_call_t *tool_calls;
     size_t tool_call_count;
+    bool incomplete;
+    bool has_usage;
+    bool cost_available;
+    uint32_t prompt_tokens;
+    uint32_t completion_tokens;
+    uint32_t reasoning_tokens;
+    uint64_t total_tokens;
+    double cost_usd;
+    uint32_t duration_ms;
+    uint32_t psram_free_before_bytes;
+    uint32_t psram_free_after_bytes;
+    uint32_t psram_largest_free_block_bytes;
 } claw_llm_response_t;
 
 typedef struct {
@@ -100,6 +113,7 @@ typedef struct {
 typedef struct {
     const char *system_prompt;
     const char *user_prompt;
+    const char *session_id;
     const claw_media_asset_t *media;
     size_t media_count;
 } claw_llm_media_request_t;

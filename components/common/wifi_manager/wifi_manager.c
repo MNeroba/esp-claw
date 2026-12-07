@@ -76,6 +76,7 @@ static void *s_state_cb_user_ctx;
 static esp_timer_handle_t s_reconnect_timer;
 static wifi_manager_config_t s_config;
 static bool s_wifi_started;
+static uint32_t s_connection_count;
 
 static void notify_state_changed(bool force);
 static esp_err_t configure_sta_mode(const wifi_manager_config_t *config);
@@ -356,6 +357,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
         ip_event_got_ip_t *event = event_data;
         snprintf(s_ip_addr, sizeof(s_ip_addr), IPSTR, IP2STR(&event->ip_info.ip));
         s_connected = true;
+        if (s_connection_count < UINT32_MAX) {
+            s_connection_count++;
+        }
         if (s_reconnect_timer) esp_timer_stop(s_reconnect_timer);
         if (wifi_manager_close_on_sta() && s_ap_active) {
             ESP_LOGI(TAG, "STA connected, closing AP per ap_behavior=close_on_sta");
@@ -489,11 +493,17 @@ void wifi_manager_get_status(wifi_manager_status_t *status)
     status->ap_ip = s_ap_ip;
     status->ap_ssid = s_ap_ssid;
     status->mode = wifi_manager_mode_string(s_mode);
+    status->reconnect_count = s_connection_count > 0 ? s_connection_count - 1 : 0;
 }
 
 esp_netif_t *wifi_manager_get_ap_netif(void)
 {
     return s_ap_netif;
+}
+
+esp_netif_t *wifi_manager_get_sta_netif(void)
+{
+    return s_sta_netif;
 }
 
 esp_err_t wifi_manager_scan_aps(wifi_manager_scan_record_t *records, uint16_t max_records, uint16_t *out_count)

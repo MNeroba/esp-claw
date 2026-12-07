@@ -21,6 +21,7 @@
 #include "esp_err.h"
 #include "esp_check.h"
 #include "esp_system.h"
+#include "esp_mac.h"
 #include "esp_board_manager_includes.h"
 #include "captive_dns.h"
 #include "cmd_wifi.h"
@@ -98,6 +99,11 @@ static void on_wifi_state_changed(bool connected, void *user_ctx)
 static esp_err_t main_load_config(app_config_t *config)
 {
     return app_config_load(config);
+}
+
+static esp_err_t main_get_storage_info(uint64_t *total_bytes, uint64_t *free_bytes)
+{
+    return app_fs_get_storage_space(NULL, total_bytes, free_bytes);
 }
 
 static esp_err_t main_save_config(const app_config_t *config)
@@ -179,6 +185,9 @@ static esp_err_t main_get_wifi_status(http_server_wifi_status_t *status)
 {
     ESP_RETURN_ON_FALSE(status, ESP_ERR_INVALID_ARG, TAG, "status is NULL");
 
+    status->rssi_dbm = INT32_MIN;
+    status->channel = -1;
+
     wifi_manager_status_t wifi_status = {0};
     wifi_manager_get_status(&wifi_status);
     status->wifi_connected = wifi_status.sta_connected;
@@ -187,6 +196,38 @@ static esp_err_t main_get_wifi_status(http_server_wifi_status_t *status)
     status->ap_ssid = wifi_status.ap_ssid;
     status->ap_ip = wifi_status.ap_ip;
     status->wifi_mode = wifi_status.mode;
+    status->reconnect_count = wifi_status.reconnect_count;
+    if (wifi_status.sta_connected) {
+        wifi_ap_record_t ap = {0};
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+            memcpy(status->sta_ssid, ap.ssid, sizeof(status->sta_ssid) - 1);
+            status->rssi_dbm = ap.rssi;
+            status->channel = ap.primary;
+            strlcpy(status->wifi_band, ap.primary <= 14 ? "2.4 GHz" : "5 GHz", sizeof(status->wifi_band));
+            const char *standard = ap.phy_11ax ? "802.11ax" :
+                                  ap.phy_11ac ? "802.11ac" :
+                                  ap.phy_11n ? "802.11n" :
+                                  ap.phy_11g ? "802.11g" :
+                                  ap.phy_11b ? "802.11b" : NULL;
+            if (standard) strlcpy(status->wifi_standard, standard, sizeof(status->wifi_standard));
+        }
+        uint8_t mac[6] = {0};
+        if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
+            snprintf(status->sta_mac, sizeof(status->sta_mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                     mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        }
+        esp_netif_t *sta_netif = wifi_manager_get_sta_netif();
+        esp_netif_ip_info_t ip_info = {0};
+        if (sta_netif && esp_netif_get_ip_info(sta_netif, &ip_info) == ESP_OK) {
+            if (ip_info.gw.addr) snprintf(status->gateway, sizeof(status->gateway), IPSTR, IP2STR(&ip_info.gw));
+            if (ip_info.netmask.addr) snprintf(status->netmask, sizeof(status->netmask), IPSTR, IP2STR(&ip_info.netmask));
+        }
+        esp_netif_dns_info_t dns_info = {0};
+        if (sta_netif && esp_netif_get_dns_info(sta_netif, ESP_NETIF_DNS_MAIN, &dns_info) == ESP_OK &&
+            dns_info.ip.type == ESP_IPADDR_TYPE_V4 && dns_info.ip.u_addr.ip4.addr) {
+            snprintf(status->dns, sizeof(status->dns), IPSTR, IP2STR(&dns_info.ip.u_addr.ip4));
+        }
+    }
     return ESP_OK;
 }
 
@@ -383,11 +424,13 @@ void app_main(void)
 
     ESP_ERROR_CHECK(http_server_init(&(http_server_config_t) {
         .storage_base_path = app_fs_storage_base_path(),
+        .firmware_version = edge_agent_get_version(),
         .services = {
             .load_config = main_load_config,
             .save_config = main_save_config,
             .get_wifi_status = main_get_wifi_status,
             .restart_device = main_restart_device,
+            .get_storage_info = main_get_storage_info,
 
         },
     }));

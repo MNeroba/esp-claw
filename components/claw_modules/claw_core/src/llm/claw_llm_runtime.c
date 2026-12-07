@@ -8,6 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
+
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 
 #define CLAW_LLM_DEFAULT_TIMEOUT_MS (120 * 1000)
 #define CLAW_LLM_DEFAULT_MAX_TOKENS 8192
@@ -20,6 +25,69 @@ struct claw_llm_runtime {
     const claw_llm_backend_vtable_t *backend;
     void *backend_ctx;
 };
+
+static portMUX_TYPE s_diagnostics_mux = portMUX_INITIALIZER_UNLOCKED;
+static claw_llm_runtime_diagnostics_t s_diagnostics;
+
+static uint32_t size_to_u32(size_t value)
+{
+    return value > UINT32_MAX ? UINT32_MAX : (uint32_t)value;
+}
+
+static void record_request_result(bool success,
+                                  const claw_llm_response_t *response,
+                                  const char *error_message,
+                                  int64_t started_us,
+                                  size_t psram_free_before,
+                                  size_t psram_free_after,
+                                  size_t psram_largest_after)
+{
+    int64_t elapsed_us = esp_timer_get_time() - started_us;
+    uint32_t duration_ms = elapsed_us > 0 ? size_to_u32((size_t)(elapsed_us / 1000)) : 0;
+    uint64_t tokens = response && response->has_usage ? response->total_tokens : 0;
+    time_t now = time(NULL);
+
+    taskENTER_CRITICAL(&s_diagnostics_mux);
+    s_diagnostics.has_request = true;
+    s_diagnostics.last_success = success;
+    s_diagnostics.last_tokens_available = response && response->has_usage;
+    s_diagnostics.last_cost_available = response && response->cost_available;
+    s_diagnostics.last_prompt_tokens = response && response->has_usage ? response->prompt_tokens : 0;
+    s_diagnostics.last_completion_tokens = response && response->has_usage ? response->completion_tokens : 0;
+    s_diagnostics.last_reasoning_tokens = response && response->has_usage ? response->reasoning_tokens : 0;
+    s_diagnostics.last_duration_ms = duration_ms;
+    s_diagnostics.last_psram_free_bytes = size_to_u32(psram_free_after);
+    s_diagnostics.last_psram_largest_free_block_bytes = size_to_u32(psram_largest_after);
+    s_diagnostics.last_cost_usd = response && response->cost_available ? response->cost_usd : 0.0;
+    if (success) {
+        uint64_t count = ++s_diagnostics.success_count;
+        s_diagnostics.average_duration_ms = size_to_u32(
+            (size_t)(((uint64_t)s_diagnostics.average_duration_ms * (count - 1) + duration_ms) / count));
+        if (now > 1600000000) {
+            s_diagnostics.last_success_unix_seconds = (int64_t)now;
+        }
+        s_diagnostics.last_error[0] = '\0';
+        if (response && response->has_usage) {
+            s_diagnostics.input_tokens_total += response->prompt_tokens;
+            s_diagnostics.output_tokens_total += response->completion_tokens;
+            s_diagnostics.reasoning_tokens_total += response->reasoning_tokens;
+            s_diagnostics.all_tokens_total += tokens;
+        }
+    } else {
+        s_diagnostics.failure_count++;
+        strlcpy(s_diagnostics.last_error,
+                error_message && error_message[0] ? error_message : "LLM request failed",
+                sizeof(s_diagnostics.last_error));
+    }
+    taskEXIT_CRITICAL(&s_diagnostics_mux);
+
+    if (response) {
+        ((claw_llm_response_t *)response)->duration_ms = duration_ms;
+        ((claw_llm_response_t *)response)->psram_free_before_bytes = size_to_u32(psram_free_before);
+        ((claw_llm_response_t *)response)->psram_free_after_bytes = size_to_u32(psram_free_after);
+        ((claw_llm_response_t *)response)->psram_largest_free_block_bytes = size_to_u32(psram_largest_after);
+    }
+}
 
 static char *dup_or_null(const char *value)
 {
@@ -222,15 +290,33 @@ esp_err_t claw_llm_runtime_chat(claw_llm_runtime_t *runtime,
                                 claw_llm_response_t *out_response,
                                 char **out_error_message)
 {
+    int64_t started_us;
+    size_t psram_free_before;
+    size_t psram_free_after;
+    size_t psram_largest_after;
+    esp_err_t err;
+
     if (!runtime || !runtime->backend || !runtime->backend->chat) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    return runtime->backend->chat(runtime->backend_ctx,
-                                  &runtime->profile,
-                                  request,
-                                  out_response,
-                                  out_error_message);
+    started_us = esp_timer_get_time();
+    psram_free_before = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    err = runtime->backend->chat(runtime->backend_ctx,
+                                 &runtime->profile,
+                                 request,
+                                 out_response,
+                                 out_error_message);
+    psram_free_after = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    psram_largest_after = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    record_request_result(err == ESP_OK,
+                          out_response,
+                          out_error_message ? *out_error_message : NULL,
+                          started_us,
+                          psram_free_before,
+                          psram_free_after,
+                          psram_largest_after);
+    return err;
 }
 
 esp_err_t claw_llm_runtime_infer_media(claw_llm_runtime_t *runtime,
@@ -238,15 +324,43 @@ esp_err_t claw_llm_runtime_infer_media(claw_llm_runtime_t *runtime,
                                        char **out_text,
                                        char **out_error_message)
 {
+    int64_t started_us;
+    size_t psram_free_before;
+    size_t psram_free_after;
+    size_t psram_largest_after;
+    esp_err_t err;
+
     if (!runtime || !runtime->backend || !runtime->backend->infer_media) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    return runtime->backend->infer_media(runtime->backend_ctx,
-                                         &runtime->profile,
-                                         request,
-                                         out_text,
-                                         out_error_message);
+    started_us = esp_timer_get_time();
+    psram_free_before = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    err = runtime->backend->infer_media(runtime->backend_ctx,
+                                        &runtime->profile,
+                                        request,
+                                        out_text,
+                                        out_error_message);
+    psram_free_after = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    psram_largest_after = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    record_request_result(err == ESP_OK,
+                          NULL,
+                          out_error_message ? *out_error_message : NULL,
+                          started_us,
+                          psram_free_before,
+                          psram_free_after,
+                          psram_largest_after);
+    return err;
+}
+
+void claw_llm_runtime_get_diagnostics(claw_llm_runtime_diagnostics_t *out_snapshot)
+{
+    if (!out_snapshot) {
+        return;
+    }
+    taskENTER_CRITICAL(&s_diagnostics_mux);
+    *out_snapshot = s_diagnostics;
+    taskEXIT_CRITICAL(&s_diagnostics_mux);
 }
 
 void claw_llm_runtime_deinit(claw_llm_runtime_t *runtime)
@@ -274,6 +388,7 @@ void claw_llm_response_free(claw_llm_response_t *response)
     free(response->text);
     free(response->reasoning_content);
     free(response->raw_message_json);
+    free(response->finish_reason);
     for (i = 0; i < response->tool_call_count; i++) {
         free(response->tool_calls[i].id);
         free(response->tool_calls[i].name);

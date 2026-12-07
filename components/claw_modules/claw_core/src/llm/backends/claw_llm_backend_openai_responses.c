@@ -54,7 +54,7 @@ static char *dup_printf(const char *fmt, ...)
 static bool reasoning_effort_is_valid(const char *effort)
 {
     static const char *const values[] = {
-        "none", "low", "medium", "high", "xhigh", "max",
+        "none", "minimal", "low", "medium", "high", "xhigh", "max",
     };
     size_t i;
 

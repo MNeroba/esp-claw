@@ -372,6 +372,45 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
     );
   };
 
+  const selectedModel = () => modelCatalog().find((model) => model.id === llmForm.llm_model);
+  const reasoningEfforts = () => selectedModel()?.reasoningEfforts ?? [];
+
+  const applyModelCapabilities = (model: LlmModelOption) => {
+    setLlmForm('llm_model', model.id);
+    if (model.supportsTools !== undefined) {
+      setLlmForm('llm_supports_tools', String(model.supportsTools));
+    }
+    if (model.supportsVision !== undefined) {
+      setLlmForm('llm_supports_vision', String(model.supportsVision));
+    }
+    if (model.reasoningEfforts !== undefined) {
+      const currentEffort = llmForm.llm_reasoning_effort;
+      setLlmForm('llm_reasoning_effort', model.reasoningEfforts.includes(currentEffort)
+        ? currentEffort
+        : model.reasoningEfforts[0] ?? '');
+    } else if (model.supportsReasoning !== undefined) {
+      setLlmForm('llm_reasoning_effort', '');
+    }
+  };
+
+  let autoCapabilitiesKey = '';
+  createEffect(() => {
+    const providerKey = modelCatalogProvider();
+    const modelId = llmForm.llm_model;
+    if (!providerKey || modelCatalogLoadedFor() !== providerKey || modelCatalog().length === 0) return;
+    const model = selectedModel();
+    const key = `${providerKey}:${modelId}`;
+    if (key === autoCapabilitiesKey) return;
+    autoCapabilitiesKey = key;
+    if (model) {
+      applyModelCapabilities(model);
+    } else {
+      setLlmForm('llm_supports_tools', 'false');
+      setLlmForm('llm_supports_vision', 'false');
+      setLlmForm('llm_reasoning_effort', '');
+    }
+  });
+
   const applyPreset = (key: ProviderKey) => {
     const preset = PROVIDER_PRESETS[key];
     setProvider(key);
@@ -675,13 +714,7 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
                               onChange={(event) => {
                                 const model = visibleModels().find((item) => item.id === event.currentTarget.value);
                                 if (!model) return;
-                                setLlmForm('llm_model', model.id);
-                                if (model.supportsTools !== undefined) {
-                                  setLlmForm('llm_supports_tools', String(model.supportsTools));
-                                }
-                                if (model.supportsVision !== undefined) {
-                                  setLlmForm('llm_supports_vision', String(model.supportsVision));
-                                }
+                                applyModelCapabilities(model);
                                 setModelSearchQuery('');
                               }}
                             >
@@ -715,16 +748,17 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
                       onInput={(event) => setLlmForm('llm_api_key', event.currentTarget.value)}
                     />
 
-                    <Show when={provider() === 'opencode_go'}>
-                      <TextInput
-                        label={t('llmReasoningEffort')}
-                        placeholder={t('llmReasoningEffortPlaceholder') as string}
+                    <label class="flex flex-col gap-1.5 text-[0.8rem] text-[var(--color-text-secondary)]">
+                      {t('llmReasoningEffort') as string}
+                      <select
+                        class="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-input)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none focus:border-[var(--color-border-accent)]"
                         value={llmForm.llm_reasoning_effort}
-                        onInput={(event) =>
-                          setLlmForm('llm_reasoning_effort', event.currentTarget.value)
-                        }
-                      />
-                    </Show>
+                        onChange={(event) => setLlmForm('llm_reasoning_effort', event.currentTarget.value)}
+                      >
+                        <option value="">{t('llmReasoningEffortAuto') as string}</option>
+                        <For each={reasoningEfforts()}>{(effort) => <option value={effort}>{effort}</option>}</For>
+                      </select>
+                    </label>
 
                     <Show when={isAdvancedProvider(provider())}>
                       <>

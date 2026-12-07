@@ -20,6 +20,7 @@ set(http_server_srcs
     "http_server_config_api.c"
     "http_server_lua_modules_api.c"
     "http_server_status_api.c"
+    "http_server_llm_api.c"
     "http_server_files_api.c"
     "http_server_webim_api.c"
     "http_server_webim_sessions.c"
@@ -30,12 +31,26 @@ set(http_server_srcs
 set(http_server_requires
     app_config
     app_claw
+    claw_core
+    claw_skill
+    claw_cap
+    esp_hw_support
     esp_http_server
+    app_update
+    esp_driver_tsens
     heap
+    fatfs
+    esp_partition
+    spi_flash
+    lwip
     mbedtls
     nvs_flash
     esp_timer
 )
+
+if(CONFIG_APP_CLAW_CAP_SCHEDULER)
+    list(APPEND http_server_requires cap_scheduler)
+endif()
 
 if(CONFIG_APP_CLAW_LUA_MODULE_HTTP_SERVER)
     list(APPEND http_server_srcs "http_server_lua_app_api.c")

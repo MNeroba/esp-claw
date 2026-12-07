@@ -156,6 +156,9 @@ static esp_err_t try_append_message(claw_core_state_t *core,
     free(owned_text);
 
     if (err == ESP_OK) {
+        xSemaphoreTake(core->inflight_lock, portMAX_DELAY);
+        if (core->diagnostics_messages_received < UINT64_MAX) core->diagnostics_messages_received++;
+        xSemaphoreGive(core->inflight_lock);
         out_receipt->disposition = CLAW_CORE_MESSAGE_APPENDED_TO_RUN;
         out_receipt->run_id = inflight_request_id;
         ESP_LOGI(TAG,
@@ -202,6 +205,10 @@ esp_err_t claw_core_ingress_start_run(claw_core_state_t *core,
         claw_core_free_request_item(&item);
         return ESP_ERR_TIMEOUT;
     }
+
+    xSemaphoreTake(core->inflight_lock, portMAX_DELAY);
+    if (core->diagnostics_messages_received < UINT64_MAX) core->diagnostics_messages_received++;
+    xSemaphoreGive(core->inflight_lock);
 
     return ESP_OK;
 }

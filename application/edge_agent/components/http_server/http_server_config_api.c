@@ -170,6 +170,7 @@ static bool is_reasoning_effort(const char *value)
 {
     return value &&
            (strcmp(value, "none") == 0 ||
+            strcmp(value, "minimal") == 0 ||
             strcmp(value, "low") == 0 ||
             strcmp(value, "medium") == 0 ||
             strcmp(value, "high") == 0 ||
@@ -456,7 +457,7 @@ static esp_err_t config_post_handler(httpd_req_t *req)
             free(config);
             return httpd_resp_send_err(req,
                                        HTTPD_400_BAD_REQUEST,
-                                       "llm_reasoning_effort must be none/low/medium/high/xhigh/max");
+                                       "llm_reasoning_effort must be none/minimal/low/medium/high/xhigh/max");
         }
         strlcpy(field_mutable(config, field), item->valuestring, field->size);
         wifi_changed = wifi_changed || strcmp(field->group, "wifi") == 0;

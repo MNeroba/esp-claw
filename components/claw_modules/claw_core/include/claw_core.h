@@ -36,6 +36,17 @@ typedef enum {
     CLAW_CORE_AGENT_LOOP_PHASE_FINALIZING,
 } claw_core_agent_loop_phase_t;
 
+typedef struct {
+    claw_core_agent_loop_phase_t phase;
+    uint32_t active_sessions;
+    uint32_t queue_depth;
+    uint64_t messages_received;
+    uint64_t tool_calls;
+    uint64_t successful_runs;
+    uint64_t failed_runs;
+    bool last_run_failed;
+} claw_core_diagnostics_t;
+
 #define CLAW_CORE_REQUEST_FLAG_PUBLISH_OUT_MESSAGE (1U << 0)
 #define CLAW_CORE_REQUEST_FLAG_SKIP_RESPONSE_QUEUE (1U << 1)
 #define CLAW_CORE_REQUEST_FLAG_PUBLISH_STAGE_MESSAGE  (1U << 3)
@@ -230,6 +241,8 @@ esp_err_t claw_core_cancel_request(claw_core_handle_t core, uint32_t request_id)
 /** Cancel the in-flight request only when it belongs to the given session. */
 esp_err_t claw_core_cancel_session(claw_core_handle_t core, const char *session_id);
 claw_core_agent_loop_phase_t claw_core_get_agent_loop_phase(claw_core_handle_t core);
+/** Copy low-cost runtime counters; returns ESP_ERR_TIMEOUT if the state lock is busy. */
+esp_err_t claw_core_get_diagnostics(claw_core_handle_t core, claw_core_diagnostics_t *out_snapshot);
 esp_err_t claw_core_receive(claw_core_handle_t core,
                             claw_core_response_t *response,
                             uint32_t timeout_ms);

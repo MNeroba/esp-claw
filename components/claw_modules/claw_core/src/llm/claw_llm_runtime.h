@@ -38,6 +38,29 @@ typedef struct {
 } claw_llm_backend_defaults_t;
 
 typedef struct {
+    bool has_request;
+    bool last_success;
+    bool last_tokens_available;
+    bool last_cost_available;
+    uint64_t success_count;
+    uint64_t failure_count;
+    uint64_t input_tokens_total;
+    uint64_t output_tokens_total;
+    uint64_t reasoning_tokens_total;
+    uint64_t all_tokens_total;
+    uint32_t last_prompt_tokens;
+    uint32_t last_completion_tokens;
+    uint32_t last_reasoning_tokens;
+    uint32_t last_duration_ms;
+    uint32_t average_duration_ms;
+    uint32_t last_psram_free_bytes;
+    uint32_t last_psram_largest_free_block_bytes;
+    int64_t last_success_unix_seconds;
+    double last_cost_usd;
+    char last_error[160];
+} claw_llm_runtime_diagnostics_t;
+
+typedef struct {
     const char *id;
     const claw_llm_backend_vtable_t *vtable;
     claw_llm_backend_defaults_t defaults;
@@ -58,6 +81,7 @@ esp_err_t claw_llm_runtime_infer_media(claw_llm_runtime_t *runtime,
                                        const claw_llm_media_request_t *request,
                                        char **out_text,
                                        char **out_error_message);
+void claw_llm_runtime_get_diagnostics(claw_llm_runtime_diagnostics_t *out_snapshot);
 void claw_llm_runtime_deinit(claw_llm_runtime_t *runtime);
 
 esp_err_t claw_llm_register_custom_backend(const claw_llm_custom_backend_registration_t *registration);

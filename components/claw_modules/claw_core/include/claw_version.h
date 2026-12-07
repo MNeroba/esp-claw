@@ -29,6 +29,9 @@ const char *claw_get_version(void);
 /** Return the ESP-Claw framework Git build version from git describe. */
 const char *claw_get_git_version(void);
 
+/** Return the short Git commit hash embedded at build time. */
+const char *claw_get_git_commit(void);
+
 #ifdef __cplusplus
 }
 #endif

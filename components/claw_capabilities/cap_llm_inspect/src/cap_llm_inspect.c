@@ -59,6 +59,7 @@ static esp_err_t cap_llm_inspect_execute(const char *input_json,
     asset.path = path_json->valuestring;
     request.system_prompt = CAP_LLM_INSPECT_SYSTEM_PROMPT;
     request.user_prompt = prompt_json->valuestring;
+    request.session_id = ctx->session_id;
     request.media = &asset;
     request.media_count = 1;
     err = claw_core_llm_infer_media(ctx->core, &request, &analysis, &error_message);

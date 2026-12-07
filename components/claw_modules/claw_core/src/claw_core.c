@@ -358,6 +358,35 @@ claw_core_agent_loop_phase_t claw_core_get_agent_loop_phase(claw_core_handle_t c
     return claw_core_control_get_phase(core);
 }
 
+esp_err_t claw_core_get_diagnostics(claw_core_handle_t core, claw_core_diagnostics_t *out_snapshot)
+{
+    if (!core || !out_snapshot || !core->inflight_lock) return ESP_ERR_INVALID_ARG;
+    if (xSemaphoreTake(core->inflight_lock, pdMS_TO_TICKS(20)) != pdTRUE) return ESP_ERR_TIMEOUT;
+
+    memset(out_snapshot, 0, sizeof(*out_snapshot));
+    out_snapshot->phase = core->agent_loop_phase;
+    out_snapshot->queue_depth = core->request_queue ? uxQueueMessagesWaiting(core->request_queue) : 0;
+    out_snapshot->messages_received = core->diagnostics_messages_received;
+    out_snapshot->tool_calls = core->diagnostics_tool_calls;
+    out_snapshot->successful_runs = core->diagnostics_successful_runs;
+    out_snapshot->failed_runs = core->diagnostics_failed_runs;
+    out_snapshot->last_run_failed = core->diagnostics_last_run_failed;
+    for (claw_core_pending_run_t *run = core->pending_runs; run; run = run->next) {
+        bool seen = false;
+        if (run->session_id && run->session_id[0]) {
+            for (claw_core_pending_run_t *prior = core->pending_runs; prior != run; prior = prior->next) {
+                if (prior->session_id && strcmp(prior->session_id, run->session_id) == 0) {
+                    seen = true;
+                    break;
+                }
+            }
+        }
+        if (!seen && out_snapshot->active_sessions < UINT32_MAX) out_snapshot->active_sessions++;
+    }
+    xSemaphoreGive(core->inflight_lock);
+    return ESP_OK;
+}
+
 esp_err_t claw_core_start_run(claw_core_handle_t core,
                               const claw_core_request_t *request,
                               uint32_t timeout_ms)

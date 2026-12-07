@@ -101,6 +101,8 @@ esp_err_t cap_scheduler_resume(const char *id);
 esp_err_t cap_scheduler_trigger_now(const char *id);
 esp_err_t cap_scheduler_get_snapshot(const char *id, cap_scheduler_snapshot_t *out);
 esp_err_t cap_scheduler_list_json(char *buf, size_t size);
+/** Read the number of registered schedules without allocating or rendering JSON. */
+esp_err_t cap_scheduler_get_counts(uint32_t *out_total, uint32_t *out_enabled);
 esp_err_t cap_scheduler_get_state_json(const char *id, char *buf, size_t size);
 esp_err_t cap_scheduler_handle_time_sync(void);
 

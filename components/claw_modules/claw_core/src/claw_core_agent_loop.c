@@ -362,6 +362,14 @@ void claw_core_agent_loop_task(void *arg)
             claw_core_control_set_phase(core, CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL);
             claw_core_log_tool_call_names(request.view.request_id, &llm_response);
             claw_core_publish_stage_tool_calls(&request.view, &llm_response, iteration);
+            if (xSemaphoreTake(core->inflight_lock, portMAX_DELAY) == pdTRUE) {
+                if (UINT64_MAX - core->diagnostics_tool_calls < llm_response.tool_call_count) {
+                    core->diagnostics_tool_calls = UINT64_MAX;
+                } else {
+                    core->diagnostics_tool_calls += llm_response.tool_call_count;
+                }
+                xSemaphoreGive(core->inflight_lock);
+            }
             for (size_t tc = 0; tc < llm_response.tool_call_count; tc++) {
                 claw_core_obs_csv_append(obs_tool_calls_csv,
                                          sizeof(obs_tool_calls_csv),
@@ -457,6 +465,13 @@ finish_request:
             core->inflight_abort = false;
             core->inflight_abort_reason = CLAW_CORE_CONTROL_ABORT_REASON_NONE;
             claw_core_ingress_clear_run_inbox_locked(core);
+            if (response.view.status == CLAW_CORE_RESPONSE_STATUS_OK) {
+                if (core->diagnostics_successful_runs < UINT64_MAX) core->diagnostics_successful_runs++;
+                core->diagnostics_last_run_failed = false;
+            } else if (core->diagnostics_failed_runs < UINT64_MAX) {
+                core->diagnostics_failed_runs++;
+                core->diagnostics_last_run_failed = true;
+            }
             xSemaphoreGive(core->inflight_lock);
             if (was_cancelled && err != ESP_OK && response.view.error_message) {
                 /* Replace the generic transport error with a clearer one. */

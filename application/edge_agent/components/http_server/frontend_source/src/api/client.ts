@@ -122,6 +122,161 @@ export type StatusInfo = {
   ap_ip: string;
   wifi_mode: string;
   storage_base_path: string;
+  updated_uptime_ms: number | null;
+  updated_unix_seconds: number | null;
+  device: {
+    board: string | null;
+    soc: string | null;
+    chip_revision: number | null;
+    cores: number | null;
+    cpu_frequency_mhz: number | null;
+    firmware_version: string | null;
+    git_version: string | null;
+    git_commit: string | null;
+    build_date: string | null;
+    idf_version: string | null;
+    uptime_seconds: number | null;
+    reset_reason: string | null;
+    system_time_unix: number | null;
+    ntp_status: 'synced' | 'waiting' | 'disabled' | 'unavailable';
+  };
+  memory: {
+    internal_ram: MemoryMetrics;
+    psram: MemoryMetrics & { available: boolean };
+  };
+  processor: {
+    frequency_mhz: number | null;
+    task_count: number | null;
+    temperature_celsius: number | null;
+    core_load_percent: (number | null)[];
+    load_percent: number | null;
+  };
+  storage: {
+    flash_total_bytes: number | null;
+    app_partition_bytes: number | null;
+    app_partition_label: string | null;
+    filesystem: {
+      type: string | null;
+      path: string | null;
+      mounted: boolean;
+      total_bytes: number | null;
+      used_bytes: number | null;
+      free_bytes: number | null;
+      agent_memory_files_bytes: number | null;
+      conversation_history_bytes: number | null;
+    };
+    partitions: {
+      label: string;
+      type: number;
+      subtype: number;
+      size_bytes: number;
+      used_bytes: number | null;
+    }[];
+  };
+  network: {
+    wifi_connected: boolean;
+    ssid: string | null;
+    ip: string | null;
+    mac: string | null;
+    gateway: string | null;
+    dns: string | null;
+    netmask: string | null;
+    rssi_dbm: number | null;
+    signal_quality_percent: number | null;
+    channel: number | null;
+    band: string | null;
+    standard: string | null;
+    reconnect_count: number | null;
+    internet_connected: boolean | null;
+    ap_active: boolean;
+    ap_ssid?: string | null;
+    ap_ip?: string | null;
+  };
+  llm: {
+    provider: string | null;
+    model: string | null;
+    backend_type: string | null;
+    supports_tools: boolean;
+    supports_vision: boolean;
+    last_request_status: 'success' | 'error' | 'never' | 'unavailable';
+    last_success_unix_seconds: number | null;
+    last_duration_ms: number | null;
+    average_duration_ms: number | null;
+    success_count: number | null;
+    failure_count: number | null;
+    last_error: string | null;
+    tokens: {
+      input_total: number | null;
+      output_total: number | null;
+      reasoning_total: number | null;
+      total: number | null;
+      last_input: number | null;
+      last_output: number | null;
+      last_reasoning: number | null;
+    };
+  };
+  agent: {
+    state: 'Idle' | 'Processing' | 'Waiting for LLM' | 'Executing Tool' | 'Error' | 'Unavailable';
+    active_sessions: number | null;
+    messages_processed: number | null;
+    tool_calls: number | null;
+    successful_operations: number | null;
+    failed_operations: number | null;
+    registered_tools: number | null;
+    registered_skills: number | null;
+    queue_size: number | null;
+    scheduled_tasks: number | null;
+    memory_status: string;
+  };
+  services: { name: string; status: 'Running' | 'Idle' | 'Disabled' | 'Error' | 'Unavailable' }[];
+};
+
+export type MemoryMetrics = {
+  total_bytes: number | null;
+  used_bytes: number | null;
+  free_bytes: number | null;
+  minimum_free_bytes: number | null;
+  largest_free_block_bytes: number | null;
+  used_percent: number | null;
+  fragmentation_percent: number | null;
+  fragmentation_warning: boolean | null;
+};
+
+export type LlmTestConfig = Pick<AppConfig,
+  | 'llm_api_key'
+  | 'llm_backend_type'
+  | 'llm_endpoint_provider'
+  | 'llm_model'
+  | 'llm_base_url'
+  | 'llm_auth_type'
+  | 'llm_timeout_ms'
+  | 'llm_max_tokens'
+  | 'llm_default_image_max_bytes'
+  | 'llm_max_tokens_field'
+  | 'llm_reasoning_effort'
+  | 'llm_supports_tools'
+  | 'llm_supports_vision'
+  | 'llm_image_remote_url_only'
+>;
+
+export type LlmTestKind = 'connection' | 'tools' | 'vision';
+
+export type LlmTestResult = {
+  job_id: number;
+  status: 'queued' | 'running' | 'completed';
+  done: boolean;
+  ok: boolean;
+  check: LlmTestKind;
+  message: string;
+  duration_ms?: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  reasoning_tokens?: number;
+  total_tokens?: number;
+  cost_usd?: number;
+  psram_free_before_bytes?: number;
+  psram_free_after_bytes?: number;
+  psram_largest_free_block_bytes?: number;
 };
 
 export type AuthStatus = { configured: boolean; authenticated: boolean };
@@ -253,7 +408,22 @@ async function request<T>(
 }
 
 export function fetchStatus(signal?: AbortSignal) {
-  return request<StatusInfo>('/api/status', { signal }, 'Failed to load status');
+  return request<StatusInfo>('/api/status', { signal, cache: 'no-store' }, 'Failed to load status');
+}
+
+export function startLlmTest(check: LlmTestKind, config: LlmTestConfig) {
+  return request<{ job_id: number }>('/api/llm/test', {
+    method: 'POST',
+    signal: AbortSignal.timeout(10000),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ check, config }),
+  }, 'Could not start LLM test');
+}
+
+export function fetchLlmTest(jobId: number) {
+  return request<LlmTestResult>(`/api/llm/test?id=${jobId}`, {
+    signal: AbortSignal.timeout(10000),
+  }, 'Could not read LLM test result');
 }
 
 /** Fetch a subset of the configuration, filtered by group names. */

@@ -630,12 +630,13 @@ static esp_err_t llm_config_execute(const char *input_json,
         }
         if (!has_effort ||
                 (strcmp(parse_buf->reasoning_effort, "none") != 0 &&
+                 strcmp(parse_buf->reasoning_effort, "minimal") != 0 &&
                  strcmp(parse_buf->reasoning_effort, "low") != 0 &&
                  strcmp(parse_buf->reasoning_effort, "medium") != 0 &&
                  strcmp(parse_buf->reasoning_effort, "high") != 0 &&
                  strcmp(parse_buf->reasoning_effort, "xhigh") != 0 &&
                  strcmp(parse_buf->reasoning_effort, "max") != 0)) {
-            strlcpy(output, "Usage: /llm reasoning <none|low|medium|high|xhigh|max>", output_size);
+            strlcpy(output, "Usage: /llm reasoning <none|minimal|low|medium|high|xhigh|max>", output_size);
             err = ESP_OK;
             goto cleanup;
         }

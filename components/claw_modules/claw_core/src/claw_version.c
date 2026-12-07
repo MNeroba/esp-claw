@@ -12,6 +12,9 @@
 #ifndef CLAW_GIT_VERSION
 #define CLAW_GIT_VERSION "unknown"
 #endif
+#ifndef CLAW_GIT_COMMIT
+#define CLAW_GIT_COMMIT "unknown"
+#endif
 
 const char *claw_get_version(void)
 {
@@ -21,4 +24,9 @@ const char *claw_get_version(void)
 const char *claw_get_git_version(void)
 {
     return CLAW_GIT_VERSION;
+}
+
+const char *claw_get_git_commit(void)
+{
+    return CLAW_GIT_COMMIT;
 }

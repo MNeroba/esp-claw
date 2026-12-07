@@ -3,6 +3,9 @@ export type LlmModelOption = {
   name: string;
   supportsTools?: boolean;
   supportsVision?: boolean;
+  supportsReasoning?: boolean;
+  /** Empty when the provider exposes reasoning but no per-model effort list. */
+  reasoningEfforts?: string[];
 };
 
 type OpenCodeGoModelsResponse = {
@@ -10,6 +13,11 @@ type OpenCodeGoModelsResponse = {
     id?: unknown;
     name?: unknown;
     type?: unknown;
+    modalities?: { input?: unknown };
+    capabilities?: {
+      tools?: { supported?: unknown };
+      reasoning?: { supported?: unknown; effort?: unknown };
+    };
   }>;
 };
 
@@ -22,6 +30,9 @@ type OpenRouterModelsResponse = {
     architecture?: {
       input_modalities?: unknown;
       output_modalities?: unknown;
+    };
+    capabilities?: {
+      reasoning?: { supported?: unknown; effort?: unknown };
     };
   }>;
 };
@@ -44,6 +55,19 @@ function normalizedName(name: unknown, id: string): string {
   return typeof name === 'string' && name.trim() ? name.trim() : id;
 }
 
+function includesImage(modalities: unknown): boolean {
+  return Array.isArray(modalities) && modalities.some((value) =>
+    typeof value === 'string' && (value === 'image' || value.startsWith('image/')),
+  );
+}
+
+function reasoningEfforts(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return [...new Set(value.filter((item): item is string =>
+    typeof item === 'string' && /^[a-z][a-z0-9_-]*$/i.test(item),
+  ))];
+}
+
 export async function fetchOpenCodeGoModels(): Promise<LlmModelOption[]> {
   const payload = await fetchModelCatalog<OpenCodeGoModelsResponse>(OPENCODE_GO_MODELS_URL, 'OpenCode Go');
   if (!Array.isArray(payload.data)) {
@@ -54,7 +78,19 @@ export async function fetchOpenCodeGoModels(): Promise<LlmModelOption[]> {
   for (const item of payload.data) {
     if (item.type !== 'chat' || typeof item.id !== 'string' || !item.id.trim()) continue;
     const id = item.id.trim();
-    models.set(id, { id, name: normalizedName(item.name, id) });
+    const capabilities = item.capabilities;
+    const reasoning = capabilities?.reasoning;
+    const efforts = reasoningEfforts(reasoning?.effort);
+    models.set(id, {
+      id,
+      name: normalizedName(item.name, id),
+      supportsTools: typeof capabilities?.tools?.supported === 'boolean'
+        ? capabilities.tools.supported
+        : undefined,
+      supportsVision: includesImage(item.modalities?.input),
+      supportsReasoning: typeof reasoning?.supported === 'boolean' ? reasoning.supported : undefined,
+      reasoningEfforts: efforts,
+    });
   }
 
   if (models.size === 0) {
@@ -91,7 +127,12 @@ export async function fetchOpenRouterModels(apiKey?: string): Promise<LlmModelOp
       id,
       name: normalizedName(item.name, id),
       supportsTools: supportedParameters.includes('tools'),
-      supportsVision: inputModalities.includes('image'),
+      supportsVision: includesImage(inputModalities),
+      supportsReasoning: supportedParameters.includes('reasoning') ||
+        supportedParameters.includes('reasoning_effort'),
+      // OpenRouter's catalog reports whether reasoning is accepted, but not
+      // the levels each routed provider supports; keep the UI on Auto there.
+      reasoningEfforts: [],
     });
   }
 
