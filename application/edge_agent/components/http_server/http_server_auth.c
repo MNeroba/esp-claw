@@ -42,6 +42,7 @@ typedef struct {
 typedef struct {
     bool active;
     char token[65];
+    char cookie[160];
     int64_t created_us;
 } auth_session_t;
 
@@ -302,9 +303,18 @@ static esp_err_t create_auth_session(httpd_req_t *req)
     slot->active = true;
     slot->created_us = now;
 
-    char cookie[160];
-    snprintf(cookie, sizeof(cookie), AUTH_COOKIE_NAME "=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200", slot->token);
-    esp_err_t err = httpd_resp_set_hdr(req, "Set-Cookie", cookie);
+    char cookie[sizeof(slot->cookie)];
+    int cookie_len = snprintf(cookie,
+             sizeof(cookie),
+             AUTH_COOKIE_NAME "=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200",
+             slot->token);
+    if (cookie_len < 0 || (size_t)cookie_len >= sizeof(slot->cookie)) {
+        secure_zero(slot, sizeof(*slot));
+        return ESP_ERR_INVALID_SIZE;
+    }
+    memcpy(slot->cookie, cookie, (size_t)cookie_len + 1);
+    secure_zero(cookie, sizeof(cookie));
+    esp_err_t err = httpd_resp_set_hdr(req, "Set-Cookie", slot->cookie);
     if (err != ESP_OK) {
         secure_zero(slot, sizeof(*slot));
         return err;
