@@ -31,7 +31,7 @@ Skill management mode is determined by its storage root. Skills in writable DATA
 `metadata.cap_groups` is optional: a list of capability group ids. When the Skill activates, those groups become visible to the LLM (tools exposed). This binds “how to use tools” with “having the tools” for the same lifecycle so the model cannot call tools without the guide.
 
 <Aside type="tip">
-  Values in `metadata.cap_groups` are `claw_cap_group_info_t.id` strings—the ids used when each capability group registers (e.g. `cap_lua`, `cap_im_qq`).
+  Values in `metadata.cap_groups` are `claw_cap_group_info_t.id` strings—the ids used when each capability group registers (e.g. `cap_lua`, `cap_im_tg`).
 </Aside>
 
 For other fields, see the [Skill package spec](https://github.com/espressif/esp-claw/blob/master/components/common/skill_builder/skills/skill_creator/references/skill-package-spec.md).
