@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "cap_im_tg.h"
+#include "cap_im_tg_commands.h"
 #include "cap_im_attachment.h"
 #include "claw_utils_string.h"
 
-#include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <stdbool.h>
@@ -85,6 +85,7 @@ typedef struct {
 
 static EXT_RAM_BSS_ATTR cap_im_tg_state_t s_tg;
 static bool s_tg_initialized;
+
 
 static void cap_im_tg_init_defaults(void)
 {
@@ -736,10 +737,12 @@ static void cap_im_tg_handle_update(cJSON *update_json)
 
     text_json = cJSON_GetObjectItem(message_json, "text");
     if (cJSON_IsString(text_json) && text_json->valuestring && text_json->valuestring[0]) {
-        if (cap_im_tg_publish_inbound_text(chat_id,
-                                           sender_id,
-                                           message_id,
-                                           text_json->valuestring) == ESP_OK) {
+        if (cap_im_tg_commands_handle(chat_id, sender_id, message_id, text_json->valuestring, cap_im_tg_publish_inbound_text)) {
+            ESP_LOGI(TAG, "Handled Telegram command from admin");
+        } else if (cap_im_tg_publish_inbound_text(chat_id,
+                                                  sender_id,
+                                                  message_id,
+                                                  text_json->valuestring) == ESP_OK) {
             ESP_LOGI(TAG, "Telegram inbound %s: %.48s%s",
                      chat_id,
                      text_json->valuestring,

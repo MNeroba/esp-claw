@@ -348,6 +348,11 @@ esp_err_t claw_core_cancel_request(claw_core_handle_t core, uint32_t request_id)
     return claw_core_control_cancel_request(core, request_id);
 }
 
+esp_err_t claw_core_cancel_session(claw_core_handle_t core, const char *session_id)
+{
+    return claw_core_control_cancel_session(core, session_id);
+}
+
 claw_core_agent_loop_phase_t claw_core_get_agent_loop_phase(claw_core_handle_t core)
 {
     return claw_core_control_get_phase(core);

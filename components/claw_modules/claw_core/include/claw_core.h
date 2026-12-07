@@ -227,6 +227,8 @@ esp_err_t claw_core_post_message(claw_core_handle_t core,
 /* Returns idle, queued or running; includes requests not yet picked by the worker. */
 const char *claw_core_session_state(claw_core_handle_t core, const char *session_id);
 esp_err_t claw_core_cancel_request(claw_core_handle_t core, uint32_t request_id);
+/** Cancel the in-flight request only when it belongs to the given session. */
+esp_err_t claw_core_cancel_session(claw_core_handle_t core, const char *session_id);
 claw_core_agent_loop_phase_t claw_core_get_agent_loop_phase(claw_core_handle_t core);
 esp_err_t claw_core_receive(claw_core_handle_t core,
                             claw_core_response_t *response,

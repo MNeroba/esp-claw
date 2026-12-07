@@ -19,10 +19,6 @@ dependencies:
     path: ../../claw_capabilities/cap_agent_mgr
 
   cap_im_platform:
-    rules:
-      - if: >-
-          $CONFIG{APP_CLAW_CAP_IM_FEISHU} == True || $CONFIG{APP_CLAW_CAP_IM_QQ} == True ||
-          $CONFIG{APP_CLAW_CAP_IM_TG} == True || $CONFIG{APP_CLAW_CAP_IM_WECHAT} == True
     path: ../../claw_capabilities/cap_im_platform
 
   cap_im_local:
@@ -81,8 +77,6 @@ dependencies:
     path: ../../claw_capabilities/cap_session_mgr
 
   cap_skill_mgr:
-    rules:
-      - if: $CONFIG{APP_CLAW_CAP_SKILL_MGR} == True
     path: ../../claw_capabilities/cap_skill_mgr
 
   cap_system:

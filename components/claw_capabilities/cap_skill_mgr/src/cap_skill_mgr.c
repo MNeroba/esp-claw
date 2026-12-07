@@ -441,3 +441,21 @@ esp_err_t cap_skill_mgr_register_group(void)
     }
     return ESP_OK;
 }
+
+esp_err_t cap_skill_mgr_publish_admin_approved(const char *skill_id)
+{
+    esp_err_t err;
+
+    if (!claw_skill_id_is_valid(skill_id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_skill_mutation_lock) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_skill_mutation_lock, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    err = claw_skill_publish(skill_id);
+    xSemaphoreGive(s_skill_mutation_lock);
+    return err;
+}

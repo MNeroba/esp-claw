@@ -18,6 +18,7 @@ endif()
 if(CONFIG_APP_CLAW_CAP_IM_TG)
     list(APPEND srcs
         "src/cap_im_tg.c"
+        "src/cap_im_tg_commands.c"
     )
 endif()
 
@@ -34,6 +35,10 @@ idf_component_register(
         "include"
     REQUIRES
         claw_cap
+        claw_core
+        claw_manager
+        claw_skill
+        cap_skill_mgr
         claw_utils
         claw_event_router
         esp_http_client

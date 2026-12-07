@@ -43,6 +43,12 @@ if(CONFIG_APP_CLAW_ENABLE_CLI)
     list(APPEND app_claw_srcs "app_claw_cli.c")
 endif()
 
+set(app_claw_priv_requires console)
+if(CONFIG_APP_CLAW_CAP_IM_FEISHU OR CONFIG_APP_CLAW_CAP_IM_QQ OR
+        CONFIG_APP_CLAW_CAP_IM_TG OR CONFIG_APP_CLAW_CAP_IM_WECHAT)
+    list(APPEND app_claw_priv_requires cap_im_platform)
+endif()
+
 idf_component_register(
     SRCS
         ${app_claw_srcs}
@@ -51,7 +57,7 @@ idf_component_register(
     REQUIRES
         claw_hw_registry
     PRIV_REQUIRES
-        console
+        ${app_claw_priv_requires}
 )
 
 # Use build-local Board Manager copies with hooks around its driver lifecycle.

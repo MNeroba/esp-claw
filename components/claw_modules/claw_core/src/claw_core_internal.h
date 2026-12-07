@@ -219,6 +219,7 @@ bool claw_core_control_take_run_inbox_http_abort(claw_core_state_t *core,
 void claw_core_control_clear_run_inbox_abort(claw_core_state_t *core,
                                              uint32_t request_id);
 esp_err_t claw_core_control_cancel_request(claw_core_state_t *core, uint32_t request_id);
+esp_err_t claw_core_control_cancel_session(claw_core_state_t *core, const char *session_id);
 claw_core_agent_loop_phase_t claw_core_control_get_phase(claw_core_state_t *core);
 
 void claw_core_publish_out_message_if_requested(const claw_core_request_item_t *request,

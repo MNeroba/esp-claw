@@ -6,6 +6,7 @@
 #include "claw_core_internal.h"
 
 #include <inttypes.h>
+#include <string.h>
 
 #include "esp_log.h"
 
@@ -79,6 +80,31 @@ esp_err_t claw_core_control_cancel_request(claw_core_state_t *core, uint32_t req
         armed = true;
         ESP_LOGI(TAG, "Cancel armed for in-flight request=%" PRIu32,
                  core->inflight_request_id);
+    }
+    xSemaphoreGive(core->inflight_lock);
+    return armed ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
+esp_err_t claw_core_control_cancel_session(claw_core_state_t *core, const char *session_id)
+{
+    bool armed = false;
+
+    if (!core || !core->initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!session_id || !session_id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (xSemaphoreTake(core->inflight_lock, pdMS_TO_TICKS(200)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (core->inflight_request_id != 0 &&
+            strcmp(core->inflight_session_id, session_id) == 0) {
+        core->inflight_abort = true;
+        core->inflight_abort_reason = CLAW_CORE_CONTROL_ABORT_REASON_CANCEL;
+        armed = true;
+        ESP_LOGI(TAG, "Cancel armed for in-flight session=%s request=%" PRIu32,
+                 session_id, core->inflight_request_id);
     }
     xSemaphoreGive(core->inflight_lock);
     return armed ? ESP_OK : ESP_ERR_NOT_FOUND;
