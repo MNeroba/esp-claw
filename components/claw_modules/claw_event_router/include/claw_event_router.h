@@ -38,6 +38,7 @@ typedef struct {
     BaseType_t task_core;
     uint32_t agent_submit_timeout_ms;
     bool default_route_messages_to_agent;
+    bool telegram_send_reasoning;
     claw_event_router_outbound_resolver_fn outbound_resolver;
     void *outbound_resolver_user_ctx;
 } claw_event_router_config_t;

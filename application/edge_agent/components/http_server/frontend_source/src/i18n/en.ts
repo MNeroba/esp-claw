@@ -220,6 +220,9 @@ export const en = {
     'Only this user can use the bot. Messages from other users and group chats are ignored.',
   tgAdminUserIdRequired: 'Set the admin Telegram User ID before enabling the bot.',
   tgAdminUserIdInvalid: 'Admin Telegram User ID must be a positive number.',
+  tgSendReasoning: 'Show progress messages in Telegram',
+  tgSendReasoningHint:
+    'Shows brief agent updates and tool names. Private model reasoning is never sent. When off, Telegram still shows “typing…” while a reply is being prepared.',
   tgBotTokenRequired: 'Set the Telegram Bot Token before enabling the bot.',
   imValidationIncompletePlatform:
     'Complete all required fields for {platform} before saving: {fields}.',

@@ -41,6 +41,7 @@ typedef struct {
     char llm_image_remote_url_only[8];
     char tg_bot_token[APP_CLAW_STR_LEN];
     char tg_admin_user_id[32];
+    char tg_send_reasoning[8];
     char search_provider[16];
     char search_brave_key[APP_CLAW_STR_LEN];
     char search_tavily_key[APP_CLAW_STR_LEN];

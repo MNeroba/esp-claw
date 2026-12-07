@@ -216,6 +216,9 @@ export const ru: Dict = {
     'Ботом может пользоваться только этот пользователь. Сообщения остальных пользователей и групповых чатов игнорируются.',
   tgAdminUserIdRequired: 'Укажите Telegram User ID администратора, чтобы включить бота.',
   tgAdminUserIdInvalid: 'Telegram User ID администратора должен быть положительным числом.',
+  tgSendReasoning: 'Показывать ход работы в Telegram',
+  tgSendReasoningHint:
+    'Показывает краткие обновления и названия инструментов. Личные рассуждения модели не отправляются. Если выключено, пока готовится ответ, Telegram показывает «Печатает…».',
   tgBotTokenRequired: 'Укажите токен Telegram-бота, чтобы включить его.',
   imValidationIncompletePlatform: 'Заполните все обязательные поля для {platform} перед сохранением: {fields}.',
   imValidationInvalidField: 'Поле {field} для {platform} заполнено неверно.',

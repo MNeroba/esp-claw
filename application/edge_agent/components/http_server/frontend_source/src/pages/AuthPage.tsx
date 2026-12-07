@@ -1,6 +1,7 @@
 import { createSignal, Show, type Component, type JSX } from 'solid-js';
 import { Button } from '../components/ui/Button';
 import { TextInput } from '../components/ui/FormField';
+import { Logo } from '../components/layout/StatusBar';
 import { t } from '../i18n';
 
 type AuthPageProps = {
@@ -37,8 +38,8 @@ export const AuthPage: Component<AuthPageProps> = (props) => {
     <div class="min-h-screen flex items-center justify-center p-5 bg-[var(--color-bg)]">
       <section class="w-full max-w-md rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] p-6 sm:p-8 shadow-xl">
         <div class="mb-6">
-          <div class="text-xl font-semibold text-[var(--color-text-primary)]">ESP-Claw</div>
-          <h1 class="mt-5 text-lg font-semibold text-[var(--color-text-primary)]">
+          <Logo class="mb-6 h-auto w-32 text-[var(--color-text-primary)]" />
+          <h1 class="text-lg font-semibold text-[var(--color-text-primary)]">
             {props.configured ? t('authLoginTitle') : t('authSetupTitle')}
           </h1>
           <p class="mt-2 text-sm leading-6 text-[var(--color-text-secondary)]">

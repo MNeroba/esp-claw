@@ -46,6 +46,7 @@ typedef struct {
 #define APP_DEFAULT_LLM_IMAGE_REMOTE_URL_ONLY "false"
 #define APP_DEFAULT_TG_BOT_TOKEN             ""
 #define APP_DEFAULT_TG_ADMIN_USER_ID         ""
+#define APP_DEFAULT_TG_SEND_REASONING        "false"
 #define APP_DEFAULT_SEARCH_BRAVE_KEY         ""
 #define APP_DEFAULT_SEARCH_PROVIDER          "tavily"
 #define APP_DEFAULT_SEARCH_TAVILY_KEY        ""
@@ -76,6 +77,7 @@ static const app_config_field_t s_fields[] = {
     APP_CONFIG_FIELD(llm_image_remote_url_only, "llm_img_url_o", APP_DEFAULT_LLM_IMAGE_REMOTE_URL_ONLY),
     APP_CONFIG_FIELD(tg_bot_token, "tg_bot_token", APP_DEFAULT_TG_BOT_TOKEN),
     APP_CONFIG_FIELD(tg_admin_user_id, "tg_admin_id", APP_DEFAULT_TG_ADMIN_USER_ID),
+    APP_CONFIG_FIELD(tg_send_reasoning, "tg_send_reason", APP_DEFAULT_TG_SEND_REASONING),
     APP_CONFIG_FIELD(search_brave_key, "brave_key", APP_DEFAULT_SEARCH_BRAVE_KEY),
     APP_CONFIG_FIELD(search_provider, "search_provider", APP_DEFAULT_SEARCH_PROVIDER),
     APP_CONFIG_FIELD(search_tavily_key, "tavily_key", APP_DEFAULT_SEARCH_TAVILY_KEY),
@@ -342,6 +344,7 @@ void app_config_to_claw(const app_config_t *config, app_claw_config_t *out)
             sizeof(out->llm_image_remote_url_only));
     strlcpy(out->tg_bot_token, config->tg_bot_token, sizeof(out->tg_bot_token));
     strlcpy(out->tg_admin_user_id, config->tg_admin_user_id, sizeof(out->tg_admin_user_id));
+    strlcpy(out->tg_send_reasoning, config->tg_send_reasoning, sizeof(out->tg_send_reasoning));
     strlcpy(out->search_brave_key, config->search_brave_key, sizeof(out->search_brave_key));
     strlcpy(out->search_provider, config->search_provider, sizeof(out->search_provider));
     strlcpy(out->search_tavily_key, config->search_tavily_key, sizeof(out->search_tavily_key));

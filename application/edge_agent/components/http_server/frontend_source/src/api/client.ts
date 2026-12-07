@@ -26,6 +26,7 @@ export type AppConfig = {
   llm_image_remote_url_only: string;
   tg_bot_token: string;
   tg_admin_user_id: string;
+  tg_send_reasoning: string;
   search_brave_key: string;
   search_provider: string;
   search_tavily_key: string;
@@ -61,6 +62,7 @@ export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
   im: [
     'tg_bot_token',
     'tg_admin_user_id',
+    'tg_send_reasoning',
   ],
   search: [
     'search_provider',

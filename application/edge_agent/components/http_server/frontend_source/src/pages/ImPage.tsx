@@ -3,6 +3,7 @@ import { createSignal, Show, type Component } from 'solid-js';
 import type { AppConfig } from '../api/client';
 import { Banner } from '../components/ui/Banner';
 import { TextInput } from '../components/ui/FormField';
+import { Switch } from '../components/ui/Switch';
 import { PageHeader } from '../components/ui/PageHeader';
 import { SavePanel } from '../components/ui/SavePanel';
 import { RestartConfirmModal } from '../components/system/RestartConfirmModal';
@@ -14,6 +15,7 @@ import { pushToast } from '../state/toast';
 type ImForm = {
   tg_bot_token: string;
   tg_admin_user_id: string;
+  tg_send_reasoning: boolean;
 };
 
 function isValidTelegramAdminUserId(value: string): boolean {
@@ -27,10 +29,12 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
     toForm: (config: Partial<AppConfig>) => ({
       tg_bot_token: config.tg_bot_token ?? '',
       tg_admin_user_id: config.tg_admin_user_id ?? '',
+      tg_send_reasoning: config.tg_send_reasoning === 'true',
     }),
     fromForm: (form) => ({
       tg_bot_token: form.tg_bot_token.trim(),
       tg_admin_user_id: form.tg_admin_user_id.trim(),
+      tg_send_reasoning: form.tg_send_reasoning ? 'true' : 'false',
     }),
   });
   const [validationError, setValidationError] = createSignal<string | null>(null);
@@ -99,6 +103,14 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
         <p class="mt-3 max-w-2xl text-xs leading-relaxed text-[var(--color-text-muted)]">
           {t('tgAdminUserIdHint')}
         </p>
+        <div class="mt-5 border-t border-[var(--color-border-subtle)] pt-4">
+          <Switch
+            checked={tab.form.tg_send_reasoning}
+            onChange={(checked) => tab.setForm('tg_send_reasoning', checked)}
+            label={t('tgSendReasoning') as string}
+            hint={t('tgSendReasoningHint') as string}
+          />
+        </div>
       </section>
 
       <SavePanel

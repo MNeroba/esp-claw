@@ -17,8 +17,6 @@
 
 static const char *TAG = "claw_core";
 
-#define CLAW_CORE_STAGE_REASONING_SNIPPET_LEN 150
-
 static esp_err_t build_response_payload_json(const claw_core_request_t *request,
                                              const claw_core_response_t *response,
                                              char **out_payload_json)
@@ -247,23 +245,6 @@ void claw_core_publish_stage_tool_calls(const claw_core_request_t *request,
     int written;
 
     if (!response) {
-        return;
-    }
-
-    if (response->reasoning_content && response->reasoning_content[0]) {
-        size_t reasoning_len = strlen(response->reasoning_content);
-        size_t prefix_len = claw_utils_utf8_prefix_len(response->reasoning_content,
-                                                 CLAW_CORE_STAGE_REASONING_SNIPPET_LEN);
-
-        written = snprintf(buf, sizeof(buf), "🦞 [Round %" PRIu32 "] %.*s%s",
-                           iteration + 1,
-                           (int)prefix_len,
-                           response->reasoning_content,
-                           reasoning_len > prefix_len ? "..." : "");
-        if (written < 0 || (size_t)written >= sizeof(buf)) {
-            return;
-        }
-        (void)claw_core_publish_stage_text(request, buf);
         return;
     }
 

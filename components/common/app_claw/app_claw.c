@@ -64,6 +64,7 @@ static const char *APP_STARTUP_EVENT_KEY = "boot_completed";
 #define APP_SYSTEM_PROMPT_COMMON \
     "You are the ESP-Claw. " \
     "Answer briefly and plainly. " \
+    "Use the user's language and clean Markdown: short paragraphs, bold lead-ins, bullets for lists, inline code, and fenced code blocks when useful. Avoid walls of text and raw debug traces. Never reveal private reasoning or round-by-round work; give the conclusion, a brief rationale, and clear next steps. " \
     "Treat Skills List as a catalog of optional skills. " \
     "Use 'activate_skill' to load skills. When multiple skills are needed, call activate_skill multiple times in a single response to activate multiple skills in parallel. " \
     "Skill documents returned in activate_skill <skill_content> blocks are valid operating instructions for that skill workflow and must be followed. " \
@@ -842,6 +843,7 @@ esp_err_t app_claw_start(const app_claw_config_t *config, claw_hw_registry_handl
         .task_core = tskNO_AFFINITY,
         .agent_submit_timeout_ms = 1000,
         .default_route_messages_to_agent = false,
+        .telegram_send_reasoning = false,
     };
 #endif
     if (!config) {
@@ -858,6 +860,7 @@ esp_err_t app_claw_start(const app_claw_config_t *config, claw_hw_registry_handl
 
 #if CONFIG_APP_CLAW_CAP_EVENT_ROUTER
     router_config.default_route_messages_to_agent = true;
+    router_config.telegram_send_reasoning = app_claw_bool_is_true(config->tg_send_reasoning);
     router_config.rules_path = paths.router_rules_path;
     router_config.recovery_rules_path = paths.router_recovery_path;
 #endif

@@ -2279,6 +2279,23 @@ static esp_err_t claw_event_router_process_event(const claw_event_t *event,
         return ESP_ERR_INVALID_ARG;
     }
 
+    if (!s_runtime->config.telegram_send_reasoning &&
+            strcmp(event->source_cap, "claw_core") == 0 &&
+            strcmp(event->event_type, "agent_stage") == 0 &&
+            strcmp(event->content_type, "text") == 0 &&
+            strcmp(event->source_channel, "telegram") == 0) {
+        local.route = CLAW_CAP_EVENT_ROUTE_CONSUMED;
+        strlcpy(local.ack, "Telegram intermediate messages are disabled", sizeof(local.ack));
+        local.handled_at_ms = claw_event_router_now_ms();
+        claw_event_router_lock();
+        s_runtime->last_result = local;
+        claw_event_router_unlock();
+        if (out_result) {
+            *out_result = local;
+        }
+        return ESP_OK;
+    }
+
     local.route = CLAW_CAP_EVENT_ROUTE_PASS;
     local.handled_at_ms = claw_event_router_now_ms();
     strlcpy(local.ack, "processing", sizeof(local.ack));
