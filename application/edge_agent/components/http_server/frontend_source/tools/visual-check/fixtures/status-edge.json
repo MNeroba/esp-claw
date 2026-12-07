@@ -1,0 +1,227 @@
+{
+  "schema_version": 2,
+  "boot_id": "aa00ff11",
+  "snapshot": {
+    "captured_uptime_ms": 4294967295,
+    "captured_unix_seconds": null,
+    "age_ms": 42000,
+    "stale": true,
+    "sample_interval_ms": 5000
+  },
+  "report": { "redacted": false },
+  "wifi_connected": false,
+  "ip": "",
+  "ap_active": true,
+  "ap_ssid": "ESP-Claw-7F2A",
+  "ap_ip": "192.168.4.1",
+  "wifi_mode": "AP+STA",
+  "storage_base_path": "/sdcard",
+  "updated_uptime_ms": 4294967295,
+  "updated_unix_seconds": null,
+  "device": {
+    "board": null,
+    "soc": "ESP32-S3",
+    "chip_revision": 0,
+    "cores": 2,
+    "cpu_frequency_mhz": 160,
+    "firmware_version": null,
+    "git_version": null,
+    "git_commit": null,
+    "git_dirty": null,
+    "build_id": null,
+    "build_date": null,
+    "idf_version": null,
+    "uptime_seconds": 4294967,
+    "reset_reason": "Task watchdog",
+    "system_time_unix": null,
+    "ntp_status": "disabled",
+    "time": {
+      "system_unix_seconds": null,
+      "valid": false,
+      "source": "invalid",
+      "ntp": { "enabled": false, "status": "disabled", "last_sync_unix_seconds": null }
+    }
+  },
+  "memory": {
+    "internal_ram": {
+      "heap_registered_bytes": 331136,
+      "total_bytes": 331136,
+      "used_bytes": 329000,
+      "free_bytes": 2136,
+      "minimum_free_bytes": 1024,
+      "largest_free_block_bytes": 512,
+      "used_percent": 99.4,
+      "fragmentation_percent": 76.0,
+      "fragmentation_estimate": true,
+      "fragmentation_warning": true,
+      "outside_heap_bytes": null
+    },
+    "psram": {
+      "available": false,
+      "physical_total_bytes": null,
+      "heap_registered_bytes": null,
+      "total_bytes": null,
+      "used_bytes": null,
+      "free_bytes": null,
+      "minimum_free_bytes": null,
+      "largest_free_block_bytes": null,
+      "used_percent": null,
+      "outside_heap_bytes": null,
+      "fragmentation_percent": null,
+      "fragmentation_estimate": true,
+      "fragmentation_warning": null
+    }
+  },
+  "processor": {
+    "frequency_mhz": 160,
+    "task_count": 61,
+    "temperature_celsius": null,
+    "core_load_percent": [null, null],
+    "load_percent": null,
+    "load": { "available": false, "source": "unavailable", "average_percent": null, "cores": [null, null] },
+    "tasks": null
+  },
+  "storage": {
+    "flash_total_bytes": 16777216,
+    "app_partition_bytes": null,
+    "app_partition_label": null,
+    "firmware_image_bytes": null,
+    "ota": { "label": null, "size_bytes": null, "free_bytes": null, "used_percent": null, "status": null },
+    "system_partition": {
+      "label": "system",
+      "size_bytes": 2662400,
+      "used_bytes": 2650000,
+      "free_bytes": 12400,
+      "used_percent": 99.5,
+      "status": "critical"
+    },
+    "filesystem": {
+      "type": "FATFS",
+      "path": "/sdcard",
+      "mounted": false,
+      "total_bytes": null,
+      "used_bytes": null,
+      "free_bytes": null,
+      "used_percent": null,
+      "status": null,
+      "agent_memory_files_bytes": null,
+      "conversation_history_bytes": null
+    },
+    "partitions": [
+      { "label": "nvs", "type": 1, "subtype": 2, "size_bytes": 24576, "used_bytes": null, "used_percent": null, "status": null, "kind": "data" },
+      { "label": "ota_0", "type": 0, "subtype": 16, "size_bytes": 5242880, "used_bytes": 5242000, "used_percent": 99.9, "status": "critical", "kind": "app" },
+      { "label": "some-unexpectedly-long-partition-label-exceeding-sixteen", "type": 1, "subtype": 130, "size_bytes": 3145728, "used_bytes": null, "used_percent": null, "status": null, "kind": "filesystem" }
+    ]
+  },
+  "network": {
+    "wifi_connected": false,
+    "ssid": null,
+    "ip": null,
+    "mac": null,
+    "gateway": null,
+    "dns": null,
+    "netmask": null,
+    "rssi_dbm": -97,
+    "signal_quality_percent": 6,
+    "channel": 11,
+    "band": "2.4 GHz",
+    "standard": "802.11b",
+    "reconnect_count": 18446744073709551615,
+    "internet_connected": null,
+    "internet": { "status": "not_checked", "checked_unix_seconds": null },
+    "ap_active": true,
+    "ap_ssid": "ESP-Claw-7F2A",
+    "ap_ip": "192.168.4.1"
+  },
+  "llm": {
+    "provider": "Custom",
+    "provider_identity": "custom",
+    "endpoint_provider": "static",
+    "model": "some-very-long-model-identifier-from-a-custom-provider/nested/namespace:version-2026-12-07-preview",
+    "backend_type": "openai_responses",
+    "supports_tools": false,
+    "supports_vision": false,
+    "capabilities": {
+      "configured": { "tools": false, "vision": false },
+      "verified": { "tools": null, "vision": null },
+      "verified_at_unix_seconds": null,
+      "verified_model": null,
+      "verified_provider_identity": null
+    },
+    "last_request_status": "timeout",
+    "last_request": {
+      "status": "timeout",
+      "finish_reason": null,
+      "incomplete": false,
+      "duration_ms": 120000,
+      "psram_free_before_bytes": null,
+      "psram_free_after_bytes": null,
+      "psram_largest_free_block_bytes": null
+    },
+    "last_success_unix_seconds": null,
+    "last_duration_ms": 120000,
+    "average_duration_ms": null,
+    "success_count": 0,
+    "failure_count": 7,
+    "incomplete_count": 0,
+    "cancelled_count": 1,
+    "timeout_count": 3,
+    "last_error": "TLS handshake failed: mbedtls_ssl_handshake returned -0x7280 (X509 - Certificate verification failed); endpoint https://user:secret@llm.example.com/v1 with key sk-test-should-not-be-visible",
+    "tokens": {
+      "input_total": 0,
+      "output_total": 0,
+      "reasoning_total": 0,
+      "cached_input_total": null,
+      "total": 0,
+      "last_input": null,
+      "last_output": null,
+      "last_reasoning": null,
+      "last_cached_input": null
+    },
+    "cost": { "available": false, "last_usd": null, "total_usd": null },
+    "statistics": {
+      "production": {
+        "success_count": 0,
+        "failure_count": 7,
+        "input_tokens_total": 0,
+        "output_tokens_total": 0,
+        "reasoning_tokens_total": 0,
+        "cached_input_tokens_total": null,
+        "all_tokens_total": 0,
+        "average_duration_ms": null,
+        "total_cost_usd": null
+      },
+      "diagnostics": {
+        "success_count": 0,
+        "failure_count": 2,
+        "input_tokens_total": 0,
+        "output_tokens_total": 0,
+        "reasoning_tokens_total": 0,
+        "cached_input_tokens_total": null,
+        "all_tokens_total": 0,
+        "average_duration_ms": null,
+        "total_cost_usd": null
+      }
+    }
+  },
+  "agent": {
+    "state": "Error",
+    "active_sessions": null,
+    "messages_processed": null,
+    "tool_calls": null,
+    "successful_operations": null,
+    "failed_operations": null,
+    "registered_tools": 0,
+    "registered_skills": 0,
+    "queue_size": 12,
+    "scheduled_tasks": null,
+    "memory_status": "Unavailable"
+  },
+  "services": [
+    { "name": "Web Server", "id": "web_server", "compiled": true, "configured": true, "state": "running", "status": "Running" },
+    { "name": "LLM Backend", "id": "llm", "compiled": true, "configured": true, "state": "error", "status": "Error" },
+    { "name": "Telegram", "id": "telegram", "compiled": true, "configured": false, "state": "disabled", "status": "Disabled" },
+    { "name": "MCP", "id": "mcp", "compiled": false, "configured": false, "state": "unavailable", "status": "Unavailable" }
+  ],
+  "profiling": null
+}

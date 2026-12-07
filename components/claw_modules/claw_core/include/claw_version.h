@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -28,6 +30,12 @@ const char *claw_get_version(void);
 
 /** Return the ESP-Claw framework Git build version from git describe. */
 const char *claw_get_git_version(void);
+
+/** Return true when the firmware was built from a dirty Git tree.
+ *
+ * The build system already runs `git describe --dirty`, so the dirty marker is
+ * part of claw_get_git_version(); this helper only inspects that string. */
+bool claw_get_git_dirty(void);
 
 /** Return the short Git commit hash embedded at build time. */
 const char *claw_get_git_commit(void);

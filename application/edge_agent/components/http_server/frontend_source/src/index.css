@@ -7,6 +7,10 @@
   --color-bg-card-hover: #1c2028;
   --color-bg-input: #0e1015;
 
+  /* Opaque surfaces for cards and sticky table cells drawn on the tab shell. */
+  --color-surface: #161920;
+  --color-surface-header: #1a1d23;
+
   --color-border-subtle: rgba(255, 255, 255, 0.1);
   --color-border-strong: rgba(255, 255, 255, 0.2);
   --color-border-accent: rgba(232, 54, 45, 0.15);
@@ -114,6 +118,38 @@
     background: var(--color-bg-card);
     border: 1px solid var(--color-border-subtle);
     border-radius: var(--radius-lg);
+  }
+
+  /* Container-driven card grid: 3 columns on a wide page, 2 on a tablet,
+   * 1 on a phone. The minimum keeps a label/value pair readable. */
+  .status-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 0.5rem;
+  }
+
+  /* Long values and messages span two columns (or the whole section). */
+  .status-span-2 {
+    grid-column: span 2;
+  }
+
+  .status-span-full {
+    grid-column: 1 / -1;
+  }
+
+  /* Below the two-column breakpoint a span would create an implicit column and
+   * overflow the page, so it degrades to a single column. */
+  @media (max-width: 640px) {
+    .status-span-2 {
+      grid-column: span 1;
+    }
+  }
+
+  /* Long text wraps at word boundaries; `anywhere` is the last resort for
+   * unbreakable identifiers. Numbers/units are nowrap at the call site. */
+  .status-wrap {
+    overflow-wrap: anywhere;
+    word-break: normal;
   }
 
   .pulse-dot {

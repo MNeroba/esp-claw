@@ -1,13 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { t } from '../i18n';
-import {
-  fetchLlmTest,
-  startLlmTest,
-  type AppConfig,
-  type LlmTestConfig,
-  type LlmTestKind,
-  type LlmTestResult,
-} from '../api/client';
+import { type AppConfig, type LlmTestConfig } from '../api/client';
 import {
   fetchOpenCodeGoModels,
   fetchOpenRouterModels,
@@ -25,6 +18,9 @@ import { Button } from '../components/ui/Button';
 import { LabelLink } from '../components/ui/LabelLink';
 import { getProviderLinks } from '../constants/externalLinks';
 import { pushToast } from '../state/toast';
+import { LlmTestPanel } from '../components/llm/LlmTestPanel';
+import { LlmDiagnostics } from '../components/status/LlmDiagnostics';
+import { appStatus } from '../state/config';
 
 type PresetKey = 'opencode_go' | 'openrouter' | 'openai_compatible';
 
@@ -173,9 +169,6 @@ export const LlmPage: Component = () => {
   const [modelCatalogLoadedFor, setModelCatalogLoadedFor] = createSignal<PresetKey | null>(null);
   const [modelCatalogError, setModelCatalogError] = createSignal<string | null>(null);
   const [modelSearchQuery, setModelSearchQuery] = createSignal('');
-  const [testing, setTesting] = createSignal<LlmTestKind | null>(null);
-  const [testResult, setTestResult] = createSignal<LlmTestResult | null>(null);
-  const [testError, setTestError] = createSignal<string | null>(null);
   const providerLinks = createMemo(() => {
     const key = selectedPreset();
     return key ? getProviderLinks(key) : undefined;
@@ -272,46 +265,23 @@ export const LlmPage: Component = () => {
     }
   });
 
-  const runLlmTest = async (check: LlmTestKind) => {
-    setTesting(check);
-    setTestResult(null);
-    setTestError(null);
-    const config: LlmTestConfig = {
-      llm_api_key: tab.form.llm_api_key,
-      llm_backend_type: tab.form.llm_backend_type,
-      llm_endpoint_provider: tab.form.llm_endpoint_provider,
-      llm_model: tab.form.llm_model,
-      llm_base_url: tab.form.llm_base_url,
-      llm_auth_type: tab.form.llm_auth_type,
-      llm_timeout_ms: tab.form.llm_timeout_ms,
-      llm_max_tokens: tab.form.llm_max_tokens,
-      llm_default_image_max_bytes: tab.form.llm_default_image_max_bytes,
-      llm_max_tokens_field: tab.form.llm_max_tokens_field,
-      llm_reasoning_effort: tab.form.llm_reasoning_effort,
-      llm_supports_tools: String(tab.form.llm_supports_tools),
-      llm_supports_vision: String(tab.form.llm_supports_vision),
-      llm_image_remote_url_only: String(tab.form.llm_image_remote_url_only),
-    };
-    try {
-      const { job_id } = await startLlmTest(check, config);
-      let result = await fetchLlmTest(job_id);
-      while (!result.done) {
-        await new Promise((resolve) => window.setTimeout(resolve, 900));
-        result = await fetchLlmTest(job_id);
-      }
-      setTestResult(result);
-      if (result.ok) pushToast(result.message, 'success');
-      else setTestError(result.message);
-    } catch (error) {
-      setTestError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setTesting(null);
-    }
-  };
-
-  const formatBytes = (value?: number) => value === undefined || value === 0
-    ? (t('sysInfoNone') as string)
-    : `${(value / 1024).toFixed(value < 10240 ? 1 : 0)} KB`;
+  /** Config snapshot sent with every diagnostic run. */
+  const testConfig = (): LlmTestConfig => ({
+    llm_api_key: tab.form.llm_api_key,
+    llm_backend_type: tab.form.llm_backend_type,
+    llm_endpoint_provider: tab.form.llm_endpoint_provider,
+    llm_model: tab.form.llm_model,
+    llm_base_url: tab.form.llm_base_url,
+    llm_auth_type: tab.form.llm_auth_type,
+    llm_timeout_ms: tab.form.llm_timeout_ms,
+    llm_max_tokens: tab.form.llm_max_tokens,
+    llm_default_image_max_bytes: tab.form.llm_default_image_max_bytes,
+    llm_max_tokens_field: tab.form.llm_max_tokens_field,
+    llm_reasoning_effort: tab.form.llm_reasoning_effort,
+    llm_supports_tools: String(tab.form.llm_supports_tools),
+    llm_supports_vision: String(tab.form.llm_supports_vision),
+    llm_image_remote_url_only: String(tab.form.llm_image_remote_url_only),
+  });
 
   createEffect(() => {
     void tab.form.llm_api_key;
@@ -528,78 +498,26 @@ export const LlmPage: Component = () => {
                 onInput={(event) => tab.setForm('llm_max_tokens', event.currentTarget.value)}
               />
             </div>
-            <section class="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] p-3">
-              <h3 class="m-0 text-sm font-semibold text-[var(--color-text-primary)]">
-                {t('llmTestTitle') as string}
-              </h3>
-              <div class="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={testing() !== null || !tab.form.llm_model.trim()}
-                  onClick={() => void runLlmTest('connection')}
-                >
-                  {testing() === 'connection' ? (t('llmTestRunning') as string) : (t('llmTestConnection') as string)}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={testing() !== null || !tab.form.llm_model.trim() || !tab.form.llm_supports_tools}
-                  onClick={() => void runLlmTest('tools')}
-                >
-                  {testing() === 'tools' ? (t('llmTestRunning') as string) : (t('llmTestTools') as string)}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={testing() !== null || !tab.form.llm_model.trim() || !tab.form.llm_supports_vision}
-                  onClick={() => void runLlmTest('vision')}
-                >
-                  {testing() === 'vision' ? (t('llmTestRunning') as string) : (t('llmTestVision') as string)}
-                </Button>
-              </div>
-              <Show when={testing()}>
-                <p class="m-0 text-xs text-[var(--color-text-muted)]" role="status">{t('llmTestRunning') as string}</p>
+            <LlmTestPanel
+              config={testConfig}
+              modelReady={() => tab.form.llm_model.trim().length > 0}
+              toolsEnabled={() => tab.form.llm_supports_tools}
+              visionEnabled={() => tab.form.llm_supports_vision}
+            />
+            <details class="rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] p-3">
+              <summary class="cursor-pointer text-sm font-semibold text-[var(--color-text-primary)]">
+                {t('llmDeviceStatus') as string}
+              </summary>
+              <p class="mb-2 mt-1 text-[0.72rem] text-[var(--color-text-secondary)]">
+                {t('llmDeviceStatusHint') as string}
+              </p>
+              <Show
+                when={appStatus()?.llm}
+                fallback={<p class="m-0 text-[0.8rem] text-[var(--color-text-secondary)]">{t('llmDeviceStatusEmpty') as string}</p>}
+              >
+                <LlmDiagnostics llm={() => appStatus()?.llm} />
               </Show>
-              <Show when={testError()}>
-                <p class="m-0 text-sm text-red-400" role="alert">{testError()}</p>
-              </Show>
-              <Show when={testResult()?.done ? testResult() : undefined}>
-                {(result) => (
-                  <>
-                    <p class={`m-0 text-sm ${result().ok ? 'text-emerald-400' : 'text-red-400'}`} role="status">
-                      {result().message}
-                    </p>
-                    <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs text-[var(--color-text-secondary)]">
-                      <Show when={result().duration_ms !== undefined}>
-                        <div>{t('llmTestDuration') as string}: {result().duration_ms} ms</div>
-                      </Show>
-                      <Show when={result().total_tokens !== undefined}>
-                        <div>{t('llmTestTokens') as string}: {result().total_tokens}</div>
-                      </Show>
-                      <Show when={result().prompt_tokens !== undefined}>
-                        <div>{t('llmTestInputTokens') as string}: {result().prompt_tokens}</div>
-                      </Show>
-                      <Show when={result().completion_tokens !== undefined}>
-                        <div>{t('llmTestOutputTokens') as string}: {result().completion_tokens}</div>
-                      </Show>
-                      <Show when={result().reasoning_tokens !== undefined}>
-                        <div>{t('llmTestReasoningTokens') as string}: {result().reasoning_tokens}</div>
-                      </Show>
-                      <Show when={result().cost_usd !== undefined}>
-                        <div>{t('llmTestCost') as string}: ${result().cost_usd?.toFixed(6)}</div>
-                      </Show>
-                      <Show when={result().psram_free_after_bytes !== undefined}>
-                        <div>{t('llmTestPsramFree') as string}: {formatBytes(result().psram_free_after_bytes)}</div>
-                      </Show>
-                      <Show when={result().psram_largest_free_block_bytes !== undefined}>
-                        <div>{t('llmTestPsramBlock') as string}: {formatBytes(result().psram_largest_free_block_bytes)}</div>
-                      </Show>
-                    </div>
-                  </>
-                )}
-              </Show>
-            </section>
+            </details>
           </div>
         </StaticConfigBlock>
         <CollapsibleConfigBlock

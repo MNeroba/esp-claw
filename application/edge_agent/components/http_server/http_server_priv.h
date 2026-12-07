@@ -72,6 +72,32 @@ esp_err_t http_server_register_lua_modules_routes(httpd_handle_t server);
 esp_err_t http_server_register_config_routes(httpd_handle_t server);
 esp_err_t http_server_register_status_routes(httpd_handle_t server);
 esp_err_t http_server_register_llm_routes(httpd_handle_t server);
+
+/* Result of the last successful diagnostic capability check. Kept in RAM only and
+ * bound to the model/provider identity it was measured against, so a configuration
+ * change invalidates it instead of reporting a stale "verified". */
+#define HTTP_SERVER_VERIFIED_MODEL_MAX 64
+#define HTTP_SERVER_VERIFIED_PROVIDER_MAX 24
+
+typedef struct {
+    bool valid;
+    /* "tested" distinguishes a failed check (false) from a capability that was
+     * never checked for this model/provider pair (reported as null). */
+    bool tools_tested;
+    bool tools_passed;
+    bool vision_tested;
+    bool vision_passed;
+    int64_t verified_at_unix_seconds;
+    char model[HTTP_SERVER_VERIFIED_MODEL_MAX];
+    char provider_identity[HTTP_SERVER_VERIFIED_PROVIDER_MAX];
+} http_server_llm_verified_t;
+
+/** @brief Record the outcome of a finished capability test (worker task context).
+ *  @param check "tools" or "vision"; other checks do not change the store. */
+void http_server_llm_verified_note(const char *check, bool passed,
+                                   const char *model, const char *provider_identity);
+/** @brief Copy the stored verification result; false when nothing was verified. */
+bool http_server_llm_verified_get(http_server_llm_verified_t *out);
 esp_err_t http_server_register_files_routes(httpd_handle_t server);
 #if CONFIG_APP_CLAW_LUA_MODULE_HTTP_SERVER
 esp_err_t http_server_register_lua_app_routes(httpd_handle_t server);

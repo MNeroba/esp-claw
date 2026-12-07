@@ -346,6 +346,7 @@ const App: Component = () => {
                       currentTab={currentTab() as TabId}
                       onSelectTab={handleSelectTab}
                       onLogout={() => void handleLogout()}
+                      wideContent={currentTab() === 'status'}
                     >
                     <Suspense
                       fallback={

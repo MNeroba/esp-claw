@@ -81,6 +81,10 @@ esp_err_t http_server_start(void)
     config.stack_size = 8192;
     config.max_open_sockets = 12;
     config.lru_purge_enable = true;
+    /* The HTTP server is single-task: a half-open client must not be able to
+     * block every other request (diagnostics polling included) for seconds. */
+    config.recv_wait_timeout = 3;
+    config.send_wait_timeout = 3;
 
     uint32_t task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 #if CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM

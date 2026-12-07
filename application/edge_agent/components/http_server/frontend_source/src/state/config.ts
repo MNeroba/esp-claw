@@ -29,27 +29,81 @@ export const configGeneration = generation;
 export const configSyncError = configError;
 let statusRequest: Promise<StatusInfo> | undefined;
 
-export function reloadStatus(): Promise<StatusInfo> {
-  if (statusRequest) return statusRequest;
-  statusRequest = fetchStatus(AbortSignal.timeout(4000))
+const STATUS_TIMEOUT_MS = 4000;
+
+function uptimeOf(snapshot: StatusInfo | null | undefined): number | null {
+  if (!snapshot) return null;
+  const uptime = snapshot.snapshot?.captured_uptime_ms ?? snapshot.updated_uptime_ms;
+  return uptime === undefined ? null : uptime;
+}
+
+/** A response sampled before the data already on screen must never replace it. */
+function isOlderSnapshot(next: StatusInfo, previous: StatusInfo | null): boolean {
+  if (!previous) return false;
+  const nextBoot = next.boot_id ?? null;
+  const previousBoot = previous.boot_id ?? null;
+  if (nextBoot !== null && previousBoot !== null && nextBoot !== previousBoot) return false;
+  const nextUptime = uptimeOf(next);
+  const previousUptime = uptimeOf(previous);
+  if (nextUptime === null || previousUptime === null) return false;
+  return nextUptime < previousUptime;
+}
+
+/** Let a caller stop waiting (unmount) without aborting the shared request. */
+function waitForAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  const aborted = () => new DOMException('Aborted', 'AbortError');
+  if (signal.aborted) return Promise.reject(aborted());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(aborted());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+/** Apply a status snapshot, rejecting stale samples. Returns whether it was applied. */
+export function applyStatusSnapshot(next: StatusInfo): boolean {
+  const previous = status();
+  if (isOlderSnapshot(next, previous)) return false;
+  const restarted = previous !== null && (previous.boot_id ?? '') !== (next.boot_id ?? '');
+  batch(() => {
+    setStatus(next);
+    setConnected(true);
+    if (restarted) invalidateConfig();
+  });
+  if (restarted) pushToast(t('deviceRestarted'), 'info', 8000);
+  return true;
+}
+
+/**
+ * Fetch `/api/status` once and share the result between concurrent callers.
+ * The optional signal only stops the caller from waiting; the request itself is
+ * deduplicated, aborted after a timeout, and never allowed to overwrite newer
+ * data on screen.
+ */
+export function reloadStatus(signal?: AbortSignal): Promise<StatusInfo> {
+  if (statusRequest) return waitForAbort(statusRequest, signal);
+
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
+
+  const request = fetchStatus(controller.signal)
     .then((next) => {
-      const restarted = status() !== null && status()!.boot_id !== next.boot_id;
-      batch(() => {
-        setStatus(next);
-        setConnected(true);
-        if (restarted) invalidateConfig();
-      });
-      if (restarted) pushToast(t('deviceRestarted'), 'info', 8000);
-      return next;
+      const applied = applyStatusSnapshot(next);
+      return applied ? next : (status() ?? next);
     })
     .catch((err) => {
+      // Only the shared request reaches this branch: a caller that stops waiting
+      // (unmount) never aborts the request itself.
       setConnected(false);
       throw err;
     })
     .finally(() => {
+      window.clearTimeout(timeout);
       statusRequest = undefined;
     });
-  return statusRequest;
+  statusRequest = request;
+  return waitForAbort(request, signal);
 }
 
 // Remount page state and reject responses belonging to an earlier device lifetime.

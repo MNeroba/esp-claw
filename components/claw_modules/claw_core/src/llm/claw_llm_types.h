@@ -19,6 +19,30 @@ typedef enum {
     CLAW_MEDIA_ASSET_KIND_INLINE_BYTES = 2,
 } claw_media_asset_kind_t;
 
+/** Terminal state of the most recent LLM request.
+ *  "running" is reported while a backend call is in flight; a request that
+ *  returns finish_reason=length is incomplete and is never success. */
+typedef enum {
+    CLAW_LLM_REQUEST_NEVER = 0,
+    CLAW_LLM_REQUEST_RUNNING,
+    CLAW_LLM_REQUEST_SUCCESS,
+    CLAW_LLM_REQUEST_INCOMPLETE,
+    CLAW_LLM_REQUEST_CANCELLED,
+    CLAW_LLM_REQUEST_TIMEOUT,
+    CLAW_LLM_REQUEST_ERROR,
+} claw_llm_request_status_t;
+
+/** "never", "running", "success", "incomplete", "cancelled", "timeout", "error" */
+const char *claw_llm_request_status_name(claw_llm_request_status_t status);
+
+/** Statistics scope. Zero-initialized requests are production requests; only
+ *  the LLM test panel submits diagnostic requests, which never touch the
+ *  production counters. */
+typedef enum {
+    CLAW_LLM_SCOPE_PRODUCTION = 0,
+    CLAW_LLM_SCOPE_DIAGNOSTIC = 1,
+} claw_llm_scope_t;
+
 typedef enum {
     CLAW_MEDIA_PREPARED_KIND_DATA_URL = 0,
     CLAW_MEDIA_PREPARED_KIND_REMOTE_URL = 1,
@@ -89,11 +113,18 @@ typedef struct {
     claw_llm_tool_call_t *tool_calls;
     size_t tool_call_count;
     bool incomplete;
+    /** The request was aborted through the request's abort_flag. */
+    bool cancelled;
     bool has_usage;
     bool cost_available;
+    /** The provider reported prompt_tokens_details.cached_tokens (or the
+     *  Anthropic equivalent). When false, cached_input_tokens is unknown and
+     *  must not be reported as 0. */
+    bool cached_input_available;
     uint32_t prompt_tokens;
     uint32_t completion_tokens;
     uint32_t reasoning_tokens;
+    uint32_t cached_input_tokens;
     uint64_t total_tokens;
     double cost_usd;
     uint32_t duration_ms;
@@ -108,6 +139,7 @@ typedef struct {
     const char *tools_json;
     const char *session_id;
     volatile bool *abort_flag;
+    claw_llm_scope_t scope;
 } claw_llm_chat_request_t;
 
 typedef struct {
@@ -116,6 +148,7 @@ typedef struct {
     const char *session_id;
     const claw_media_asset_t *media;
     size_t media_count;
+    claw_llm_scope_t scope;
 } claw_llm_media_request_t;
 
 typedef struct {

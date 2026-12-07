@@ -78,6 +78,56 @@ static esp_err_t dup_json_string(cJSON *json, char **out_value)
     return *out_value ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
+static uint32_t json_u32(cJSON *json)
+{
+    double value = cJSON_IsNumber(json) ? json->valuedouble : 0.0;
+
+    if (value <= 0.0) {
+        return 0;
+    }
+    return value >= (double)UINT32_MAX ? UINT32_MAX : (uint32_t)value;
+}
+
+static uint32_t u64_to_u32_saturated(uint64_t value)
+{
+    return value > UINT32_MAX ? UINT32_MAX : (uint32_t)value;
+}
+
+static void add_usage_metrics(cJSON *root, claw_llm_response_t *response)
+{
+    cJSON *usage = cJSON_GetObjectItemCaseSensitive(root, "usage");
+    cJSON *cache_read_json;
+    cJSON *cache_creation_json;
+    uint64_t prompt;
+    uint64_t completion;
+
+    if (!cJSON_IsObject(usage)) {
+        return;
+    }
+    response->has_usage = true;
+    prompt = json_u32(cJSON_GetObjectItemCaseSensitive(usage, "input_tokens"));
+    completion = json_u32(cJSON_GetObjectItemCaseSensitive(usage, "output_tokens"));
+
+    cache_read_json = cJSON_GetObjectItemCaseSensitive(usage, "cache_read_input_tokens");
+    cache_creation_json = cJSON_GetObjectItemCaseSensitive(usage, "cache_creation_input_tokens");
+    if (cJSON_IsNumber(cache_read_json)) {
+        response->cached_input_tokens = json_u32(cache_read_json);
+        response->cached_input_available = true;
+    }
+    /* Anthropic reports cache reads/writes beside input_tokens, so the full
+     * prompt is input + cache reads + cache writes. cache_read_input_tokens is
+     * the cached (discounted) subset; cache writes are billed input but are
+     * not a cache read, so they are not folded into cached_input_tokens. */
+    prompt += response->cached_input_tokens;
+    prompt += json_u32(cache_creation_json);
+
+    response->prompt_tokens = u64_to_u32_saturated(prompt);
+    response->completion_tokens = u64_to_u32_saturated(completion);
+    /* Reasoning is delivered as thinking blocks and is already inside the
+     * output token count, so it is never added to the total. */
+    response->total_tokens = prompt + completion;
+}
+
 static cJSON *anthropic_make_text_block(const char *text)
 {
     cJSON *block = NULL;
@@ -478,6 +528,22 @@ static esp_err_t parse_chat_response(const char *body,
     }
 
     {
+        cJSON *stop_reason = cJSON_GetObjectItem(root, "stop_reason");
+
+        if (cJSON_IsString(stop_reason) && stop_reason->valuestring) {
+            out_response->finish_reason = strdup(stop_reason->valuestring);
+            if (!out_response->finish_reason) {
+                cJSON_Delete(root);
+                *out_error_message = dup_printf("Out of memory copying LLM stop reason");
+                return ESP_ERR_NO_MEM;
+            }
+            /* Anthropic truncates on "max_tokens"; that is never a success. */
+            out_response->incomplete = strcmp(stop_reason->valuestring, "max_tokens") == 0;
+        }
+    }
+    add_usage_metrics(root, out_response);
+
+    {
         cJSON *message = cJSON_CreateObject();
         cJSON *content_copy = cJSON_Duplicate(content, true);
 
@@ -584,6 +650,12 @@ static esp_err_t parse_chat_response(const char *body,
         text = NULL;
     }
 
+    /* A response truncated at max_tokens must never emit a tool call: its
+     * input object is not guaranteed to be complete. raw_message_json still
+     * reflects the provider payload. */
+    if (out_response->incomplete) {
+        tool_count = 0;
+    }
     if (tool_count > 0) {
         out_response->tool_calls = calloc(tool_count, sizeof(claw_llm_tool_call_t));
         if (!out_response->tool_calls) {
@@ -635,7 +707,7 @@ static esp_err_t parse_chat_response(const char *body,
 
     cJSON_Delete(root);
     if (!out_response->text && out_response->tool_call_count == 0 &&
-            !out_response->reasoning_content) {
+            !out_response->reasoning_content && !out_response->incomplete) {
         *out_error_message = dup_printf("LLM returned empty response");
         return ESP_FAIL;
     }
@@ -837,7 +909,8 @@ static esp_err_t anthropic_infer_media(void *backend_ctx,
     }
     if (prepared.kind != CLAW_MEDIA_PREPARED_KIND_DATA_URL) {
         err = ESP_ERR_NOT_SUPPORTED;
-        *out_error_message = dup_printf("Anthropic backend requires local image data");
+        *out_error_message = dup_printf("Anthropic backend only supports inline image data "
+                                        "(local files or inline bytes)");
         goto cleanup;
     }
 

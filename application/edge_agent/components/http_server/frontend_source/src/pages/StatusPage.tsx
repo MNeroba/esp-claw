@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount, type Component, type JSX } from 'solid-js';
-import { t, type TKey } from '../i18n';
+import { t, tf, type TKey } from '../i18n';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Button } from '../components/ui/Button';
@@ -7,191 +7,183 @@ import { RestartConfirmModal } from '../components/system/RestartConfirmModal';
 import { appStatus, reloadStatus } from '../state/config';
 import { pushToast } from '../state/toast';
 import type { StatusInfo } from '../api/client';
+import {
+  formatBytes,
+  formatCommit,
+  formatCount,
+  formatDateTime,
+  formatDuration,
+  formatMhz,
+  formatPercent,
+  formatRssi,
+  formatTemperature,
+  formatText,
+  formatUptime,
+  percentOf,
+} from '../utils/format';
+import {
+  agentStateLabel,
+  agentStateTone,
+  emphasisTone,
+  internetState,
+  loadTone,
+  mountedLabel,
+  mountedTone,
+  normalizeServiceState,
+  ntpState,
+  qualityTone,
+  serviceStateLabel,
+  serviceStateOf,
+  serviceTone,
+  signalTone,
+  timeSourceLabel,
+  usageTone,
+  type Tone,
+} from '../utils/status';
+import { InfoCard, InfoGrid, ProgressBar, StatusText } from '../components/status/primitives';
+import { KpiRow, type KpiItem } from '../components/status/KpiRow';
+import { MemorySection } from '../components/status/MemorySection';
+import { StorageSection } from '../components/status/StorageSection';
+import { LlmDiagnostics } from '../components/status/LlmDiagnostics';
 
 const tr = (key: TKey) => t(key) as string;
 
-function valueText(value: string | number | boolean | null | undefined): string {
-  if (value === null || value === undefined || value === '') return tr('sysInfoNone');
-  if (typeof value === 'boolean') return value ? tr('statusOn') : tr('statusOff');
-  return String(value);
-}
+const REFRESH_OPTIONS = [5, 10, 30] as const;
 
-function formatBytes(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return tr('sysInfoNone');
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['KB', 'MB', 'GB'];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value)} ${units[unit]}`;
-}
-
-function formatPercent(percent: number | null | undefined): string {
-  return percent === null || percent === undefined || !Number.isFinite(percent)
-    ? tr('sysInfoNone')
-    : `${Math.round(percent)}%`;
-}
-
-function formatDuration(ms: number | null | undefined): string {
-  return ms === null || ms === undefined ? tr('sysInfoNone') : `${ms} ms`;
-}
-
-function formatUptime(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined) return tr('sysInfoNone');
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  return days > 0 ? `${days}d ${hours}h ${minutes}m` : `${hours}h ${minutes}m`;
-}
-
-function formatUnixTime(seconds: number | null | undefined): string {
-  if (!seconds || seconds < 1600000000) return tr('sysInfoNone');
-  return new Date(seconds * 1000).toLocaleString();
-}
-
-const InfoRow: Component<{ label: string; value: string; mono?: boolean }> = (props) => (
-  <div class="flex items-start justify-between gap-4 rounded-[var(--radius-sm)] border border-transparent bg-white/[0.02] px-3 py-2 hover:border-[var(--color-border-subtle)]">
-    <span class="min-w-0 text-[0.76rem] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
-      {props.label}
-    </span>
-    <span
-      class={[
-        'min-w-0 break-all text-right text-[0.88rem] text-[var(--color-text-primary)]',
-        props.mono ? 'font-mono' : '',
-      ].join(' ')}
-    >
-      {props.value}
-    </span>
-  </div>
-);
-
+/** Collapsible section built on <details> so the expanded state survives a
+ * refresh (the DOM node is never replaced while data updates). */
 const Section: Component<{ title: string; open?: boolean; children: JSX.Element }> = (props) => (
   <details
     open={props.open}
     class="group overflow-hidden rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface)]"
   >
-    <summary class="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 font-semibold text-[var(--color-text-primary)] marker:hidden">
-      <span>{props.title}</span>
-      <span class="text-[var(--color-text-muted)] transition-transform group-open:rotate-180" aria-hidden="true">⌄</span>
+    <summary class="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 marker:hidden">
+      <span class="text-[0.88rem] font-semibold text-[var(--color-text-primary)]">{props.title}</span>
+      <span class="text-[var(--color-text-muted)] transition-transform group-open:rotate-180" aria-hidden="true">
+        <svg
+          class="h-4 w-4"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M6 9l6 6 6-6" />
+        </svg>
+      </span>
     </summary>
-    <div class="grid gap-2 border-t border-[var(--color-border-subtle)] p-3 sm:grid-cols-2 lg:grid-cols-3">
-      {props.children}
-    </div>
+    <div class="border-t border-[var(--color-border-subtle)] px-3 py-3 sm:px-4">{props.children}</div>
   </details>
 );
 
-const Kpi: Component<{ label: string; value: string; percent?: number | null }> = (props) => {
-  const percent = () => Math.max(0, Math.min(100, props.percent ?? 0));
-  return (
-    <div class="min-w-0 rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-3">
-      <div class="truncate text-[0.72rem] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
-        {props.label}
-      </div>
-      <div class="mt-1 truncate text-lg font-semibold text-[var(--color-text-primary)]">{props.value}</div>
-      <Show when={props.percent !== null && props.percent !== undefined}>
-        <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
-          <div class="h-full rounded-full bg-[var(--color-accent)] transition-[width]" style={{ width: `${percent()}%` }} />
-        </div>
-      </Show>
-    </div>
-  );
+const SERVICE_LABEL_KEYS: Record<string, TKey> = {
+  web_server: 'statusServiceWebServer',
+  llm: 'statusServiceLlm',
+  telegram: 'statusServiceTelegram',
+  web_im: 'statusServiceWebIm',
+  web_search: 'statusServiceSearch',
+  scheduler: 'statusServiceScheduler',
+  memory: 'statusServiceMemory',
+  event_router: 'statusServiceEventRouter',
+  mcp: 'statusServiceMcp',
+  lua: 'statusServiceLua',
+  storage: 'statusServiceStorage',
 };
 
-function serviceTitle(name: string): string {
-  const labels: Record<string, string> = {
-    'Web Server': 'statusServiceWebServer',
-    'LLM Backend': 'statusServiceLlm',
-    Telegram: 'statusServiceTelegram',
-    'Web IM': 'statusServiceWebIm',
-    'Web Search': 'statusServiceSearch',
-    Scheduler: 'statusServiceScheduler',
-    Memory: 'statusServiceMemory',
-    'Event Router': 'statusServiceEventRouter',
-    MCP: 'statusServiceMcp',
-    'Lua Runtime': 'statusServiceLua',
-    Storage: 'statusServiceStorage',
-  };
-  return labels[name] ? tr(labels[name] as TKey) : name;
-}
+const SERVICE_NAME_KEYS: Record<string, TKey> = {
+  'Web Server': 'statusServiceWebServer',
+  'LLM Backend': 'statusServiceLlm',
+  Telegram: 'statusServiceTelegram',
+  'Web IM': 'statusServiceWebIm',
+  'Web Search': 'statusServiceSearch',
+  Scheduler: 'statusServiceScheduler',
+  Memory: 'statusServiceMemory',
+  'Event Router': 'statusServiceEventRouter',
+  MCP: 'statusServiceMcp',
+  'Lua Runtime': 'statusServiceLua',
+  Storage: 'statusServiceStorage',
+};
 
-function serviceState(state: string): string {
-  const labels: Record<string, string> = {
-    Running: 'statusStateRunning',
-    Idle: 'statusStateIdle',
-    Disabled: 'statusStateDisabled',
-    Error: 'statusStateError',
-    Unavailable: 'statusStateUnavailable',
-  };
-  return labels[state] ? tr(labels[state] as TKey) : state;
-}
-
-function agentState(state: string): string {
-  const labels: Record<string, string> = {
-    Idle: 'statusStateIdle',
-    Processing: 'statusAgentProcessing',
-    'Waiting for LLM': 'statusAgentWaitingLlm',
-    'Executing Tool': 'statusAgentExecutingTool',
-    Error: 'statusStateError',
-    Unavailable: 'statusStateUnavailable',
-  };
-  return labels[state] ? tr(labels[state] as TKey) : state;
-}
-
-function requestState(state: string | null | undefined): string {
-  const labels: Record<string, string> = {
-    success: 'statusRequestSuccess',
-    error: 'statusRequestError',
-    never: 'statusRequestNever',
-    unavailable: 'statusRequestUnavailable',
-  };
-  return state && labels[state] ? tr(labels[state] as TKey) : tr('statusStateUnavailable');
-}
-
-function serviceColor(state: string): string {
-  if (state === 'Running') return 'text-emerald-400';
-  if (state === 'Error') return 'text-red-400';
-  if (state === 'Unavailable' || state === 'Disabled') return 'text-[var(--color-text-muted)]';
-  return 'text-amber-300';
+function serviceTitle(name: string, id: string | null | undefined): string {
+  const key = (id ? SERVICE_LABEL_KEYS[id] : undefined) ?? SERVICE_NAME_KEYS[name];
+  return key ? tr(key) : name;
 }
 
 function redactReport(status: StatusInfo): StatusInfo {
   const report = JSON.parse(JSON.stringify(status)) as StatusInfo;
-  report.network.ssid = null;
-  report.network.ip = null;
-  report.network.mac = null;
-  report.network.gateway = null;
-  report.network.dns = null;
-  report.network.netmask = null;
-  report.network.ap_ssid = null;
-  report.network.ap_ip = null;
+  const network = report.network;
+  if (network) {
+    network.ssid = null;
+    network.ip = null;
+    network.mac = null;
+    network.gateway = null;
+    network.dns = null;
+    network.netmask = null;
+    network.ap_ssid = null;
+    network.ap_ip = null;
+    if (network.internet) network.internet.checked_unix_seconds = null;
+  }
   report.ip = '';
   report.ap_ssid = '';
   report.ap_ip = '';
+  report.report = { redacted: true };
   return report;
 }
 
 export const StatusPage: Component<{ onRestartRequest: () => void }> = (props) => {
   const [confirmOpen, setConfirmOpen] = createSignal(false);
-  const [refreshSeconds, setRefreshSeconds] = createSignal(10);
-  const [lastUpdated, setLastUpdated] = createSignal<Date | null>(null);
+  const [refreshSeconds, setRefreshSeconds] = createSignal<number>(10);
+  const [lastUpdatedAt, setLastUpdatedAt] = createSignal<number | null>(null);
   const [refreshError, setRefreshError] = createSignal('');
-  const [pageVisible, setPageVisible] = createSignal(true);
+  const [refreshing, setRefreshing] = createSignal(false);
+  const [pageVisible, setPageVisible] = createSignal(
+    typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+  );
+
   let refreshTimer: number | undefined;
+  let inFlight = false;
+  let disposed = false;
+  const abort = new AbortController();
+
+  const current = () => appStatus();
+  const device = () => current()?.device ?? null;
+  const memory = () => current()?.memory ?? null;
+  const internalRam = () => memory()?.internal_ram ?? null;
+  const psram = () => memory()?.psram ?? null;
+  const processor = () => current()?.processor ?? null;
+  const storage = () => current()?.storage ?? null;
+  const filesystem = () => storage()?.filesystem ?? null;
+  const network = () => current()?.network ?? null;
+  const llm = () => current()?.llm ?? null;
+  const agent = () => current()?.agent ?? null;
+  const services = () => current()?.services ?? [];
+  const snapshot = () => current()?.snapshot ?? null;
 
   const refresh = async (manual = false) => {
+    if (inFlight) return;
+    inFlight = true;
+    setRefreshing(true);
     try {
-      const next = await reloadStatus();
-      const timestamp = next.updated_unix_seconds;
-      setLastUpdated(timestamp && timestamp > 1600000000 ? new Date(timestamp * 1000) : new Date());
+      const next = await reloadStatus(abort.signal);
+      if (disposed) return;
+      const stamped =
+        next.snapshot?.captured_unix_seconds ??
+        next.updated_unix_seconds ??
+        next.device?.time?.system_unix_seconds ??
+        next.device?.system_time_unix ??
+        null;
+      setLastUpdatedAt(stamped);
       setRefreshError('');
-      if (manual) pushToast(t('sysInfoReload') as string, 'success');
+      if (manual) pushToast(tr('sysInfoReload'), 'success');
     } catch (err) {
+      if (disposed || (err as Error).name === 'AbortError') return;
       const message = (err as Error).message || tr('statusRefreshFailed');
       setRefreshError(message);
       if (manual) pushToast(message, 'error');
+    } finally {
+      inFlight = false;
+      if (!disposed) setRefreshing(false);
     }
   };
 
@@ -214,19 +206,23 @@ export const StatusPage: Component<{ onRestartRequest: () => void }> = (props) =
     document.addEventListener('visibilitychange', onVisibilityChange);
     void refresh();
   });
+
   createEffect(() => {
     refreshSeconds();
     if (refreshTimer !== undefined) scheduleRefresh();
   });
+
   onCleanup(() => {
+    disposed = true;
+    abort.abort();
     if (refreshTimer !== undefined) window.clearInterval(refreshTimer);
     document.removeEventListener('visibilitychange', onVisibilityChange);
   });
 
   const downloadReport = () => {
-    const current = appStatus();
-    if (!current) return;
-    const blob = new Blob([JSON.stringify(redactReport(current), null, 2)], { type: 'application/json' });
+    const data = current();
+    if (!data) return;
+    const blob = new Blob([JSON.stringify(redactReport(data), null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -236,198 +232,336 @@ export const StatusPage: Component<{ onRestartRequest: () => void }> = (props) =
     pushToast(tr('statusReportDownloaded'), 'success');
   };
 
-  const current = () => appStatus();
-  const internal = () => current()?.memory?.internal_ram;
-  const psram = () => current()?.memory?.psram;
-  const filesystem = () => current()?.storage?.filesystem;
-  const ntpLabel = () => current()?.device?.ntp_status === 'synced'
-    ? tr('statusNtpSynced')
-    : current()?.device?.ntp_status === 'waiting'
-      ? tr('statusNtpWaiting')
-      : current()?.device?.ntp_status === 'disabled'
-        ? tr('statusNtpDisabled')
-      : tr('statusStateUnavailable');
+  const freeHint = (bytes: number | null | undefined) =>
+    bytes === null || bytes === undefined ? undefined : (
+      <span class="inline-flex flex-wrap items-baseline gap-1">
+        <span>{tr('statusFree')}</span>
+        <span class="whitespace-nowrap tabular-nums text-[var(--color-text-secondary)]">{formatBytes(bytes)}</span>
+      </span>
+    );
+
+  /** Percentages always mean "used"; the suffix makes that explicit. */
+  const percentValue = (percent: number | null) =>
+    percent === null ? (
+      tr('statusNoData')
+    ) : (
+      <>
+        {formatPercent(percent)}
+        <span class="ml-1 text-[0.68rem] font-normal text-[var(--color-text-secondary)]">
+          {tr('statusUsedSuffix')}
+        </span>
+      </>
+    );
+
+  const cpuLoad = () => processor()?.load?.average_percent ?? processor()?.load_percent ?? null;
+
+  const kpis = (): KpiItem[] => {
+    const cpuPercent = cpuLoad();
+    const ramPercent = internalRam()?.used_percent ?? percentOf(internalRam()?.used_bytes, internalRam()?.total_bytes);
+    const psramAvailable = psram() != null && psram()?.available !== false;
+    const psramPercent = psramAvailable
+      ? psram()?.used_percent ?? percentOf(psram()?.used_bytes, psram()?.total_bytes)
+      : null;
+    const storagePercent = filesystem()?.used_percent ?? percentOf(filesystem()?.used_bytes, filesystem()?.total_bytes);
+    const rssi = network()?.rssi_dbm ?? null;
+    const quality = network()?.signal_quality_percent ?? null;
+    return [
+      {
+        label: tr('statusCpu'),
+        value: formatPercent(cpuPercent),
+        tone: emphasisTone(loadTone(cpuPercent)),
+        percent: cpuPercent,
+        barTone: loadTone(cpuPercent),
+        hint: tr('statusCpuAverage'),
+      },
+      {
+        label: tr('statusRam'),
+        value: percentValue(ramPercent),
+        tone: emphasisTone(usageTone(ramPercent)),
+        percent: ramPercent,
+        barTone: usageTone(ramPercent),
+        hint: freeHint(internalRam()?.free_bytes),
+      },
+      {
+        label: tr('statusPsram'),
+        value: psramAvailable ? percentValue(psramPercent) : tr('statusStateUnavailable'),
+        tone: emphasisTone(usageTone(psramPercent)),
+        percent: psramPercent,
+        barTone: usageTone(psramPercent),
+        hint: psramAvailable ? freeHint(psram()?.free_bytes) : undefined,
+      },
+      {
+        label: tr('statusStorage'),
+        value: percentValue(storagePercent),
+        tone: emphasisTone(usageTone(storagePercent)),
+        percent: storagePercent,
+        barTone: usageTone(storagePercent),
+        hint: freeHint(filesystem()?.free_bytes),
+      },
+      {
+        label: tr('statusWifiRssi'),
+        value: formatRssi(rssi),
+        tone: emphasisTone(signalTone(rssi)),
+        percent: quality,
+        barTone: qualityTone(quality),
+        hint: quality === null ? undefined : `${tr('statusSignalQuality')}: ${formatPercent(quality)}`,
+      },
+      {
+        label: tr('statusUptime'),
+        value: formatUptime(device()?.uptime_seconds),
+      },
+    ];
+  };
+
+  const coreLoads = () => {
+    const cores = processor()?.load?.cores ?? processor()?.core_load_percent ?? [];
+    if (cores.length === 0 || !cores.some((value) => value !== null && value !== undefined)) {
+      return tr('statusNoData');
+    }
+    return cores.map((value, index) => `CPU${index} ${formatPercent(value)}`).join(' · ');
+  };
+
+  const ntp = () => ntpState(device());
+  const ntpHint = () => {
+    const source = device()?.time?.source ?? null;
+    const lastSync = device()?.time?.ntp?.last_sync_unix_seconds ?? null;
+    const parts = [`${tr('statusTimeSource')}: ${timeSourceLabel(source)}`];
+    if (lastSync !== null && lastSync !== undefined) {
+      parts.push(`${tr('statusLastSync')}: ${formatDateTime(lastSync)}`);
+    }
+    return parts.join(' · ');
+  };
+
+  const wifiState = () =>
+    network()?.wifi_connected === true
+      ? { label: tr('statusWifiConnected'), tone: 'good' as Tone }
+      : network()?.wifi_connected === false
+        ? { label: tr('statusWifiDisconnected'), tone: 'warn' as Tone }
+        : { label: tr('statusNoData'), tone: 'muted' as Tone };
+
+  const internet = () => internetState(network());
 
   return (
     <TabShell>
       <PageHeader
-        title={t('navStatus') as string}
-        description={t('pageSubtitle') as string}
+        title={tr('navStatus')}
+        description={tr('pageSubtitle')}
         actions={
           <>
-            <Button size="sm" variant="secondary" onClick={() => void refresh(true)}>
-              {t('sysInfoReload')}
+            <Button size="sm" variant="secondary" disabled={refreshing()} onClick={() => void refresh(true)}>
+              {refreshing() ? tr('statusRefreshing') : tr('sysInfoReload')}
             </Button>
             <Button size="sm" variant="secondary" onClick={downloadReport} disabled={!current()}>
               {tr('statusDownloadReport')}
             </Button>
             <Button size="sm" variant="secondary" onClick={() => setConfirmOpen(true)}>
-              {t('sysInfoRestart')}
+              {tr('sysInfoRestart')}
             </Button>
           </>
         }
       />
 
-      <div class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-3 py-2">
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--color-text-muted)]">
-          <span>{tr('statusLastUpdated')}: {lastUpdated()?.toLocaleTimeString() ?? tr('sysInfoNone')}</span>
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border-subtle)] px-4 py-2">
+        <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--color-text-secondary)]">
+          <span class="whitespace-nowrap">
+            {tr('statusLastUpdated')}:{' '}
+            <span class="tabular-nums text-[var(--color-text-primary)]">
+              {formatDateTime(lastUpdatedAt())}
+            </span>
+          </span>
+          <Show when={snapshot()?.age_ms !== null && snapshot()?.age_ms !== undefined}>
+            <span class="whitespace-nowrap">
+              {tf('statusSampleAge', { age: formatDuration(snapshot()?.age_ms) })}
+            </span>
+          </Show>
+          <Show when={snapshot()?.stale === true}>
+            <span class="whitespace-nowrap text-[var(--color-orange)]">{tr('statusSnapshotStale')}</span>
+          </Show>
           <Show when={!pageVisible()}>
             <span>{tr('statusAutoPaused')}</span>
           </Show>
           <Show when={refreshError()}>
-            <span class="text-red-400">{refreshError()}</span>
+            <span class="text-[var(--color-danger)] status-wrap">{refreshError()}</span>
           </Show>
         </div>
         <label class="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
-          <span>{tr('statusAutoRefresh')}</span>
+          <span class="whitespace-nowrap">{tr('statusAutoRefresh')}</span>
           <select
-            class="rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-background)] px-2 py-1 text-[var(--color-text-primary)]"
+            class="w-auto rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-bg-input)] px-2 py-1 text-[var(--color-text-primary)]"
             value={refreshSeconds()}
             onChange={(event) => setRefreshSeconds(Number(event.currentTarget.value))}
           >
-            <option value="5">{tr('statusRefresh5')}</option>
-            <option value="10">{tr('statusRefresh10')}</option>
-            <option value="30">{tr('statusRefresh30')}</option>
+            <For each={REFRESH_OPTIONS}>
+              {(seconds) => (
+                <option value={seconds}>
+                  {seconds === 5 ? tr('statusRefresh5') : seconds === 10 ? tr('statusRefresh10') : tr('statusRefresh30')}
+                </option>
+              )}
+            </For>
           </select>
         </label>
       </div>
 
-      <Show when={current()} fallback={<div class="rounded-xl border border-[var(--color-border-subtle)] p-6 text-center text-sm text-[var(--color-text-muted)]">{t('statusLoading')}</div>}>
-        <div class="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
-          <Kpi label={tr('statusCpu')} value={formatPercent(current()?.processor?.load_percent)} percent={current()?.processor?.load_percent} />
-          <Kpi label={tr('statusRam')} value={`${formatPercent(internal()?.used_percent)} · ${formatBytes(internal()?.free_bytes)}`} percent={internal()?.used_percent} />
-          <Kpi label={tr('statusPsram')} value={psram()?.available ? `${formatPercent(psram()?.used_percent)} · ${formatBytes(psram()?.free_bytes)}` : tr('sysInfoNone')} percent={psram()?.used_percent} />
-          <Kpi label={tr('statusStorage')} value={`${formatPercent(filesystem()?.total_bytes ? (filesystem()!.used_bytes! * 100) / filesystem()!.total_bytes! : null)} · ${formatBytes(filesystem()?.free_bytes)}`} percent={filesystem()?.total_bytes ? (filesystem()!.used_bytes! * 100) / filesystem()!.total_bytes! : null} />
-          <Kpi label={tr('statusWifiRssi')} value={current()?.network?.rssi_dbm == null ? tr('sysInfoNone') : `${current()!.network.rssi_dbm} dBm`} percent={current()?.network?.signal_quality_percent} />
-          <Kpi label={tr('statusUptime')} value={formatUptime(current()?.device?.uptime_seconds)} />
-        </div>
+      <Show
+        when={current()}
+        fallback={
+          <div class="p-6 text-center text-sm text-[var(--color-text-muted)]">{tr('statusLoading')}</div>
+        }
+      >
+        <div class="flex flex-col gap-3 p-3 sm:p-4">
+          <KpiRow items={kpis()} />
 
-        <div class="grid gap-3">
           <Section title={tr('statusDevice')} open>
-            <InfoRow label={tr('statusBoard')} value={valueText(current()?.device?.board)} />
-            <InfoRow label={tr('statusSoc')} value={valueText(current()?.device?.soc)} mono />
-            <InfoRow label={tr('statusRevision')} value={valueText(current()?.device?.chip_revision)} />
-            <InfoRow label={tr('statusCores')} value={valueText(current()?.device?.cores)} />
-            <InfoRow label={tr('statusFrequency')} value={current()?.device?.cpu_frequency_mhz == null ? tr('sysInfoNone') : `${current()!.device.cpu_frequency_mhz} MHz`} />
-            <InfoRow label={tr('statusFirmware')} value={valueText(current()?.device?.firmware_version)} />
-            <InfoRow label={tr('statusGitCommit')} value={valueText(current()?.device?.git_commit)} mono />
-            <InfoRow label={tr('statusBuildDate')} value={valueText(current()?.device?.build_date)} mono />
-            <InfoRow label={tr('statusIdfVersion')} value={valueText(current()?.device?.idf_version)} />
-            <InfoRow label={tr('statusUptime')} value={formatUptime(current()?.device?.uptime_seconds)} />
-            <InfoRow label={tr('statusResetReason')} value={valueText(current()?.device?.reset_reason)} />
-            <InfoRow label={tr('statusSystemTime')} value={formatUnixTime(current()?.device?.system_time_unix)} />
-            <InfoRow label={tr('statusNtp')} value={ntpLabel()} />
+            <InfoGrid>
+              <InfoCard label={tr('statusBoard')} value={formatText(device()?.board)} mono nowrap />
+              <InfoCard label={tr('statusSoc')} value={formatText(device()?.soc)} mono nowrap />
+              <InfoCard label={tr('statusRevision')} value={formatCount(device()?.chip_revision)} />
+              <InfoCard label={tr('statusCores')} value={formatCount(device()?.cores)} />
+              <InfoCard
+                label={tr('statusFrequency')}
+                value={formatMhz(device()?.cpu_frequency_mhz ?? processor()?.frequency_mhz)}
+              />
+              <InfoCard label={tr('statusFirmware')} value={formatText(device()?.firmware_version)} mono nowrap />
+              <InfoCard
+                label={tr('statusGitCommit')}
+                value={formatCommit(device()?.git_commit)}
+                mono
+                nowrap
+                hint={device()?.git_dirty ? tr('statusBuildDirty') : undefined}
+                hintTone="warn"
+              />
+              <InfoCard label={tr('statusBuildDate')} value={formatText(device()?.build_date)} nowrap />
+              <InfoCard label={tr('statusIdfVersion')} value={formatText(device()?.idf_version)} mono nowrap />
+              <InfoCard label={tr('statusUptime')} value={formatUptime(device()?.uptime_seconds)} />
+              <InfoCard label={tr('statusResetReason')} value={formatText(device()?.reset_reason)} />
+              <InfoCard
+                label={tr('statusSystemTime')}
+                value={formatDateTime(
+                  device()?.time?.system_unix_seconds ?? device()?.system_time_unix ?? current()?.updated_unix_seconds,
+                )}
+                nowrap
+              />
+              <InfoCard label={tr('statusNtp')} value={ntp().label} tone={ntp().tone} hint={ntpHint()} />
+            </InfoGrid>
           </Section>
 
-          <Section title={tr('statusMemory')}>
-            <InfoRow label={tr('statusRam')} value={`${tr('statusUsed')}: ${formatBytes(internal()?.used_bytes)} / ${tr('statusTotal')}: ${formatBytes(internal()?.total_bytes)}`} />
-            <InfoRow label={tr('statusFree')} value={formatBytes(internal()?.free_bytes)} />
-            <InfoRow label={tr('statusMinFree')} value={formatBytes(internal()?.minimum_free_bytes)} />
-            <InfoRow label={tr('statusLargestBlock')} value={formatBytes(internal()?.largest_free_block_bytes)} />
-            <InfoRow label={tr('statusUsage')} value={formatPercent(internal()?.used_percent)} />
-            <InfoRow label={tr('statusFragmentation')} value={formatPercent(internal()?.fragmentation_percent)} />
-            <InfoRow label={tr('statusFragmentationWarning')} value={valueText(internal()?.fragmentation_warning)} />
-            <InfoRow label={tr('statusPsram')} value={psram()?.available ? `${tr('statusUsed')}: ${formatBytes(psram()?.used_bytes)} / ${tr('statusTotal')}: ${formatBytes(psram()?.total_bytes)}` : tr('sysInfoNone')} />
-            <InfoRow label={tr('statusFree')} value={formatBytes(psram()?.free_bytes)} />
-            <InfoRow label={tr('statusMinFree')} value={formatBytes(psram()?.minimum_free_bytes)} />
-            <InfoRow label={tr('statusLargestBlock')} value={formatBytes(psram()?.largest_free_block_bytes)} />
-            <InfoRow label={tr('statusUsage')} value={formatPercent(psram()?.used_percent)} />
-            <InfoRow label={tr('statusFragmentation')} value={formatPercent(psram()?.fragmentation_percent)} />
-            <InfoRow label={tr('statusFragmentationWarning')} value={psram()?.available ? valueText(psram()?.fragmentation_warning) : tr('statusStateUnavailable')} />
+          <Section title={tr('statusMemory')} open>
+            <MemorySection internal={internalRam} psram={psram} />
           </Section>
 
           <Section title={tr('statusProcessor')}>
-            <InfoRow label={tr('statusCpuOverall')} value={formatPercent(current()?.processor?.load_percent)} />
-            <InfoRow label={tr('statusFrequency')} value={current()?.processor?.frequency_mhz == null ? tr('sysInfoNone') : `${current()!.processor.frequency_mhz} MHz`} />
-            <InfoRow label={tr('statusTasks')} value={valueText(current()?.processor?.task_count)} />
-            <InfoRow label={tr('statusTemperature')} value={current()?.processor?.temperature_celsius == null ? tr('statusStateUnavailable') : `${current()!.processor.temperature_celsius} °C`} />
-            <InfoRow label={tr('statusCpuPerCore')} value={(current()?.processor?.core_load_percent ?? []).map((load, index) => `CPU${index}: ${formatPercent(load)}`).join(' · ') || tr('sysInfoNone')} />
+            <InfoGrid>
+              <InfoCard
+                label={tr('statusCpuOverall')}
+                value={formatPercent(cpuLoad())}
+                hint={
+                  cpuLoad() === null ? undefined : (
+                    <ProgressBar
+                      class="mt-1 w-full"
+                      value={cpuLoad()}
+                      tone={loadTone(cpuLoad())}
+                      label={tr('statusCpuOverall')}
+                    />
+                  )
+                }
+              />
+              <InfoCard label={tr('statusCpuPerCore')} value={coreLoads()} nowrap />
+              <InfoCard label={tr('statusTemperature')} value={formatTemperature(processor()?.temperature_celsius)} nowrap />
+              <InfoCard label={tr('statusTasks')} value={formatCount(processor()?.task_count)} />
+            </InfoGrid>
           </Section>
 
-          <Section title={tr('statusStorageDetails')}>
-            <InfoRow label={tr('statusFlash')} value={formatBytes(current()?.storage?.flash_total_bytes)} />
-            <InfoRow label={tr('statusAppPartition')} value={`${valueText(current()?.storage?.app_partition_label)} · ${formatBytes(current()?.storage?.app_partition_bytes)}`} mono />
-            <InfoRow label={tr('statusFilesystem')} value={valueText(filesystem()?.type)} />
-            <InfoRow label={tr('statusMountPath')} value={valueText(filesystem()?.path)} mono />
-            <InfoRow label={tr('statusMounted')} value={valueText(filesystem()?.mounted)} />
-            <InfoRow label={tr('statusTotal')} value={formatBytes(filesystem()?.total_bytes)} />
-            <InfoRow label={tr('statusUsed')} value={formatBytes(filesystem()?.used_bytes)} />
-            <InfoRow label={tr('statusFree')} value={formatBytes(filesystem()?.free_bytes)} />
-            <InfoRow label={tr('statusMemoryFiles')} value={formatBytes(filesystem()?.agent_memory_files_bytes)} />
-            <InfoRow label={tr('statusHistoryFiles')} value={formatBytes(filesystem()?.conversation_history_bytes)} />
-            <div class="sm:col-span-2 lg:col-span-3">
-              <div class="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">{tr('statusPartitions')}</div>
-              <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                <For each={current()?.storage?.partitions ?? []}>
-                  {(partition) => <InfoRow label={`${tr('statusPartitionLabel')} · ${partition.label}`} value={`${formatBytes(partition.used_bytes)} / ${formatBytes(partition.size_bytes)}`} mono />}
-                </For>
-              </div>
-            </div>
+          <Section title={tr('statusStorageDetails')} open>
+            <StorageSection storage={storage} />
           </Section>
 
           <Section title={tr('statusNetwork')} open>
-            <InfoRow label={tr('statusWifi')} value={current()?.network?.wifi_connected ? tr('statusWifiConnected') : tr('statusWifiDisconnected')} />
-            <InfoRow label={tr('statusSsid')} value={valueText(current()?.network?.ssid)} mono />
-            <InfoRow label={tr('statusIp')} value={valueText(current()?.network?.ip)} mono />
-            <InfoRow label={tr('statusMac')} value={valueText(current()?.network?.mac)} mono />
-            <InfoRow label={tr('statusGateway')} value={valueText(current()?.network?.gateway)} mono />
-            <InfoRow label={tr('statusDns')} value={valueText(current()?.network?.dns)} mono />
-            <InfoRow label={tr('statusNetmask')} value={valueText(current()?.network?.netmask)} mono />
-            <InfoRow label={tr('statusRssi')} value={current()?.network?.rssi_dbm == null ? tr('sysInfoNone') : `${current()!.network.rssi_dbm} dBm`} />
-            <InfoRow label={tr('statusSignalQuality')} value={formatPercent(current()?.network?.signal_quality_percent)} />
-            <InfoRow label={tr('statusChannel')} value={valueText(current()?.network?.channel)} />
-            <InfoRow label={tr('statusBand')} value={valueText(current()?.network?.band)} />
-            <InfoRow label={tr('statusWifiStandard')} value={valueText(current()?.network?.standard)} />
-            <InfoRow label={tr('statusReconnects')} value={valueText(current()?.network?.reconnect_count)} />
-            <InfoRow label={tr('statusInternet')} value={current()?.network?.internet_connected == null ? tr('statusStateUnavailable') : valueText(current()?.network?.internet_connected)} />
-            <Show when={current()?.network?.ap_active}>
-              <InfoRow label={`${tr('statusAp')} · ${tr('statusSsid')}`} value={valueText(current()?.network?.ap_ssid)} mono />
-              <InfoRow label={`${tr('statusAp')} · ${tr('statusIp')}`} value={valueText(current()?.network?.ap_ip)} mono />
-            </Show>
+            <InfoGrid>
+              <InfoCard label={tr('statusWifi')} value={wifiState().label} tone={wifiState().tone} />
+              <InfoCard label={tr('statusSsid')} value={formatText(network()?.ssid)} />
+              <InfoCard label={tr('statusIp')} value={formatText(network()?.ip)} mono nowrap />
+              <InfoCard label={tr('statusMac')} value={formatText(network()?.mac)} mono nowrap />
+              <InfoCard label={tr('statusGateway')} value={formatText(network()?.gateway)} mono nowrap />
+              <InfoCard label={tr('statusDns')} value={formatText(network()?.dns)} mono nowrap />
+              <InfoCard label={tr('statusNetmask')} value={formatText(network()?.netmask)} mono nowrap />
+              <InfoCard
+                label={tr('statusRssi')}
+                value={formatRssi(network()?.rssi_dbm)}
+                tone={emphasisTone(signalTone(network()?.rssi_dbm))}
+              />
+              <InfoCard label={tr('statusSignalQuality')} value={formatPercent(network()?.signal_quality_percent)} />
+              <InfoCard
+                label={tr('statusChannel')}
+                value={formatCount(network()?.channel)}
+                hint={network()?.band ? formatText(network()?.band) : undefined}
+              />
+              <InfoCard label={tr('statusWifiStandard')} value={formatText(network()?.standard)} nowrap />
+              <InfoCard label={tr('statusReconnects')} value={formatCount(network()?.reconnect_count)} />
+              <InfoCard label={tr('statusInternet')} value={internet().label} tone={internet().tone} />
+              <Show when={network()?.ap_active === true}>
+                <InfoCard label={`${tr('statusAp')} · ${tr('statusSsid')}`} value={formatText(network()?.ap_ssid)} mono />
+                <InfoCard label={`${tr('statusAp')} · ${tr('statusIp')}`} value={formatText(network()?.ap_ip)} mono nowrap />
+              </Show>
+            </InfoGrid>
           </Section>
 
-          <Section title={tr('statusLlm')}>
-            <InfoRow label={tr('statusProvider')} value={valueText(current()?.llm?.provider)} />
-            <InfoRow label={tr('statusModel')} value={valueText(current()?.llm?.model)} mono />
-            <InfoRow label={tr('statusBackend')} value={valueText(current()?.llm?.backend_type)} />
-            <InfoRow label={tr('statusTools')} value={current()?.llm?.supports_tools ? tr('statusOn') : tr('statusOff')} />
-            <InfoRow label={tr('statusVision')} value={current()?.llm?.supports_vision ? tr('statusOn') : tr('statusOff')} />
-            <InfoRow label={tr('statusRequestStatus')} value={requestState(current()?.llm?.last_request_status)} />
-            <InfoRow label={tr('statusLastSuccess')} value={formatUnixTime(current()?.llm?.last_success_unix_seconds)} />
-            <InfoRow label={tr('statusDuration')} value={formatDuration(current()?.llm?.last_duration_ms)} />
-            <InfoRow label={tr('statusAverageDuration')} value={formatDuration(current()?.llm?.average_duration_ms)} />
-            <InfoRow label={tr('statusSuccessCount')} value={valueText(current()?.llm?.success_count)} />
-            <InfoRow label={tr('statusFailureCount')} value={valueText(current()?.llm?.failure_count)} />
-            <InfoRow label={tr('statusInputTokens')} value={valueText(current()?.llm?.tokens?.input_total)} />
-            <InfoRow label={tr('statusOutputTokens')} value={valueText(current()?.llm?.tokens?.output_total)} />
-            <InfoRow label={tr('statusReasoningTokens')} value={valueText(current()?.llm?.tokens?.reasoning_total)} />
-            <InfoRow label={tr('statusTotalTokens')} value={valueText(current()?.llm?.tokens?.total)} />
-            <InfoRow label={tr('statusLastError')} value={valueText(current()?.llm?.last_error)} />
+          <Section title={tr('statusLlm')} open>
+            <LlmDiagnostics llm={llm} />
           </Section>
 
           <Section title={tr('statusAgent')}>
-            <InfoRow label={tr('statusAgentState')} value={current()?.agent?.state ? agentState(current()!.agent.state) : tr('statusStateUnavailable')} />
-            <InfoRow label={tr('statusActiveSessions')} value={valueText(current()?.agent?.active_sessions)} />
-            <InfoRow label={tr('statusMessages')} value={valueText(current()?.agent?.messages_processed)} />
-            <InfoRow label={tr('statusToolCalls')} value={valueText(current()?.agent?.tool_calls)} />
-            <InfoRow label={tr('statusSuccessfulOps')} value={valueText(current()?.agent?.successful_operations)} />
-            <InfoRow label={tr('statusFailedOps')} value={valueText(current()?.agent?.failed_operations)} />
-            <InfoRow label={tr('statusRegisteredTools')} value={valueText(current()?.agent?.registered_tools)} />
-            <InfoRow label={tr('statusRegisteredSkills')} value={valueText(current()?.agent?.registered_skills)} />
-            <InfoRow label={tr('statusQueue')} value={valueText(current()?.agent?.queue_size)} />
-            <InfoRow label={tr('statusScheduledTasks')} value={valueText(current()?.agent?.scheduled_tasks)} />
-            <InfoRow label={tr('statusMemoryState')} value={current()?.agent?.memory_status ? serviceState(current()!.agent.memory_status) : tr('statusStateUnavailable')} />
+            <InfoGrid>
+              <InfoCard
+                label={tr('statusAgentState')}
+                value={agentStateLabel(agent()?.state)}
+                tone={agentStateTone(agent()?.state)}
+              />
+              <InfoCard label={tr('statusActiveSessions')} value={formatCount(agent()?.active_sessions)} />
+              <InfoCard label={tr('statusMessages')} value={formatCount(agent()?.messages_processed)} />
+              <InfoCard label={tr('statusToolCalls')} value={formatCount(agent()?.tool_calls)} />
+              <InfoCard label={tr('statusSuccessfulOps')} value={formatCount(agent()?.successful_operations)} />
+              <InfoCard label={tr('statusFailedOps')} value={formatCount(agent()?.failed_operations)} />
+              <InfoCard label={tr('statusRegisteredTools')} value={formatCount(agent()?.registered_tools)} />
+              <InfoCard label={tr('statusRegisteredSkills')} value={formatCount(agent()?.registered_skills)} />
+              <InfoCard label={tr('statusQueue')} value={formatCount(agent()?.queue_size)} />
+              <InfoCard label={tr('statusScheduledTasks')} value={formatCount(agent()?.scheduled_tasks)} />
+              <InfoCard
+                label={tr('statusMemoryState')}
+                value={
+                  agent()?.memory_status
+                    ? serviceStateLabel(normalizeServiceState(agent()?.memory_status))
+                    : tr('statusNoData')
+                }
+                tone={
+                  agent()?.memory_status
+                    ? serviceTone(normalizeServiceState(agent()?.memory_status))
+                    : 'muted'
+                }
+              />
+            </InfoGrid>
           </Section>
 
-          <Section title={tr('statusServices')}>
-            <For each={current()?.services ?? []}>
-              {(service) => (
-                <div class="flex items-center justify-between gap-3 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-white/[0.02] px-3 py-2">
-                  <span class="text-sm text-[var(--color-text-primary)]">{serviceTitle(service.name)}</span>
-                  <span class={`text-xs font-semibold ${serviceColor(service.status)}`}>{serviceState(service.status)}</span>
-                </div>
-              )}
-            </For>
+          <Section title={tr('statusServices')} open>
+            <Show
+              when={services().length > 0}
+              fallback={<p class="m-0 text-[0.8rem] text-[var(--color-text-muted)]">{tr('statusNoData')}</p>}
+            >
+              <div class="grid gap-1.5 sm:grid-cols-2 xl:grid-cols-3">
+                <For each={services()}>
+                  {(service) => (
+                    <div class="flex min-w-0 items-center justify-between gap-3 rounded-[var(--radius-sm)] bg-white/[0.02] px-3 py-1.5">
+                      <span class="min-w-0 truncate text-[0.82rem] text-[var(--color-text-primary)]">
+                        {serviceTitle(service.name, service.id)}
+                      </span>
+                      <StatusText
+                        label={serviceStateLabel(serviceStateOf(service))}
+                        tone={serviceTone(serviceStateOf(service))}
+                      />
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
           </Section>
         </div>
       </Show>

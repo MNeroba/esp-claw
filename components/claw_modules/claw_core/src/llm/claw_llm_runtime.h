@@ -39,24 +39,44 @@ typedef struct {
 
 typedef struct {
     bool has_request;
+    /** True only for the last request classified as CLAW_LLM_REQUEST_SUCCESS.
+     *  Incomplete, cancelled and timed-out requests are not successes. */
     bool last_success;
     bool last_tokens_available;
     bool last_cost_available;
+    /** True once any request reported a cost; total_cost_usd is unknown until then. */
+    bool total_cost_available;
+    bool last_incomplete;
+    /** True once a provider reported cached input tokens for this runtime.
+     *  While false, cached_input_tokens_total is unknown, not zero. */
+    bool cached_input_available;
+    claw_llm_request_status_t last_status;
+    /** Counters are split per terminal status: success + failure (error) +
+     *  incomplete + cancelled + timeout is the number of finished requests. */
     uint64_t success_count;
     uint64_t failure_count;
+    uint64_t incomplete_count;
+    uint64_t cancelled_count;
+    uint64_t timeout_count;
     uint64_t input_tokens_total;
     uint64_t output_tokens_total;
     uint64_t reasoning_tokens_total;
+    uint64_t cached_input_tokens_total;
     uint64_t all_tokens_total;
     uint32_t last_prompt_tokens;
     uint32_t last_completion_tokens;
     uint32_t last_reasoning_tokens;
+    uint32_t last_cached_input_tokens;
     uint32_t last_duration_ms;
+    /** Arithmetic mean over successful requests only, as before. */
     uint32_t average_duration_ms;
+    uint32_t last_psram_free_before_bytes;
     uint32_t last_psram_free_bytes;
     uint32_t last_psram_largest_free_block_bytes;
     int64_t last_success_unix_seconds;
     double last_cost_usd;
+    double total_cost_usd;
+    char last_finish_reason[16];
     char last_error[160];
 } claw_llm_runtime_diagnostics_t;
 
@@ -81,7 +101,17 @@ esp_err_t claw_llm_runtime_infer_media(claw_llm_runtime_t *runtime,
                                        const claw_llm_media_request_t *request,
                                        char **out_text,
                                        char **out_error_message);
-void claw_llm_runtime_get_diagnostics(claw_llm_runtime_diagnostics_t *out_snapshot);
+/** @brief Snapshot the request statistics of one scope.
+ *
+ *  Production and diagnostic requests have independent accumulators; a
+ *  diagnostic request never changes the production snapshot.
+ *
+ *  @param scope        CLAW_LLM_SCOPE_PRODUCTION or CLAW_LLM_SCOPE_DIAGNOSTIC.
+ *  @param out_snapshot Plain struct (no owned pointers); zeroed and filled.
+ *  @return ESP_OK, or ESP_ERR_INVALID_ARG for a NULL/invalid argument.
+ */
+esp_err_t claw_llm_runtime_get_diagnostics(claw_llm_scope_t scope,
+                                           claw_llm_runtime_diagnostics_t *out_snapshot);
 void claw_llm_runtime_deinit(claw_llm_runtime_t *runtime);
 
 esp_err_t claw_llm_register_custom_backend(const claw_llm_custom_backend_registration_t *registration);

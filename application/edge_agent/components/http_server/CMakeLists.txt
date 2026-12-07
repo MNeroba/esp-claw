@@ -20,7 +20,10 @@ set(http_server_srcs
     "http_server_config_api.c"
     "http_server_lua_modules_api.c"
     "http_server_status_api.c"
+    "http_server_status_collect.c"
     "http_server_llm_api.c"
+    "http_server_llm_test_image.c"
+    "http_server_llm_test_support.c"
     "http_server_files_api.c"
     "http_server_webim_api.c"
     "http_server_webim_sessions.c"
@@ -37,6 +40,9 @@ set(http_server_requires
     esp_hw_support
     esp_http_server
     app_update
+    bootloader_support
+    esp_app_format
+    esp_psram
     esp_driver_tsens
     heap
     fatfs

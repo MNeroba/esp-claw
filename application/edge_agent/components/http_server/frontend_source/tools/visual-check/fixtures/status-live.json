@@ -1,0 +1,251 @@
+{
+  "schema_version": 2,
+  "boot_id": "3f9a1c7e",
+  "snapshot": {
+    "captured_uptime_ms": 7412345,
+    "captured_unix_seconds": 1796429000,
+    "age_ms": 1200,
+    "stale": false,
+    "sample_interval_ms": 5000
+  },
+  "report": { "redacted": false },
+  "wifi_connected": true,
+  "ip": "192.168.1.50",
+  "ap_active": false,
+  "ap_ssid": null,
+  "ap_ip": null,
+  "wifi_mode": "STA",
+  "storage_base_path": "/fatfs",
+  "updated_uptime_ms": 7412345,
+  "updated_unix_seconds": 1796429000,
+  "device": {
+    "board": "esp32_s3_n16r8",
+    "soc": "ESP32-S3",
+    "chip_revision": 2,
+    "cores": 2,
+    "cpu_frequency_mhz": 240,
+    "firmware_version": "edge_agent",
+    "git_version": "v0.1.0-12-g8d1fc7a",
+    "git_commit": "8d1fc7a1",
+    "git_dirty": true,
+    "build_id": "v0.1.0-12-g8d1fc7a-dirty",
+    "build_date": "Dec  7 2026 23:08:24",
+    "idf_version": "v5.5.3",
+    "uptime_seconds": 7412,
+    "reset_reason": "Power on",
+    "system_time_unix": 1796429000,
+    "ntp_status": "synced",
+    "time": {
+      "system_unix_seconds": 1796429000,
+      "valid": true,
+      "source": "sntp",
+      "ntp": {
+        "enabled": true,
+        "status": "synced",
+        "last_sync_unix_seconds": 1796428800
+      }
+    }
+  },
+  "memory": {
+    "internal_ram": {
+      "heap_registered_bytes": 331136,
+      "total_bytes": 331136,
+      "used_bytes": 140832,
+      "free_bytes": 190304,
+      "minimum_free_bytes": 96000,
+      "largest_free_block_bytes": 110592,
+      "used_percent": 42.5,
+      "fragmentation_percent": 41.9,
+      "fragmentation_estimate": true,
+      "fragmentation_warning": false,
+      "outside_heap_bytes": null
+    },
+    "psram": {
+      "available": true,
+      "physical_total_bytes": 8388608,
+      "heap_registered_bytes": 5446864,
+      "total_bytes": 5446864,
+      "used_bytes": 20480,
+      "free_bytes": 5426384,
+      "minimum_free_bytes": 5312000,
+      "largest_free_block_bytes": 5251072,
+      "used_percent": 0.4,
+      "outside_heap_bytes": 2941744,
+      "fragmentation_percent": 3.2,
+      "fragmentation_estimate": true,
+      "fragmentation_warning": false
+    }
+  },
+  "processor": {
+    "frequency_mhz": 240,
+    "task_count": 29,
+    "temperature_celsius": 31.1875,
+    "core_load_percent": [4.2, 9.8],
+    "load_percent": 7.0,
+    "load": {
+      "available": true,
+      "source": "freertos_runtime_stats",
+      "average_percent": 7.0,
+      "cores": [4.2, 9.8]
+    },
+    "tasks": null
+  },
+  "storage": {
+    "flash_total_bytes": 16777216,
+    "app_partition_bytes": 5242880,
+    "app_partition_label": "ota_0",
+    "firmware_image_bytes": 3027408,
+    "ota": {
+      "label": "ota_0",
+      "size_bytes": 5242880,
+      "free_bytes": 2215472,
+      "used_percent": 57.7,
+      "status": "ok"
+    },
+    "system_partition": {
+      "label": "system",
+      "size_bytes": 2662400,
+      "used_bytes": 2273485,
+      "free_bytes": 388915,
+      "used_percent": 85.4,
+      "status": "warning"
+    },
+    "filesystem": {
+      "type": "FATFS",
+      "path": "/fatfs",
+      "mounted": true,
+      "total_bytes": 3145728,
+      "used_bytes": 298112,
+      "free_bytes": 2847616,
+      "used_percent": 9.5,
+      "status": "ok",
+      "agent_memory_files_bytes": 12480,
+      "conversation_history_bytes": 840960
+    },
+    "partitions": [
+      { "label": "nvs", "type": 1, "subtype": 2, "size_bytes": 24576, "used_bytes": null, "used_percent": null, "status": null, "kind": "data" },
+      { "label": "otadata", "type": 1, "subtype": 0, "size_bytes": 8192, "used_bytes": null, "used_percent": null, "status": null, "kind": "data" },
+      { "label": "phy_init", "type": 1, "subtype": 1, "size_bytes": 4096, "used_bytes": null, "used_percent": null, "status": null, "kind": "data" },
+      { "label": "ota_0", "type": 0, "subtype": 16, "size_bytes": 5242880, "used_bytes": 3027408, "used_percent": 57.7, "status": "ok", "kind": "app" },
+      { "label": "ota_1", "type": 0, "subtype": 17, "size_bytes": 5242880, "used_bytes": null, "used_percent": null, "status": null, "kind": "app" },
+      { "label": "system", "type": 1, "subtype": 130, "size_bytes": 2662400, "used_bytes": 2273485, "used_percent": 85.4, "status": "warning", "kind": "filesystem" },
+      { "label": "storage", "type": 1, "subtype": 130, "size_bytes": 3145728, "used_bytes": 298112, "used_percent": 9.5, "status": "ok", "kind": "filesystem" }
+    ]
+  },
+  "network": {
+    "wifi_connected": true,
+    "ssid": "Neroba-Home-5G",
+    "ip": "192.168.1.50",
+    "mac": "aa:bb:cc:dd:ee:ff",
+    "gateway": "192.168.1.1",
+    "dns": "192.168.1.1",
+    "netmask": "255.255.255.0",
+    "rssi_dbm": -58,
+    "signal_quality_percent": 84,
+    "channel": 6,
+    "band": "2.4 GHz",
+    "standard": "802.11n",
+    "reconnect_count": 2,
+    "internet_connected": null,
+    "internet": { "status": "not_checked", "checked_unix_seconds": null },
+    "ap_active": false
+  },
+  "llm": {
+    "provider": "OpenCode Go",
+    "provider_identity": "opencode_go",
+    "endpoint_provider": "static",
+    "model": "deepseek-v4.1-flash",
+    "backend_type": "openai_compatible",
+    "supports_tools": true,
+    "supports_vision": false,
+    "capabilities": {
+      "configured": { "tools": true, "vision": false },
+      "verified": { "tools": true, "vision": null },
+      "verified_at_unix_seconds": 1796428200,
+      "verified_model": "deepseek-v4.1-flash",
+      "verified_provider_identity": "opencode_go"
+    },
+    "last_request_status": "success",
+    "last_request": {
+      "status": "success",
+      "finish_reason": "stop",
+      "incomplete": false,
+      "duration_ms": 1450,
+      "psram_free_before_bytes": 5426384,
+      "psram_free_after_bytes": 5415000,
+      "psram_largest_free_block_bytes": 5251072
+    },
+    "last_success_unix_seconds": 1796428900,
+    "last_duration_ms": 1450,
+    "average_duration_ms": 1380,
+    "success_count": 12,
+    "failure_count": 1,
+    "incomplete_count": 1,
+    "cancelled_count": 0,
+    "timeout_count": 0,
+    "last_error": "Provider returned HTTP 429 for the completion request; retry after 20 s.",
+    "tokens": {
+      "input_total": 12345,
+      "output_total": 678,
+      "reasoning_total": 120,
+      "cached_input_total": 2048,
+      "total": 13023,
+      "last_input": 1200,
+      "last_output": 80,
+      "last_reasoning": 12,
+      "last_cached_input": 512
+    },
+    "cost": { "available": true, "last_usd": 0.0042, "total_usd": 0.0512 },
+    "statistics": {
+      "production": {
+        "success_count": 12,
+        "failure_count": 1,
+        "input_tokens_total": 12345,
+        "output_tokens_total": 678,
+        "reasoning_tokens_total": 120,
+        "cached_input_tokens_total": 2048,
+        "all_tokens_total": 13023,
+        "average_duration_ms": 1380,
+        "total_cost_usd": 0.0512
+      },
+      "diagnostics": {
+        "success_count": 3,
+        "failure_count": 0,
+        "input_tokens_total": 420,
+        "output_tokens_total": 96,
+        "reasoning_tokens_total": 0,
+        "cached_input_tokens_total": null,
+        "all_tokens_total": 516,
+        "average_duration_ms": 1120,
+        "total_cost_usd": 0.0009
+      }
+    }
+  },
+  "agent": {
+    "state": "Idle",
+    "active_sessions": 1,
+    "messages_processed": 84,
+    "tool_calls": 37,
+    "successful_operations": 81,
+    "failed_operations": 3,
+    "registered_tools": 18,
+    "registered_skills": 12,
+    "queue_size": 0,
+    "scheduled_tasks": 2,
+    "memory_status": "Idle"
+  },
+  "services": [
+    { "name": "Web Server", "id": "web_server", "compiled": true, "configured": true, "state": "running", "status": "Running" },
+    { "name": "LLM Backend", "id": "llm", "compiled": true, "configured": true, "state": "idle", "status": "Idle" },
+    { "name": "Telegram", "id": "telegram", "compiled": true, "configured": true, "state": "running", "status": "Running" },
+    { "name": "Web IM", "id": "web_im", "compiled": true, "configured": false, "state": "disabled", "status": "Disabled" },
+    { "name": "Web Search", "id": "web_search", "compiled": true, "configured": true, "state": "idle", "status": "Idle" },
+    { "name": "Scheduler", "id": "scheduler", "compiled": true, "configured": true, "state": "idle", "status": "Idle" },
+    { "name": "Memory", "id": "memory", "compiled": true, "configured": true, "state": "idle", "status": "Idle" },
+    { "name": "Event Router", "id": "event_router", "compiled": true, "configured": true, "state": "idle", "status": "Idle" },
+    { "name": "MCP", "id": "mcp", "compiled": false, "configured": false, "state": "unavailable", "status": "Unavailable" },
+    { "name": "Lua Runtime", "id": "lua", "compiled": true, "configured": true, "state": "idle", "status": "Idle" },
+    { "name": "Storage", "id": "storage", "compiled": true, "configured": true, "state": "running", "status": "Running" }
+  ],
+  "profiling": null
+}

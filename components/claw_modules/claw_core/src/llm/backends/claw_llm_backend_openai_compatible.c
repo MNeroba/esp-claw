@@ -41,9 +41,13 @@ static void add_usage_metrics(cJSON *root, claw_llm_response_t *response)
 {
     cJSON *usage = cJSON_GetObjectItemCaseSensitive(root, "usage");
     cJSON *details;
+    cJSON *cached_details;
+    cJSON *cached_tokens;
     cJSON *opencode;
     cJSON *opencode_tokens;
     cJSON *cost;
+    cJSON *cost_details;
+    cJSON *upstream_cost;
 
     if (!cJSON_IsObject(usage)) {
         return;
@@ -68,13 +72,35 @@ static void add_usage_metrics(cJSON *root, claw_llm_response_t *response)
             response->reasoning_tokens = reasoning;
         }
     }
+
+    /* cached_tokens is a subset of prompt_tokens. A missing field means the
+     * provider does not report it: cached_input_available stays false and the
+     * value must surface as unknown, never as zero. */
+    cached_details = cJSON_GetObjectItemCaseSensitive(usage, "prompt_tokens_details");
+    cached_tokens = cached_details ?
+                    cJSON_GetObjectItemCaseSensitive(cached_details, "cached_tokens") : NULL;
+    if (cJSON_IsNumber(cached_tokens)) {
+        response->cached_input_tokens = json_u32(cached_tokens);
+        response->cached_input_available = true;
+    }
+
+    /* Reasoning tokens are a subset of completion_tokens for OpenAI-compatible
+     * providers (including the opencode override), so they are never added to
+     * total_tokens: all_tokens_total stays prompt + completion. */
     if (response->total_tokens == 0) {
         response->total_tokens = (uint64_t)response->prompt_tokens + response->completion_tokens;
     }
+
     cost = cJSON_GetObjectItemCaseSensitive(usage, "cost");
+    cost_details = cJSON_GetObjectItemCaseSensitive(usage, "cost_details");
+    upstream_cost = cost_details ?
+                    cJSON_GetObjectItemCaseSensitive(cost_details, "upstream_inference_cost") : NULL;
     if (cJSON_IsNumber(cost)) {
         response->cost_available = true;
         response->cost_usd = cost->valuedouble;
+    } else if (cJSON_IsNumber(upstream_cost)) {
+        response->cost_available = true;
+        response->cost_usd = upstream_cost->valuedouble;
     }
 }
 
@@ -284,40 +310,20 @@ static esp_err_t parse_chat_response(const char *body,
         }
     }
 
-    if (out_response->incomplete) {
-        static const char notice[] = "\n\n⚠️ Ответ прерван: достигнут лимит выходных токенов. Увеличьте Max Tokens или попросите продолжить.";
-        if (out_response->tool_call_count > 0) {
-            for (size_t i = 0; i < out_response->tool_call_count; i++) {
-                free(out_response->tool_calls[i].id);
-                free(out_response->tool_calls[i].name);
-                free(out_response->tool_calls[i].arguments_json);
-            }
-            free(out_response->tool_calls);
-            out_response->tool_calls = NULL;
-            out_response->tool_call_count = 0;
-            cJSON_DeleteItemFromObjectCaseSensitive(message, "tool_calls");
+    if (out_response->incomplete && out_response->tool_call_count > 0) {
+        /* The arguments of a truncated tool call are not valid JSON, so the
+         * whole array is dropped before it can reach the executor. Only the
+         * parsed array is freed; raw_message_json stays exactly what the
+         * model produced (the presentation layer localizes the incomplete
+         * notice from finish_reason). */
+        for (size_t i = 0; i < out_response->tool_call_count; i++) {
+            free(out_response->tool_calls[i].id);
+            free(out_response->tool_calls[i].name);
+            free(out_response->tool_calls[i].arguments_json);
         }
-        char *partial = dup_printf("%s%s", out_response->text ? out_response->text : "", notice);
-        if (!partial) {
-            cJSON_Delete(root);
-            *out_error_message = dup_printf("Out of memory marking incomplete response");
-            return ESP_ERR_NO_MEM;
-        }
-        free(out_response->text);
-        out_response->text = partial;
-        cJSON_DeleteItemFromObjectCaseSensitive(message, "content");
-        if (!cJSON_AddStringToObject(message, "content", out_response->text)) {
-            cJSON_Delete(root);
-            *out_error_message = dup_printf("Out of memory sanitizing partial response");
-            return ESP_ERR_NO_MEM;
-        }
-        free(out_response->raw_message_json);
-        out_response->raw_message_json = cJSON_PrintUnformatted(message);
-        if (!out_response->raw_message_json) {
-            cJSON_Delete(root);
-            *out_error_message = dup_printf("Out of memory copying partial response");
-            return ESP_ERR_NO_MEM;
-        }
+        free(out_response->tool_calls);
+        out_response->tool_calls = NULL;
+        out_response->tool_call_count = 0;
     }
 
     if (!out_response->text && out_response->tool_call_count == 0 && !out_response->incomplete) {

@@ -120,13 +120,6 @@ bool esp_http_client_is_complete_data_received(esp_http_client_handle_t c)
 }
 int esp_http_client_get_status_code(esp_http_client_handle_t c) { return c->status; }
 
-esp_err_t claw_media_prepare_asset(const claw_media_asset_t *asset,
-    const claw_llm_model_profile_t *profile, size_t limit, claw_media_prepared_t *out, char **error)
-{
-    return ESP_ERR_NOT_SUPPORTED;
-}
-void claw_media_prepared_free(claw_media_prepared_t *prepared) { free(prepared->payload); }
-
 typedef struct { uint32_t generation; } dynamic_t;
 static bool dynamic_configured(const claw_endpoint_config_t *config) { return true; }
 static esp_err_t dynamic_create(const claw_endpoint_config_t *config, void **out)
@@ -317,12 +310,130 @@ static void test_retry_cancel_and_cleanup(void)
     claw_endpoint_resolved_free(&resolved);
     claw_endpoint_delete(endpoint);
 }
+
+/* --- media pipeline: inline bytes, validation, limits, cleanup --------------- */
+
+static const uint8_t TEST_PNG[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+static const uint8_t TEST_JPEG[] = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10};
+
+static void prepare_inline(const uint8_t *bytes, size_t count, const char *mime,
+                           bool remote_only, size_t limit,
+                           claw_media_prepared_t *out, esp_err_t *err_out)
+{
+    claw_media_asset_t asset = {
+        .kind = CLAW_MEDIA_ASSET_KIND_INLINE_BYTES,
+        .bytes = bytes,
+        .byte_count = count,
+        .mime_type = mime,
+    };
+    claw_llm_model_profile_t profile = {.image_remote_url_only = remote_only};
+    char *error = NULL;
+
+    *err_out = claw_media_prepare_asset(&asset, &profile, limit, out, &error);
+    free(error);
+}
+
+static void test_media_pipeline(void)
+{
+    claw_media_prepared_t prepared = {0};
+    esp_err_t err;
+
+    /* A PNG header becomes a data URL with exactly the expected Base64 payload. */
+    prepare_inline(TEST_PNG, sizeof(TEST_PNG), "image/png", false, 1024, &prepared, &err);
+    assert(err == ESP_OK);
+    assert(prepared.kind == CLAW_MEDIA_PREPARED_KIND_DATA_URL);
+    assert(!strcmp(prepared.payload, "data:image/png;base64,iVBORw0KGgo="));
+    assert(prepared.original_size == sizeof(TEST_PNG));
+    assert(!strcmp(prepared.mime_type, "image/png"));
+    claw_media_prepared_free(&prepared);
+    assert(prepared.payload == NULL);
+
+    /* The configured image limit is enforced before any encoding. */
+    prepare_inline(TEST_PNG, sizeof(TEST_PNG), "image/png", false, 4, &prepared, &err);
+    assert(err == ESP_ERR_INVALID_SIZE);
+    assert(prepared.payload == NULL);
+
+    /* Declared MIME contradicting the magic bytes is rejected. */
+    prepare_inline(TEST_JPEG, sizeof(TEST_JPEG), "image/png", false, 1024, &prepared, &err);
+    assert(err == ESP_ERR_INVALID_ARG);
+    assert(prepared.payload == NULL);
+
+    /* Unsupported container type. */
+    prepare_inline(TEST_PNG, sizeof(TEST_PNG), "image/bmp", false, 1024, &prepared, &err);
+    assert(err == ESP_ERR_NOT_SUPPORTED);
+
+    /* Profiles that only accept remote URLs refuse inline data. */
+    prepare_inline(TEST_PNG, sizeof(TEST_PNG), "image/png", true, 1024, &prepared, &err);
+    assert(err == ESP_ERR_NOT_SUPPORTED);
+
+    /* Empty payload and missing MIME type. */
+    prepare_inline(TEST_PNG, 0, "image/png", false, 1024, &prepared, &err);
+    assert(err == ESP_ERR_INVALID_ARG);
+    prepare_inline(TEST_PNG, sizeof(TEST_PNG), NULL, false, 1024, &prepared, &err);
+    assert(err == ESP_ERR_INVALID_ARG);
+
+    /* A local file with the same bytes produces the same data URL. */
+    const char *path = "/tmp/claw_media_test.png";
+    FILE *file = fopen(path, "wb");
+    assert(file);
+    assert(fwrite(TEST_PNG, 1, sizeof(TEST_PNG), file) == sizeof(TEST_PNG));
+    fclose(file);
+    claw_media_asset_t local = {.kind = CLAW_MEDIA_ASSET_KIND_LOCAL_PATH,
+                                .path = path, .mime_type = "image/png"};
+    claw_llm_model_profile_t profile = {0};
+    char *error = NULL;
+    err = claw_media_prepare_asset(&local, &profile, 1024, &prepared, &error);
+    assert(err == ESP_OK);
+    assert(!strcmp(prepared.payload, "data:image/png;base64,iVBORw0KGgo="));
+    claw_media_prepared_free(&prepared);
+    free(error);
+    remove(path);
+
+    /* Remote URLs still pass through untouched. */
+    claw_media_asset_t remote = {.kind = CLAW_MEDIA_ASSET_KIND_REMOTE_URL,
+                                 .url = "https://example.test/cat.png"};
+    err = claw_media_prepare_asset(&remote, &profile, 1024, &prepared, &error);
+    assert(err == ESP_OK);
+    assert(prepared.kind == CLAW_MEDIA_PREPARED_KIND_REMOTE_URL);
+    assert(!strcmp(prepared.payload, "https://example.test/cat.png"));
+    claw_media_prepared_free(&prepared);
+    free(error);
+}
+
+/* --- response ownership: every nested allocation is released ---------------- */
+
+static void test_response_lifecycle(void)
+{
+    claw_llm_response_t response = {0};
+
+    response.text = strdup("answer");
+    response.reasoning_content = strdup("because");
+    response.raw_message_json = strdup("{\"role\":\"assistant\"}");
+    response.finish_reason = strdup("stop");
+    response.tool_call_count = 2;
+    response.tool_calls = calloc(response.tool_call_count, sizeof(*response.tool_calls));
+    assert(response.tool_calls);
+    for (size_t i = 0; i < response.tool_call_count; i++) {
+        response.tool_calls[i].id = strdup("call-1");
+        response.tool_calls[i].name = strdup("esp_claw_test");
+        response.tool_calls[i].arguments_json = strdup("{\"ok\":true}");
+    }
+    claw_llm_response_free(&response);
+    /* ASan reports a leak if any nested field survived; the struct must be reset. */
+    static const claw_llm_response_t zero = {0};
+    assert(memcmp(&response, &zero, sizeof(response)) == 0);
+    /* Freeing twice must stay a no-op. */
+    claw_llm_response_free(&response);
+}
+
 int main(void)
 {
     assert(claw_endpoint_register_provider("test-dynamic", &dynamic_ops) == ESP_OK);
     test_static_auth();
     test_runtime_protocols();
     test_retry_cancel_and_cleanup();
-    puts("PASS: static auth, all three protocols with dynamic credentials, bounded retry/redirects, cancellation, shared deadline, ownership");
+    test_media_pipeline();
+    test_response_lifecycle();
+    puts("PASS: static auth, all three protocols with dynamic credentials, bounded retry/redirects, cancellation, shared deadline, ownership, media pipeline, response lifecycle");
     return 0;
 }

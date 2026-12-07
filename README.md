@@ -1,8 +1,65 @@
-# ESP-Claw — персональная сборка
+<div align="center">
 
-Это самостоятельная сборка на основе [Espressif ESP-Claw](https://github.com/espressif/esp-claw),
-настроенная для платы ESP32-S3 N16R8 и русскоязычного использования. Разработка,
-конфигурация и сборки этого форка ведутся отдельно от оригинального проекта.
+# ESP-Claw
+
+**Персональный AI-агент на ESP32-S3: LLM, Telegram, Lua и встроенный Web UI**
+
+[![Platform](https://img.shields.io/badge/platform-ESP32--S3%20N16R8-E7352C?style=for-the-badge&logo=espressif&logoColor=white)](application/edge_agent/README.md)
+[![ESP-IDF](https://img.shields.io/badge/ESP--IDF-5.5.3-0466C8?style=for-the-badge&logo=espressif&logoColor=white)](application/edge_agent/README.md)
+[![License](https://img.shields.io/badge/license-Apache%202.0-2EA043?style=for-the-badge)](LICENSE)
+[![Firmware](https://img.shields.io/badge/firmware-3.07%20MB-6E7781?style=for-the-badge)](application/edge_agent/README.md)
+[![Web UI](https://img.shields.io/badge/Web%20UI-SolidJS%20%C2%B7%20RU%20%7C%20EN-8957E5?style=for-the-badge)](application/edge_agent/components/http_server/frontend_source)
+
+</div>
+
+> Сборка на основе [Espressif ESP-Claw](https://github.com/espressif/esp-claw) для
+> ESP32-S3 N16R8 и русскоязычного использования. Разработка, конфигурация и сборки
+> этого форка ведутся отдельно от оригинального проекта.
+
+## Кратко о сборке
+
+| | |
+| --- | --- |
+| **Плата** | ESP32-S3 N16R8 — 16 МБ Flash, 8 МБ Octal PSRAM @ 80 МГц, Wi-Fi 2,4 ГГц |
+| **Прошивка** | 3,07 МБ; OTA-раздел 5 МБ (41 % свободно), system 2,6 МБ (85 % занято), storage 3 МБ |
+| **Память** | Internal heap 323 КБ (43 % занято), PSRAM heap 5,2 МБ из 8 МБ — остальное занимает XIP-код и rodata |
+| **LLM** | OpenCode Go, OpenRouter, OpenAI Compatible; стриминг не используется, каждый запрос — полный JSON |
+| **Диагностика** | Status API v2, проверки connection/tools/vision, опциональное профилирование, экспорт обезличенного JSON |
+| **Интерфейс** | Web UI на SolidJS, RU/EN, тёмная тема ESP-Claw, адаптивная сетка 1/2/3 колонки |
+| **Проверено** | ESP-IDF 5.5.3, плата ESP32-S3 N16R8 (`boards/community/esp32_s3_n16r8`), 36 проверок на устройстве |
+
+## Скриншоты
+
+| Состояние системы | Настройки LLM |
+| --- | --- |
+| <img src="docs/development/screenshots/preview-status-ru.png" width="520" alt="System Status"> | <img src="docs/development/screenshots/preview-llm-panel-ru.png" width="520" alt="LLM diagnostics"> |
+
+Полный набор снимков (390/768/1024/1280/1440/1920 px, RU/EN, включая граничные
+данные) лежит в [`docs/development/screenshots`](docs/development/screenshots).
+
+## Состояние и стабилизация (декабрь 2026)
+
+Проведена стабилизация диагностики и LLM-runtime после `8d1fc7a1`:
+
+- исправлена утечка `claw_llm_response_t` и жизненный цикл диагностических задач;
+- добавлена поддержка inline-изображений в media pipeline (Vision-проверка
+  реально читает картинку и сверяет цвета);
+- LLM-статусы разделены на `success` / `incomplete` / `cancelled` / `timeout` /
+  `error` / `running` / `never`, неполные ответы больше не считаются успехом и не
+  выполняют tool calls;
+- статистика запросов разделена на production и diagnostics, добавлены
+  кэшированные токены и стоимость;
+- System Status API переведён на схему v2 (физический объём памяти, состояние
+  OTA/system/FATFS, провайдер, сервисы, метаданные снимка);
+- Web UI переработан: адаптивная сетка, единые форматтеры, корректные переносы,
+  осмысленные статусы и цвета индикаторов;
+- добавлены регрессии на хосте (ASan/UBSan) и проверки на плате.
+
+Детали и результаты замеров:
+[`docs/development/diagnostics-stabilization-progress.md`](docs/development/diagnostics-stabilization-progress.md),
+контракт API — [`docs/development/status-api-schema.md`](docs/development/status-api-schema.md),
+аудит перед возможной миграцией на Rust —
+[`docs/architecture/rust-migration-assessment.md`](docs/architecture/rust-migration-assessment.md).
 
 ## Зачем создан форк
 

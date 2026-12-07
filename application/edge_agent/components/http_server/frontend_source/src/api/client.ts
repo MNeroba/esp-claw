@@ -113,133 +113,295 @@ export function blankConfig(): Partial<AppConfig> {
   return {};
 }
 
-export type StatusInfo = {
-  boot_id: string;
-  wifi_connected: boolean;
-  ip: string;
-  ap_active: boolean;
-  ap_ssid: string;
-  ap_ip: string;
-  wifi_mode: string;
-  storage_base_path: string;
-  updated_uptime_ms: number | null;
-  updated_unix_seconds: number | null;
-  device: {
-    board: string | null;
-    soc: string | null;
-    chip_revision: number | null;
-    cores: number | null;
-    cpu_frequency_mhz: number | null;
-    firmware_version: string | null;
-    git_version: string | null;
-    git_commit: string | null;
-    build_date: string | null;
-    idf_version: string | null;
-    uptime_seconds: number | null;
-    reset_reason: string | null;
-    system_time_unix: number | null;
-    ntp_status: 'synced' | 'waiting' | 'disabled' | 'unavailable';
-  };
-  memory: {
-    internal_ram: MemoryMetrics;
-    psram: MemoryMetrics & { available: boolean };
-  };
-  processor: {
-    frequency_mhz: number | null;
-    task_count: number | null;
-    temperature_celsius: number | null;
-    core_load_percent: (number | null)[];
-    load_percent: number | null;
-  };
-  storage: {
-    flash_total_bytes: number | null;
-    app_partition_bytes: number | null;
-    app_partition_label: string | null;
-    filesystem: {
-      type: string | null;
-      path: string | null;
-      mounted: boolean;
-      total_bytes: number | null;
-      used_bytes: number | null;
-      free_bytes: number | null;
-      agent_memory_files_bytes: number | null;
-      conversation_history_bytes: number | null;
-    };
-    partitions: {
-      label: string;
-      type: number;
-      subtype: number;
-      size_bytes: number;
-      used_bytes: number | null;
-    }[];
-  };
-  network: {
-    wifi_connected: boolean;
-    ssid: string | null;
-    ip: string | null;
-    mac: string | null;
-    gateway: string | null;
-    dns: string | null;
-    netmask: string | null;
-    rssi_dbm: number | null;
-    signal_quality_percent: number | null;
-    channel: number | null;
-    band: string | null;
-    standard: string | null;
-    reconnect_count: number | null;
-    internet_connected: boolean | null;
-    ap_active: boolean;
-    ap_ssid?: string | null;
-    ap_ip?: string | null;
-  };
-  llm: {
-    provider: string | null;
-    model: string | null;
-    backend_type: string | null;
-    supports_tools: boolean;
-    supports_vision: boolean;
-    last_request_status: 'success' | 'error' | 'never' | 'unavailable';
-    last_success_unix_seconds: number | null;
-    last_duration_ms: number | null;
-    average_duration_ms: number | null;
-    success_count: number | null;
-    failure_count: number | null;
-    last_error: string | null;
-    tokens: {
-      input_total: number | null;
-      output_total: number | null;
-      reasoning_total: number | null;
-      total: number | null;
-      last_input: number | null;
-      last_output: number | null;
-      last_reasoning: number | null;
-    };
-  };
-  agent: {
-    state: 'Idle' | 'Processing' | 'Waiting for LLM' | 'Executing Tool' | 'Error' | 'Unavailable';
-    active_sessions: number | null;
-    messages_processed: number | null;
-    tool_calls: number | null;
-    successful_operations: number | null;
-    failed_operations: number | null;
-    registered_tools: number | null;
-    registered_skills: number | null;
-    queue_size: number | null;
-    scheduled_tasks: number | null;
-    memory_status: string;
-  };
-  services: { name: string; status: 'Running' | 'Idle' | 'Disabled' | 'Error' | 'Unavailable' }[];
+/* ── /api/status (schema v2, see docs/development/status-api-schema.md) ──────
+ * Every field except the legacy v1 root fields is optional: older firmware
+ * omits them and `null` always means "unknown", never zero. The UI must never
+ * require a v2 field to render. */
+
+export type StatusLevel = 'ok' | 'warning' | 'critical';
+
+export type StatusSnapshot = {
+  captured_uptime_ms?: number | null;
+  captured_unix_seconds?: number | null;
+  age_ms?: number | null;
+  stale?: boolean | null;
+  sample_interval_ms?: number | null;
 };
 
 export type MemoryMetrics = {
-  total_bytes: number | null;
-  used_bytes: number | null;
-  free_bytes: number | null;
-  minimum_free_bytes: number | null;
-  largest_free_block_bytes: number | null;
-  used_percent: number | null;
-  fragmentation_percent: number | null;
-  fragmentation_warning: boolean | null;
+  heap_registered_bytes?: number | null;
+  total_bytes?: number | null;
+  used_bytes?: number | null;
+  free_bytes?: number | null;
+  minimum_free_bytes?: number | null;
+  largest_free_block_bytes?: number | null;
+  used_percent?: number | null;
+  fragmentation_percent?: number | null;
+  fragmentation_estimate?: boolean | null;
+  fragmentation_warning?: boolean | null;
+  outside_heap_bytes?: number | null;
+};
+
+export type PsramMetrics = MemoryMetrics & {
+  available?: boolean | null;
+  physical_total_bytes?: number | null;
+};
+
+export type ProcessorLoad = {
+  available?: boolean | null;
+  source?: string | null;
+  average_percent?: number | null;
+  cores?: (number | null)[] | null;
+};
+
+export type ProcessorStatus = {
+  frequency_mhz?: number | null;
+  task_count?: number | null;
+  temperature_celsius?: number | null;
+  core_load_percent?: (number | null)[] | null;
+  load_percent?: number | null;
+  load?: ProcessorLoad | null;
+  tasks?: unknown;
+};
+
+/** Used/limit pair shared by the OTA and system partition blocks. */
+export type PartitionUsage = {
+  label?: string | null;
+  size_bytes?: number | null;
+  used_bytes?: number | null;
+  free_bytes?: number | null;
+  used_percent?: number | null;
+  status?: StatusLevel | null;
+};
+
+export type StoragePartition = {
+  label: string;
+  type?: number | null;
+  subtype?: number | null;
+  size_bytes?: number | null;
+  used_bytes?: number | null;
+  used_percent?: number | null;
+  status?: StatusLevel | null;
+  kind?: 'app' | 'bootloader' | 'partition_table' | 'filesystem' | 'data' | null;
+};
+
+export type FilesystemStatus = {
+  type?: string | null;
+  path?: string | null;
+  mounted?: boolean | null;
+  total_bytes?: number | null;
+  used_bytes?: number | null;
+  free_bytes?: number | null;
+  used_percent?: number | null;
+  status?: StatusLevel | null;
+  agent_memory_files_bytes?: number | null;
+  conversation_history_bytes?: number | null;
+};
+
+export type StorageStatus = {
+  flash_total_bytes?: number | null;
+  app_partition_bytes?: number | null;
+  app_partition_label?: string | null;
+  firmware_image_bytes?: number | null;
+  ota?: PartitionUsage | null;
+  system_partition?: PartitionUsage | null;
+  filesystem?: FilesystemStatus | null;
+  partitions?: StoragePartition[] | null;
+};
+
+export type InternetState = 'not_checked' | 'connected' | 'disconnected';
+
+export type NetworkStatus = {
+  wifi_connected?: boolean | null;
+  ssid?: string | null;
+  ip?: string | null;
+  mac?: string | null;
+  gateway?: string | null;
+  dns?: string | null;
+  netmask?: string | null;
+  rssi_dbm?: number | null;
+  signal_quality_percent?: number | null;
+  channel?: number | null;
+  band?: string | null;
+  standard?: string | null;
+  reconnect_count?: number | null;
+  internet_connected?: boolean | null;
+  internet?: { status?: InternetState | null; checked_unix_seconds?: number | null } | null;
+  ap_active?: boolean | null;
+  ap_ssid?: string | null;
+  ap_ip?: string | null;
+};
+
+export type LlmRequestStatus =
+  | 'success'
+  | 'incomplete'
+  | 'cancelled'
+  | 'timeout'
+  | 'error'
+  | 'never'
+  | 'running'
+  | 'unavailable';
+
+export type LlmCapabilitySet = { tools?: boolean | null; vision?: boolean | null };
+
+export type LlmCapabilities = {
+  configured?: LlmCapabilitySet | null;
+  verified?: LlmCapabilitySet | null;
+  verified_at_unix_seconds?: number | null;
+  verified_model?: string | null;
+  verified_provider_identity?: string | null;
+};
+
+export type LlmLastRequest = {
+  status?: LlmRequestStatus | null;
+  finish_reason?: string | null;
+  incomplete?: boolean | null;
+  duration_ms?: number | null;
+  psram_free_before_bytes?: number | null;
+  psram_free_after_bytes?: number | null;
+  psram_largest_free_block_bytes?: number | null;
+};
+
+export type LlmTokenStats = {
+  input_total?: number | null;
+  output_total?: number | null;
+  reasoning_total?: number | null;
+  cached_input_total?: number | null;
+  total?: number | null;
+  last_input?: number | null;
+  last_output?: number | null;
+  last_reasoning?: number | null;
+  last_cached_input?: number | null;
+};
+
+export type LlmCost = {
+  available?: boolean | null;
+  last_usd?: number | null;
+  total_usd?: number | null;
+};
+
+export type LlmStatisticsBucket = {
+  success_count?: number | null;
+  failure_count?: number | null;
+  input_tokens_total?: number | null;
+  output_tokens_total?: number | null;
+  reasoning_tokens_total?: number | null;
+  cached_input_tokens_total?: number | null;
+  all_tokens_total?: number | null;
+  average_duration_ms?: number | null;
+  total_cost_usd?: number | null;
+};
+
+export type LlmStatistics = {
+  production?: LlmStatisticsBucket | null;
+  diagnostics?: LlmStatisticsBucket | null;
+};
+
+export type LlmStatus = {
+  provider?: string | null;
+  provider_identity?: string | null;
+  endpoint_provider?: string | null;
+  model?: string | null;
+  backend_type?: string | null;
+  supports_tools?: boolean | null;
+  supports_vision?: boolean | null;
+  capabilities?: LlmCapabilities | null;
+  last_request_status?: LlmRequestStatus | null;
+  last_request?: LlmLastRequest | null;
+  last_success_unix_seconds?: number | null;
+  last_duration_ms?: number | null;
+  average_duration_ms?: number | null;
+  success_count?: number | null;
+  failure_count?: number | null;
+  incomplete_count?: number | null;
+  cancelled_count?: number | null;
+  timeout_count?: number | null;
+  last_error?: string | null;
+  tokens?: LlmTokenStats | null;
+  cost?: LlmCost | null;
+  statistics?: LlmStatistics | null;
+};
+
+export type AgentStatus = {
+  state?: string | null;
+  active_sessions?: number | null;
+  messages_processed?: number | null;
+  tool_calls?: number | null;
+  successful_operations?: number | null;
+  failed_operations?: number | null;
+  registered_tools?: number | null;
+  registered_skills?: number | null;
+  queue_size?: number | null;
+  scheduled_tasks?: number | null;
+  memory_status?: string | null;
+};
+
+export type ServiceState = 'running' | 'idle' | 'disabled' | 'error' | 'unavailable';
+
+export type ServiceInfo = {
+  name: string;
+  id?: string | null;
+  compiled?: boolean | null;
+  configured?: boolean | null;
+  state?: ServiceState | string | null;
+  /** Legacy v1 field: capitalized `state`. */
+  status?: string | null;
+};
+
+export type DeviceStatus = {
+  board?: string | null;
+  soc?: string | null;
+  chip_revision?: number | null;
+  cores?: number | null;
+  cpu_frequency_mhz?: number | null;
+  firmware_version?: string | null;
+  git_version?: string | null;
+  git_commit?: string | null;
+  git_dirty?: boolean | null;
+  build_id?: string | null;
+  build_date?: string | null;
+  idf_version?: string | null;
+  uptime_seconds?: number | null;
+  reset_reason?: string | null;
+  system_time_unix?: number | null;
+  ntp_status?: string | null;
+  time?: {
+    system_unix_seconds?: number | null;
+    valid?: boolean | null;
+    source?: string | null;
+    ntp?: {
+      enabled?: boolean | null;
+      status?: string | null;
+      last_sync_unix_seconds?: number | null;
+    } | null;
+  } | null;
+};
+
+export type StatusInfo = {
+  schema_version?: number | null;
+  boot_id?: string | null;
+  snapshot?: StatusSnapshot | null;
+  report?: { redacted?: boolean | null } | null;
+  /* legacy v1 root fields */
+  wifi_connected?: boolean | null;
+  ip?: string | null;
+  ap_active?: boolean | null;
+  ap_ssid?: string | null;
+  ap_ip?: string | null;
+  wifi_mode?: string | null;
+  storage_base_path?: string | null;
+  updated_uptime_ms?: number | null;
+  updated_unix_seconds?: number | null;
+  /* sections */
+  device?: DeviceStatus | null;
+  memory?: { internal_ram?: MemoryMetrics | null; psram?: PsramMetrics | null } | null;
+  processor?: ProcessorStatus | null;
+  storage?: StorageStatus | null;
+  network?: NetworkStatus | null;
+  llm?: LlmStatus | null;
+  agent?: AgentStatus | null;
+  services?: ServiceInfo[] | null;
+  profiling?: unknown;
 };
 
 export type LlmTestConfig = Pick<AppConfig,
@@ -261,23 +423,54 @@ export type LlmTestConfig = Pick<AppConfig,
 
 export type LlmTestKind = 'connection' | 'tools' | 'vision';
 
+export type LlmTestStatus =
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'cancelled'
+  | 'timeout'
+  | 'error';
+
+export type LlmTestStageStatus = 'passed' | 'failed' | 'skipped';
+
+export type LlmTestStage = {
+  id: string;
+  status: LlmTestStageStatus;
+  message?: string | null;
+};
+
 export type LlmTestResult = {
   job_id: number;
-  status: 'queued' | 'running' | 'completed';
+  status: LlmTestStatus;
   done: boolean;
-  ok: boolean;
+  ok?: boolean | null;
   check: LlmTestKind;
-  message: string;
-  duration_ms?: number;
-  prompt_tokens?: number;
-  completion_tokens?: number;
-  reasoning_tokens?: number;
-  total_tokens?: number;
-  cost_usd?: number;
-  psram_free_before_bytes?: number;
-  psram_free_after_bytes?: number;
-  psram_largest_free_block_bytes?: number;
+  message?: string | null;
+  stages?: LlmTestStage[] | null;
+  duration_ms?: number | null;
+  provider_identity?: string | null;
+  model?: string | null;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  reasoning_tokens?: number | null;
+  total_tokens?: number | null;
+  cost_usd?: number | null;
+  psram_free_before_bytes?: number | null;
+  psram_free_after_bytes?: number | null;
+  psram_largest_free_block_bytes?: number | null;
 };
+
+/** Terminal states stop the polling loop. */
+export function isLlmTestTerminal(result: LlmTestResult | null | undefined): boolean {
+  if (!result) return false;
+  if (result.done) return true;
+  return (
+    result.status === 'completed' ||
+    result.status === 'cancelled' ||
+    result.status === 'timeout' ||
+    result.status === 'error'
+  );
+}
 
 export type AuthStatus = { configured: boolean; authenticated: boolean };
 type AuthChallenge = { challenge: string; salt: string; iterations: number };
@@ -367,6 +560,17 @@ export type FileEntry = {
   size: number;
 };
 
+/** Error carrying the HTTP status so callers can classify conflicts. */
+export class HttpError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'HttpError';
+    this.status = status;
+  }
+}
+
 async function parseError(response: Response, fallback: string): Promise<Error> {
   let text = '';
   try {
@@ -378,14 +582,14 @@ async function parseError(response: Response, fallback: string): Promise<Error> 
     try {
       const parsed = JSON.parse(text);
       if (parsed && typeof parsed === 'object' && typeof parsed.error === 'string') {
-        return new Error(parsed.error);
+        return new HttpError(parsed.error, response.status);
       }
     } catch {
       /* not JSON, return plain text */
     }
-    return new Error(text);
+    return new HttpError(text, response.status);
   }
-  return new Error(fallback);
+  return new HttpError(fallback, response.status);
 }
 
 async function request<T>(
@@ -411,10 +615,66 @@ export function fetchStatus(signal?: AbortSignal) {
   return request<StatusInfo>('/api/status', { signal, cache: 'no-store' }, 'Failed to load status');
 }
 
+/** Upper bound for a single diagnostics HTTP request (start/poll/cancel). */
+export const LLM_TEST_HTTP_TIMEOUT_MS = 30_000;
+/** Background job is polled, not streamed: 2 s keeps the UI responsive without
+ *  hammering the device. */
+export const LLM_TEST_POLL_INTERVAL_MS = 2_000;
+/** A single failed poll must not end the observation of a background job. */
+export const LLM_TEST_POLL_MAX_RETRIES = 3;
+/** Provider warm-up, JSON parsing, TLS and queueing on top of the model time. */
+export const LLM_TEST_DEADLINE_MARGIN_MS = 45_000;
+export const LLM_TEST_MIN_DEADLINE_MS = 60_000;
+export const LLM_TEST_MAX_DEADLINE_MS = 15 * 60_000;
+
+export type LlmTestErrorKind = 'timeout' | 'network' | 'server' | 'deadline' | 'cancelled' | 'busy';
+
+export class LlmTestError extends Error {
+  readonly kind: LlmTestErrorKind;
+
+  constructor(kind: LlmTestErrorKind, message?: string) {
+    super(message ?? kind);
+    this.name = 'LlmTestError';
+    this.kind = kind;
+  }
+}
+
+/** A tool round trip needs two sequential completions; everything else one. */
+export function llmTestRequestCount(check: LlmTestKind): number {
+  return check === 'tools' ? 2 : 1;
+}
+
+/**
+ * Overall deadline for one diagnostic run. The device applies
+ * `llm_timeout_ms` per LLM call, so a tool round trip may legitimately take
+ * twice that long; the fixed margin covers warm-up and local processing.
+ */
+export function llmTestDeadlineMs(config: LlmTestConfig, check: LlmTestKind): number {
+  const timeoutMs = Number(config.llm_timeout_ms);
+  const perCall = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 120_000;
+  const budget = perCall * llmTestRequestCount(check) + LLM_TEST_DEADLINE_MARGIN_MS;
+  return Math.min(Math.max(budget, LLM_TEST_MIN_DEADLINE_MS), LLM_TEST_MAX_DEADLINE_MS);
+}
+
+/** Classify a fetch failure so the panel can localize the right message. */
+export function llmTestErrorKind(err: unknown): LlmTestErrorKind {
+  if (err instanceof LlmTestError) return err.kind;
+  if (err instanceof HttpError) return err.status === 409 ? 'busy' : 'server';
+  const name = (err as { name?: string } | null)?.name;
+  if (name === 'TimeoutError' || name === 'AbortError') return 'timeout';
+  if (err instanceof TypeError) return 'network';
+  return 'server';
+}
+
+const isTimeoutError = (err: unknown): boolean => {
+  const name = (err as { name?: string } | null)?.name;
+  return name === 'TimeoutError' || name === 'AbortError';
+};
+
 export function startLlmTest(check: LlmTestKind, config: LlmTestConfig) {
   return request<{ job_id: number }>('/api/llm/test', {
     method: 'POST',
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(LLM_TEST_HTTP_TIMEOUT_MS),
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ check, config }),
   }, 'Could not start LLM test');
@@ -422,8 +682,85 @@ export function startLlmTest(check: LlmTestKind, config: LlmTestConfig) {
 
 export function fetchLlmTest(jobId: number) {
   return request<LlmTestResult>(`/api/llm/test?id=${jobId}`, {
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(LLM_TEST_HTTP_TIMEOUT_MS),
   }, 'Could not read LLM test result');
+}
+
+/** Ask the device to cancel a running diagnostic job. */
+export function cancelLlmTest(jobId: number) {
+  return request<{ ok?: boolean; cancelled?: boolean }>(`/api/llm/test?id=${jobId}`, {
+    method: 'DELETE',
+    signal: AbortSignal.timeout(LLM_TEST_HTTP_TIMEOUT_MS),
+  }, 'Could not cancel LLM test');
+}
+
+export type LlmTestWatchOptions = {
+  /** Overall deadline computed by the caller (see llmTestDeadlineMs). */
+  deadlineMs: number;
+  signal?: AbortSignal;
+  /** Invoked after every successful poll, including intermediate states. */
+  onProgress?: (result: LlmTestResult, elapsedMs: number) => void;
+  /** Invoked when a poll failed and another attempt will follow. */
+  onRetry?: (attempt: number, err: unknown) => void;
+};
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new LlmTestError('cancelled'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new LlmTestError('cancelled'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+
+/**
+ * Poll a background diagnostics job until it reaches a terminal state.
+ *
+ * Per-request timeouts and transient network failures are retried a bounded
+ * number of times; the background job keeps running on the device, so a single
+ * lost poll must not abort the observation. Only the overall deadline, an
+ * explicit abort or the retry budget end the watch with an error.
+ */
+export async function watchLlmTest(jobId: number, options: LlmTestWatchOptions): Promise<LlmTestResult> {
+  const startedAt = Date.now();
+  let lastTransient: unknown = null;
+  let consecutiveFailures = 0;
+
+  for (;;) {
+    if (options.signal?.aborted) throw new LlmTestError('cancelled');
+    try {
+      const next = await fetchLlmTest(jobId);
+      consecutiveFailures = 0;
+      lastTransient = null;
+      options.onProgress?.(next, Date.now() - startedAt);
+      if (isLlmTestTerminal(next)) return next;
+    } catch (err) {
+      if (isTimeoutError(err) || llmTestErrorKind(err) === 'network') {
+        consecutiveFailures += 1;
+        lastTransient = err;
+        if (consecutiveFailures > LLM_TEST_POLL_MAX_RETRIES) {
+          throw new LlmTestError(llmTestErrorKind(err), (err as Error).message);
+        }
+        options.onRetry?.(consecutiveFailures, err);
+      } else {
+        throw err;
+      }
+    }
+
+    const elapsed = Date.now() - startedAt;
+    if (elapsed >= options.deadlineMs) {
+      throw new LlmTestError('deadline', lastTransient ? (lastTransient as Error).message : undefined);
+    }
+    await sleep(Math.min(LLM_TEST_POLL_INTERVAL_MS, options.deadlineMs - elapsed), options.signal);
+  }
 }
 
 /** Fetch a subset of the configuration, filtered by group names. */

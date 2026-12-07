@@ -9,8 +9,13 @@ type LayoutProps = {
   currentTab: TabId;
   onSelectTab: (id: TabId) => void;
   onLogout: () => void;
+  /** System Status uses the wider content column; every other page keeps the default. */
+  wideContent?: boolean;
   children: JSX.Element;
 };
+
+const DEFAULT_CONTENT_WIDTH = 'max-w-5xl';
+const WIDE_CONTENT_WIDTH = 'max-w-[1240px]';
 
 const SIDEBAR_STORAGE_KEY = 'esp-claw-sidebar-collapsed';
 
@@ -113,7 +118,14 @@ export const Layout: Component<LayoutProps> = (props) => {
           )}
         />
         <main class="flex-1 overflow-auto">
-          <div class="max-w-5xl mx-auto w-full p-4 sm:p-6">{props.children}</div>
+          <div
+            class={[
+              'mx-auto w-full p-4 sm:p-6',
+              props.wideContent ? WIDE_CONTENT_WIDTH : DEFAULT_CONTENT_WIDTH,
+            ].join(' ')}
+          >
+            {props.children}
+          </div>
         </main>
       </div>
     </div>

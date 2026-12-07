@@ -11,9 +11,42 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "llm/claw_llm_http_transport.h"
+#include "llm/claw_llm_profile.h"
 
 static const char *TAG = "claw_core";
+
+/** A tool call is executable only when it names a capability and carries
+ *  syntactically valid JSON arguments. Parsing here (once) also protects the
+ *  executor from truncated tool calls. */
+static bool tool_call_is_valid(const claw_llm_tool_call_t *tool_call)
+{
+    cJSON *arguments;
+
+    if (!tool_call || !tool_call->name || !tool_call->name[0] ||
+            !tool_call->arguments_json || !tool_call->arguments_json[0]) {
+        return false;
+    }
+    arguments = cJSON_Parse(tool_call->arguments_json);
+    if (!arguments) {
+        return false;
+    }
+    cJSON_Delete(arguments);
+    return true;
+}
+
+static bool tool_calls_are_valid(const claw_llm_response_t *response)
+{
+    size_t i;
+
+    for (i = 0; i < response->tool_call_count; i++) {
+        if (!tool_call_is_valid(&response->tool_calls[i])) {
+            return false;
+        }
+    }
+    return true;
+}
 
 static esp_err_t drain_run_inbox(claw_core_state_t *core,
                                  const claw_core_request_item_t *request,
@@ -117,6 +150,7 @@ void claw_core_agent_loop_task(void *arg)
         char obs_tool_calls_csv[CLAW_CORE_OBS_CSV_MAX] = {0};
         bool original_user_persisted = false;
         bool inject_active_user = true;
+        bool llm_incomplete = false;
 
         if (xQueueReceive(core->request_queue, &request, portMAX_DELAY) != pdTRUE) {
             continue;
@@ -240,6 +274,7 @@ void claw_core_agent_loop_task(void *arg)
 
         while (true) {
             claw_core_llm_response_free(&llm_response);
+            llm_incomplete = false;
             free(system_prompt);
             free(tools_json);
             cJSON_Delete(messages);
@@ -301,6 +336,22 @@ void claw_core_agent_loop_task(void *arg)
             }
 
             claw_core_control_set_phase(core, CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP);
+            if (claw_llm_profile_is_enabled()) {
+                /* Only the sizes known in this scope are noted here; the sample
+                 * is opened/confirmed by claw_llm_runtime_chat(), which owns the
+                 * memory and duration measurements. history_json_bytes stays
+                 * unmeasured (JSON null): the message tree is a cJSON tree, not
+                 * a serialized buffer, and rendering it just to size it would
+                 * allocate a copy of the whole conversation in the sampling
+                 * path. iteration counts completed tool rounds, so the round
+                 * issuing this request is iteration + 1. The round number is
+                 * noted before the sample opens so the profiler can tell a new
+                 * agent run (round 1) from a continuation. */
+                claw_llm_profile_note_iterations(iteration + 1);
+                claw_llm_profile_request_begin(CLAW_LLM_SCOPE_PRODUCTION,
+                                               system_prompt ? (uint32_t)strlen(system_prompt) : 0,
+                                               0);
+            }
             err = claw_core_llm_chat_messages(core,
                                               system_prompt,
                                               request.view.session_id,
@@ -331,6 +382,60 @@ void claw_core_agent_loop_task(void *arg)
                 goto finish_request;
             }
 
+            if (llm_response.incomplete || llm_response.cancelled) {
+                /* Truncated (or cancelled) responses may still carry partial
+                 * tool calls. Never execute them, and never persist their raw
+                 * assistant message: it can reference tool calls that have no
+                 * result and would poison the next request. */
+                ESP_LOGW(TAG,
+                         "request=%" PRIu32 " llm response %s finish_reason=%s; skipping tool execution",
+                         request.view.request_id,
+                         llm_response.cancelled ? "cancelled" : "incomplete",
+                         (llm_response.finish_reason && llm_response.finish_reason[0])
+                         ? llm_response.finish_reason : "unknown");
+                llm_incomplete = true;
+                if (llm_response.cancelled) {
+                    bool drained = false;
+
+                    /* A message appended to the run inbox forces the in-flight
+                     * HTTP call to abort; resume the loop with that message
+                     * instead of failing the whole request. */
+                    if (claw_core_control_take_run_inbox_http_abort(core,
+                                                                    request.view.request_id)) {
+                        err = drain_run_inbox(core,
+                                              &request,
+                                              "in_llm_http_abort",
+                                              &runtime_messages,
+                                              &drained);
+                        if (err != ESP_OK) {
+                            response.view.error_message = claw_utils_string_dup(esp_err_to_name(err));
+                            goto finish_request;
+                        }
+                        if (drained) {
+                            continue;
+                        }
+                    }
+                }
+                if (!llm_response.cancelled && llm_response.text && llm_response.text[0]) {
+                    /* Deliver the partial text; the runtime diagnostics report
+                     * the INCOMPLETE request status. */
+                    claw_core_control_set_phase(core, CLAW_CORE_AGENT_LOOP_PHASE_FINALIZING);
+                    claw_core_publish_stage_note_for_round(core, &request.view, iteration);
+                    claw_core_finish_from_plain_text(request.view.request_id,
+                                                     &llm_response,
+                                                     &response.view);
+                    err = ESP_OK;
+                    break;
+                }
+                response.view.error_message = claw_utils_string_dup(
+                    llm_response.cancelled
+                    ? "LLM request was cancelled before it produced a final answer"
+                    : "LLM response was incomplete and produced no final text");
+                err = llm_response.cancelled ? CLAW_ENDPOINT_ERR_CANCELLED
+                                             : ESP_ERR_INVALID_RESPONSE;
+                goto finish_request;
+            }
+
             if (llm_response.tool_call_count == 0) {
                 claw_core_control_set_phase(core, CLAW_CORE_AGENT_LOOP_PHASE_FINALIZING);
                 claw_core_publish_stage_note_for_round(core, &request.view, iteration);
@@ -339,6 +444,19 @@ void claw_core_agent_loop_task(void *arg)
                                                  &response.view);
                 err = ESP_OK;
                 break;
+            }
+
+            if (!tool_calls_are_valid(&llm_response)) {
+                /* The tool executor has no per-call filter, so one malformed
+                 * call aborts the whole round: no capability must run on
+                 * invalid JSON and no orphan tool result may be persisted. */
+                ESP_LOGW(TAG,
+                         "request=%" PRIu32 " refusing to execute malformed tool call(s)",
+                         request.view.request_id);
+                response.view.error_message = claw_utils_string_dup(
+                    "LLM returned a malformed tool call; execution was skipped");
+                err = ESP_ERR_INVALID_RESPONSE;
+                goto finish_request;
             }
 
             claw_core_control_set_phase(core, CLAW_CORE_AGENT_LOOP_PHASE_AFTER_LLM_BEFORE_TOOL);
@@ -379,6 +497,7 @@ void claw_core_agent_loop_task(void *arg)
 
             char *tool_results_json = NULL;
             const char *assistant_tool_message_json = llm_response.raw_message_json;
+            int64_t tool_started_us = 0;
 
             err = claw_core_append_assistant_tool_calls(runtime_messages, &llm_response);
             if (err != ESP_OK) {
@@ -386,6 +505,9 @@ void claw_core_agent_loop_task(void *arg)
                 goto finish_request;
             }
 
+            if (claw_llm_profile_is_enabled()) {
+                tool_started_us = esp_timer_get_time();
+            }
             err = claw_core_append_tool_results_messages(core,
                                                          runtime_messages,
                                                          &llm_response,
@@ -393,6 +515,16 @@ void claw_core_agent_loop_task(void *arg)
                                                          tool_summary,
                                                          sizeof(tool_summary),
                                                          &tool_results_json);
+            if (tool_started_us != 0) {
+                /* Capability execution plus assembling the tool messages. The
+                 * value is attributed to the next request sample: the sample of
+                 * the round that asked for the tools was committed already. */
+                int64_t tool_elapsed_us = esp_timer_get_time() - tool_started_us;
+
+                if (tool_elapsed_us > 0) {
+                    claw_llm_profile_note_tool((uint32_t)(tool_elapsed_us / 1000));
+                }
+            }
             if (err != ESP_OK) {
                 response.view.error_message = claw_utils_string_dup(esp_err_to_name(err));
                 goto finish_request;
@@ -430,9 +562,14 @@ void claw_core_agent_loop_task(void *arg)
             esp_err_t persist_err;
 
             response.view.status = CLAW_CORE_RESPONSE_STATUS_OK;
+            /* An incomplete response's raw message may contain tool calls that
+             * were never executed; persist only its text to keep the stored
+             * history valid for the next request. */
             persist_err = claw_core_persist_context_final_if_configured(core,
                                                                         &request.view,
-                                                                        llm_response.raw_message_json,
+                                                                        llm_incomplete
+                                                                        ? NULL
+                                                                        : llm_response.raw_message_json,
                                                                         response.view.text);
             claw_core_log_context_persist_failure(&request.view,
                                                   "persist_context_final",

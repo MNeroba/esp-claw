@@ -5,6 +5,8 @@
  */
 #include "llm/claw_llm_http_transport.h"
 
+#include "llm/claw_llm_profile.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,11 +18,14 @@
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 static const char *TAG = "llm_http";
 
 #define CLAW_LLM_HTTP_RB_INITIAL_CAP 4096
 #define CLAW_LLM_HTTP_STATUS_UNAUTHORIZED 401
+
+#define CLAW_LLM_HTTP_US_PER_MS 1000
 
 typedef struct {
     char *data;
@@ -28,10 +33,39 @@ typedef struct {
     size_t cap;
 } response_buffer_t;
 
+/** Receive callback context: the body buffer plus the optional profiling
+ *  first-byte timestamp. Keeping the timestamp here avoids restructuring the
+ *  HTTP path for time-to-first-byte measurement. */
+typedef struct {
+    response_buffer_t buffer;
+    bool measure_ttfb;
+    int64_t first_byte_us;
+} response_receive_t;
+
+static uint32_t size_to_u32(size_t value)
+{
+    return value > UINT32_MAX ? UINT32_MAX : (uint32_t)value;
+}
+
+/* Elapsed microseconds -> milliseconds; 0 means "not measured" for the profile
+ * (a phase shorter than 1 ms cannot be distinguished from an unmeasured one). */
+static uint32_t elapsed_us_to_ms(int64_t started_us, int64_t ended_us)
+{
+    int64_t elapsed_us = ended_us - started_us;
+
+    if (elapsed_us <= 0) {
+        return 0;
+    }
+    return size_to_u32((size_t)(elapsed_us / CLAW_LLM_HTTP_US_PER_MS));
+}
+
 static bool request_cancelled(void *ctx)
 {
     return ctx && *(volatile bool *)ctx;
 }
+
+/* Upper bound for an excerpt of an untrusted provider error message. */
+#define CLAW_LLM_ERROR_DETAIL_MAX_CHARS 160U
 
 static char *dup_printf(const char *fmt, ...)
 {
@@ -181,7 +215,18 @@ static void response_buffer_free(response_buffer_t *buffer)
 
 static esp_err_t receive_body(const char *data, size_t size, void *ctx)
 {
-    return response_buffer_append(ctx, data, size);
+    response_receive_t *receive = (response_receive_t *)ctx;
+
+    if (!receive) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* First body byte of the final response; redirects are followed inside
+     * claw_http_send(), so this is the time to the first byte the caller could
+     * ever parse. */
+    if (receive->measure_ttfb && receive->first_byte_us == 0 && size > 0) {
+        receive->first_byte_us = esp_timer_get_time();
+    }
+    return response_buffer_append(&receive->buffer, data, size);
 }
 
 static char *join_url(const char *base_url, const char *path)
@@ -201,11 +246,38 @@ static char *join_url(const char *base_url, const char *path)
     return dup_printf("%s%s", base_url, path);
 }
 
+/** Copy at most `max_chars` characters of a provider message, replacing
+ *  control characters so the result is a single printable line. Provider
+ *  bodies are untrusted and can be large or contain echoed request data, so
+ *  the excerpt is bounded here and masked later by the presentation layer. */
+static char *bounded_provider_text(const char *text, size_t max_chars)
+{
+    size_t length;
+    size_t i;
+    char *out;
+
+    if (!text) {
+        return NULL;
+    }
+    length = strnlen(text, max_chars);
+    out = calloc(1, length + 1);
+    if (!out) {
+        return NULL;
+    }
+    for (i = 0; i < length; i++) {
+        unsigned char c = (unsigned char)text[i];
+
+        out[i] = (c < 0x20 || c == 0x7F) ? ' ' : (char)c;
+    }
+    return out;
+}
+
 static char *parse_error_message_body(const char *body, int status)
 {
     cJSON *root;
     cJSON *error;
     cJSON *message;
+    char *detail;
     char *fallback;
 
     if (!body || !body[0]) {
@@ -214,41 +286,57 @@ static char *parse_error_message_body(const char *body, int status)
 
     root = cJSON_Parse(body);
     if (!root) {
-        return dup_printf("HTTP %d: %.160s", status, body);
+        /* Never echo an unparseable provider body: it may contain request
+         * fragments. The status code is enough to act on. */
+        return dup_printf("HTTP %d (unparseable error body)", status);
     }
 
     error = cJSON_GetObjectItem(root, "error");
     if (error && cJSON_IsObject(error)) {
         message = cJSON_GetObjectItem(error, "message");
         if (message && cJSON_IsString(message) && message->valuestring[0]) {
-            fallback = dup_printf("HTTP %d: %s", status, message->valuestring);
+            detail = bounded_provider_text(message->valuestring,
+                                           CLAW_LLM_ERROR_DETAIL_MAX_CHARS);
             cJSON_Delete(root);
+            if (!detail) {
+                return NULL;
+            }
+            fallback = dup_printf("HTTP %d: %s", status, detail);
+            free(detail);
             return fallback;
         }
     }
 
     message = cJSON_GetObjectItem(root, "message");
     if (message && cJSON_IsString(message) && message->valuestring[0]) {
-        fallback = dup_printf("HTTP %d: %s", status, message->valuestring);
+        detail = bounded_provider_text(message->valuestring,
+                                       CLAW_LLM_ERROR_DETAIL_MAX_CHARS);
         cJSON_Delete(root);
+        if (!detail) {
+            return NULL;
+        }
+        fallback = dup_printf("HTTP %d: %s", status, detail);
+        free(detail);
         return fallback;
     }
 
     cJSON_Delete(root);
-    return dup_printf("HTTP %d: %.160s", status, body);
+    return dup_printf("HTTP %d", status);
 }
 
 esp_err_t claw_llm_http_post_json(const claw_llm_http_json_request_t *request,
                                   claw_llm_http_response_t *out_response,
                                   char **out_error_message)
 {
-    response_buffer_t buffer = {0};
+    response_receive_t receive = {0};
     claw_endpoint_request_t local_request;
     const claw_endpoint_request_t *budget;
     esp_http_client_config_t config = {0};
     esp_http_client_handle_t client = NULL;
     char *sanitized_body = NULL;
     int status_code = 0;
+    uint32_t profile_request_bytes = 0;
+    int64_t http_started_us = 0;
     esp_err_t err;
 
     if (out_response) {
@@ -268,11 +356,20 @@ esp_err_t claw_llm_http_post_json(const claw_llm_http_json_request_t *request,
         return ESP_ERR_NO_MEM;
     }
 
-    err = response_buffer_init(&buffer);
+    err = response_buffer_init(&receive.buffer);
     if (err != ESP_OK) {
         *out_error_message = dup_printf("Out of memory allocating HTTP buffer");
         ESP_LOGE(TAG, "OOM allocating HTTP response buffer");
         goto cleanup;
+    }
+    /* Profiling is opt-in and measured in milliseconds. http_total covers the
+     * send plus the response-body read of one attempt; request setup, context
+     * building and JSON parsing stay outside it. time_to_first_byte needs the
+     * receive callback, so the flag is set before the send. */
+    receive.measure_ttfb = claw_llm_profile_is_enabled();
+    if (receive.measure_ttfb) {
+        profile_request_bytes = size_to_u32(strlen(sanitized_body));
+        claw_llm_profile_note_request_json(profile_request_bytes);
     }
 
     claw_endpoint_request_init(&local_request, request->timeout_ms,
@@ -324,7 +421,24 @@ esp_err_t claw_llm_http_post_json(const claw_llm_http_json_request_t *request,
     }
 
     ESP_LOGD(TAG, "POST %s", request->url);
-    err = claw_http_send(client, sanitized_body, budget, receive_body, &buffer);
+    if (receive.measure_ttfb) {
+        http_started_us = esp_timer_get_time();
+    }
+    err = claw_http_send(client, sanitized_body, budget, receive_body, &receive);
+    if (receive.measure_ttfb) {
+        int64_t http_ended_us = esp_timer_get_time();
+        uint32_t http_ms = elapsed_us_to_ms(http_started_us, http_ended_us);
+        uint32_t ttfb_ms = receive.first_byte_us > 0 ?
+                           elapsed_us_to_ms(http_started_us, receive.first_byte_us) : 0;
+
+        /* Response bytes actually received (before parsing), including a
+         * provider error body. A request that failed before any body byte was
+         * received reports 0 response bytes. */
+        claw_llm_profile_note_http(profile_request_bytes,
+                                   size_to_u32(receive.buffer.len),
+                                   http_ms,
+                                   ttfb_ms);
+    }
     if (err != ESP_OK) {
         *out_error_message = dup_printf("HTTP request failed: %s", claw_endpoint_err_to_name(err));
         goto cleanup;
@@ -335,14 +449,17 @@ esp_err_t claw_llm_http_post_json(const claw_llm_http_json_request_t *request,
     ESP_LOGD(TAG, "HTTP status=%d", status_code);
     if (status_code != 200) {
         err = ESP_FAIL;
-        *out_error_message = parse_error_message_body(buffer.data, status_code);
-        ESP_LOGE(TAG, "LLM error: %s", *out_error_message ? *out_error_message : "(null)");
+        *out_error_message = parse_error_message_body(receive.buffer.data, status_code);
+        /* Log the status only: the provider message is untrusted and may
+         * carry request fragments. The error string is redacted by the
+         * presentation layer before it reaches any API response. */
+        ESP_LOGE(TAG, "LLM request failed with HTTP status %d", status_code);
         goto cleanup;
     }
 
     out_response->status_code = status_code;
-    out_response->body = buffer.data;
-    buffer.data = NULL;
+    out_response->body = receive.buffer.data;
+    receive.buffer.data = NULL;
     err = ESP_OK;
 
 cleanup:
@@ -350,7 +467,7 @@ cleanup:
     if (client) {
         esp_http_client_cleanup(client);
     }
-    response_buffer_free(&buffer);
+    response_buffer_free(&receive.buffer);
     return err;
 }
 

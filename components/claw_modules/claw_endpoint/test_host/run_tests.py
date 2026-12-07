@@ -24,8 +24,11 @@ def main():
         MODULES / "claw_endpoint/src/claw_endpoint_static.c",
         MODULES / "claw_utils/src/claw_utils_string.c",
         MODULES / "claw_http/src/claw_http.c",
+        HERE / "host_crypto.c",
+        HERE / "host_platform.c",
         MODULES / "claw_core/src/llm/claw_llm_runtime.c",
         MODULES / "claw_core/src/llm/claw_llm_http_transport.c",
+        MODULES / "claw_core/src/llm/media/claw_media_pipeline.c",
         *sorted((MODULES / "claw_core/src/llm/backends").glob("*.c")),
         args.cjson_dir / "cJSON.c",
     ]

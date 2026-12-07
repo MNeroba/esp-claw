@@ -69,6 +69,75 @@ static bool reasoning_effort_is_valid(const char *effort)
     return false;
 }
 
+static uint32_t json_u32(cJSON *json)
+{
+    double value = cJSON_IsNumber(json) ? json->valuedouble : 0.0;
+
+    if (value <= 0.0) {
+        return 0;
+    }
+    return value >= (double)UINT32_MAX ? UINT32_MAX : (uint32_t)value;
+}
+
+static void add_usage_metrics(cJSON *root, claw_llm_response_t *response)
+{
+    cJSON *usage = cJSON_GetObjectItemCaseSensitive(root, "usage");
+    cJSON *output_details;
+    cJSON *input_details;
+    cJSON *cached_tokens;
+
+    if (!cJSON_IsObject(usage)) {
+        return;
+    }
+    response->has_usage = true;
+    response->prompt_tokens = json_u32(cJSON_GetObjectItemCaseSensitive(usage, "input_tokens"));
+    response->completion_tokens = json_u32(cJSON_GetObjectItemCaseSensitive(usage, "output_tokens"));
+    response->total_tokens = json_u32(cJSON_GetObjectItemCaseSensitive(usage, "total_tokens"));
+
+    output_details = cJSON_GetObjectItemCaseSensitive(usage, "output_tokens_details");
+    response->reasoning_tokens = output_details ?
+                                 json_u32(cJSON_GetObjectItemCaseSensitive(output_details,
+                                         "reasoning_tokens")) : 0;
+
+    /* input_tokens_details.cached_tokens is a subset of input_tokens; a
+     * missing field means the provider does not report it (unknown, not 0). */
+    input_details = cJSON_GetObjectItemCaseSensitive(usage, "input_tokens_details");
+    cached_tokens = input_details ?
+                    cJSON_GetObjectItemCaseSensitive(input_details, "cached_tokens") : NULL;
+    if (cJSON_IsNumber(cached_tokens)) {
+        response->cached_input_tokens = json_u32(cached_tokens);
+        response->cached_input_available = true;
+    }
+
+    /* reasoning_tokens is a subset of output_tokens for the Responses API, so
+     * it is never added: all_tokens_total stays input + output. */
+    if (response->total_tokens == 0) {
+        response->total_tokens = (uint64_t)response->prompt_tokens + response->completion_tokens;
+    }
+}
+
+/** Map Responses "status" (and its incomplete reason) onto the canonical
+ *  fields. An incomplete response is still a parsed response, not an error. */
+static void apply_response_status(cJSON *root, claw_llm_response_t *response)
+{
+    cJSON *status = cJSON_GetObjectItem(root, "status");
+    cJSON *incomplete_details = cJSON_GetObjectItem(root, "incomplete_details");
+    cJSON *reason = incomplete_details ? cJSON_GetObjectItem(incomplete_details, "reason") : NULL;
+    const char *finish_reason;
+
+    if (!cJSON_IsString(status) || !status->valuestring) {
+        return;
+    }
+    finish_reason = status->valuestring;
+    if (strcmp(status->valuestring, "incomplete") == 0) {
+        response->incomplete = true;
+        if (cJSON_IsString(reason) && reason->valuestring) {
+            finish_reason = reason->valuestring;
+        }
+    }
+    response->finish_reason = strdup(finish_reason);
+}
+
 static esp_err_t add_duplicate_to_array(cJSON *array, const cJSON *item)
 {
     cJSON *copy;
@@ -619,8 +688,6 @@ static char *api_error_message(const cJSON *root)
     cJSON *error = cJSON_GetObjectItem(root, "error");
     cJSON *message = error ? cJSON_GetObjectItem(error, "message") : NULL;
     cJSON *status = cJSON_GetObjectItem(root, "status");
-    cJSON *incomplete = cJSON_GetObjectItem(root, "incomplete_details");
-    cJSON *reason = incomplete ? cJSON_GetObjectItem(incomplete, "reason") : NULL;
 
     if (cJSON_IsString(message) && message->valuestring) {
         return dup_printf("OpenAI Responses API error: %s", message->valuestring);
@@ -628,10 +695,8 @@ static char *api_error_message(const cJSON *root)
     if (cJSON_IsString(status) && status->valuestring && strcmp(status->valuestring, "failed") == 0) {
         return dup_printf("OpenAI Responses API returned failed status");
     }
-    if (cJSON_IsString(status) && status->valuestring && strcmp(status->valuestring, "incomplete") == 0 &&
-            cJSON_IsString(reason) && reason->valuestring) {
-        return dup_printf("OpenAI Responses API response incomplete: %s", reason->valuestring);
-    }
+    /* "incomplete" is a normal, partial result reported through
+     * claw_llm_response_t::incomplete, never a transport error. */
     return NULL;
 }
 
@@ -661,6 +726,8 @@ static esp_err_t parse_responses_response(const char *body,
         *out_error_message = api_error;
         return ESP_FAIL;
     }
+    apply_response_status(root, out_response);
+    add_usage_metrics(root, out_response);
     output = cJSON_GetObjectItem(root, "output");
     if (!cJSON_IsArray(output)) {
         cJSON_Delete(root);
@@ -674,6 +741,11 @@ static esp_err_t parse_responses_response(const char *body,
         goto fail;
     }
     tool_count = count_function_calls(output);
+    /* A truncated response must never emit a function call: its arguments are
+     * not guaranteed to be complete JSON. */
+    if (out_response->incomplete) {
+        tool_count = 0;
+    }
     if (tool_count > 0) {
         out_response->tool_calls = calloc(tool_count, sizeof(out_response->tool_calls[0]));
         if (!out_response->tool_calls) {
@@ -697,11 +769,11 @@ static esp_err_t parse_responses_response(const char *body,
     } else {
         cJSON_AddNullToObject(raw_message, "content");
     }
-    err = copy_function_calls(output, out_response, raw_tool_calls, out_error_message);
-    if (err != ESP_OK) {
-        goto fail;
-    }
     if (tool_count > 0) {
+        err = copy_function_calls(output, out_response, raw_tool_calls, out_error_message);
+        if (err != ESP_OK) {
+            goto fail;
+        }
         cJSON_AddItemToObject(raw_message, "tool_calls", raw_tool_calls);
         raw_tool_calls = NULL;
         provider_state = cJSON_CreateObject();
@@ -723,7 +795,7 @@ static esp_err_t parse_responses_response(const char *body,
         err = ESP_ERR_NO_MEM;
         goto fail;
     }
-    if (!out_response->text && tool_count == 0) {
+    if (!out_response->text && tool_count == 0 && !out_response->incomplete) {
         *out_error_message = dup_printf("OpenAI Responses API returned no text or function call");
         err = ESP_FAIL;
         goto fail;
