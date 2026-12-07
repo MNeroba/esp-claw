@@ -72,10 +72,6 @@ export const ru: Dict = {
   openMenu: 'Открыть меню навигации',
   toggleSidebar: 'Свернуть или развернуть боковую панель',
   closeMenu: 'Закрыть меню навигации',
-  externalHome: 'Главная',
-  externalDocs: 'Документация',
-  externalGithub: 'GitHub',
-
   navStatus: 'Состояние системы',
   navSystemSettings: 'Системные настройки',
   navBasic: 'Основные настройки',

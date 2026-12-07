@@ -1,3 +1,8 @@
+import { hmac } from '@noble/hashes/hmac.js';
+import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
+
 const TAR_BLOCK = 512;
 const TAR_MAX_DEPTH = 3;
 const TAR_MAX_FILES = 50;
@@ -120,6 +125,7 @@ export type StatusInfo = {
 };
 
 export type AuthStatus = { configured: boolean; authenticated: boolean };
+type AuthChallenge = { challenge: string; salt: string; iterations: number };
 
 export function fetchAuthStatus() {
   return request<AuthStatus>('/api/auth/status', undefined, 'Could not check administrator login');
@@ -133,11 +139,54 @@ export function createAdminPassword(password: string, confirmation: string) {
   }, 'Could not create administrator password');
 }
 
-export function loginAdmin(password: string) {
+async function derivePasswordVerifier(password: string, salt: Uint8Array, iterations: number) {
+  const passwordBytes = new TextEncoder().encode(password);
+  try {
+    if (window.isSecureContext && window.crypto?.subtle) {
+      const saltBytes = new Uint8Array(salt.length);
+      saltBytes.set(salt);
+      const key = await window.crypto.subtle.importKey('raw', passwordBytes, 'PBKDF2', false, [
+        'deriveBits',
+      ]);
+      const verifier = await window.crypto.subtle.deriveBits(
+        { name: 'PBKDF2', hash: 'SHA-256', salt: saltBytes.buffer, iterations },
+        key,
+        256,
+      );
+      saltBytes.fill(0);
+      return new Uint8Array(verifier);
+    }
+
+    // The device UI is often opened over plain HTTP, where Web Crypto is unavailable.
+    return pbkdf2(sha256, passwordBytes, salt, { c: iterations, dkLen: 32 });
+  } finally {
+    passwordBytes.fill(0);
+  }
+}
+
+export async function loginAdmin(password: string) {
+  const challenge = await request<AuthChallenge>(
+    '/api/auth/challenge',
+    undefined,
+    'Could not start administrator sign in',
+  );
+  const salt = hexToBytes(challenge.salt);
+  const nonce = hexToBytes(challenge.challenge);
+  let verifier: Uint8Array | undefined;
+  let proofHex = '';
+  try {
+    verifier = await derivePasswordVerifier(password, salt, challenge.iterations);
+    proofHex = bytesToHex(hmac(sha256, verifier, nonce));
+  } finally {
+    salt.fill(0);
+    nonce.fill(0);
+    verifier?.fill(0);
+  }
+
   return request<{ ok: boolean }>('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
+    body: JSON.stringify({ challenge: challenge.challenge, proof: proofHex }),
   }, 'Could not sign in');
 }
 

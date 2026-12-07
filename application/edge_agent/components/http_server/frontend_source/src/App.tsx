@@ -115,8 +115,6 @@ const App: Component = () => {
     try {
       if (!authConfigured()) {
         await createAdminPassword(password, confirmation);
-        setAuthConfigured(true);
-        await loginAdmin(password);
         const state = await refreshAuthStatus();
         if (!state?.configured) throw new Error(t('authSetupFailed') as string);
         if (!state.authenticated) throw new Error(t('authLoginFailed') as string);

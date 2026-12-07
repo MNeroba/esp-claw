@@ -2333,6 +2333,11 @@ static esp_err_t claw_event_router_process_event(const claw_event_t *event,
         cJSON *vars_obj = NULL;
         esp_err_t rule_err = ESP_OK;
 
+        /* Ignore this legacy default even when it remains in persistent router rules. */
+        if (strcmp(rule->id, "im_any_message_working_reply") == 0) {
+            continue;
+        }
+
         if (!claw_event_router_rule_matches(rule, event, &match_ctx)) {
             continue;
         }

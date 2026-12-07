@@ -25,7 +25,10 @@
 #define AUTH_SALT_SIZE     16
 #define AUTH_HASH_SIZE     32
 #define AUTH_SESSION_COUNT 8
+#define AUTH_CHALLENGE_COUNT 8
+#define AUTH_CHALLENGE_SIZE 32
 #define AUTH_SESSION_TTL_US (12LL * 60LL * 60LL * 1000000LL)
+#define AUTH_CHALLENGE_TTL_US (60LL * 1000000LL)
 #define AUTH_PBKDF2_ITERATIONS 120000
 
 static const char *TAG = "http_auth";
@@ -42,9 +45,16 @@ typedef struct {
     int64_t created_us;
 } auth_session_t;
 
+typedef struct {
+    bool active;
+    uint8_t nonce[AUTH_CHALLENGE_SIZE];
+    int64_t created_us;
+} auth_challenge_t;
+
 static auth_credential_t s_credential;
 static bool s_configured;
 static auth_session_t s_sessions[AUTH_SESSION_COUNT];
+static auth_challenge_t s_challenges[AUTH_CHALLENGE_COUNT];
 static uint8_t s_failed_logins;
 static int64_t s_login_window_us;
 
@@ -202,6 +212,7 @@ static esp_err_t load_credential(void)
 esp_err_t http_server_auth_init(void)
 {
     memset(s_sessions, 0, sizeof(s_sessions));
+    memset(s_challenges, 0, sizeof(s_challenges));
     s_failed_logins = 0;
     s_login_window_us = esp_timer_get_time();
     return load_credential();
@@ -218,6 +229,87 @@ static void make_token(char token[65])
     }
     token[64] = '\0';
     secure_zero(bytes, sizeof(bytes));
+}
+
+static void encode_hex(const uint8_t *input, size_t size, char *output)
+{
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < size; ++i) {
+        output[i * 2] = hex[input[i] >> 4];
+        output[i * 2 + 1] = hex[input[i] & 0x0f];
+    }
+    output[size * 2] = '\0';
+}
+
+static int decode_hex_nibble(char value)
+{
+    if (value >= '0' && value <= '9') return value - '0';
+    if (value >= 'a' && value <= 'f') return value - 'a' + 10;
+    if (value >= 'A' && value <= 'F') return value - 'A' + 10;
+    return -1;
+}
+
+static bool decode_hex(const char *input, size_t output_size, uint8_t *output)
+{
+    if (!input || strlen(input) != output_size * 2) {
+        return false;
+    }
+    for (size_t i = 0; i < output_size; ++i) {
+        int high = decode_hex_nibble(input[i * 2]);
+        int low = decode_hex_nibble(input[i * 2 + 1]);
+        if (high < 0 || low < 0) {
+            secure_zero(output, output_size);
+            return false;
+        }
+        output[i] = (uint8_t)((high << 4) | low);
+    }
+    return true;
+}
+
+static bool consume_auth_challenge(const uint8_t nonce[AUTH_CHALLENGE_SIZE])
+{
+    int64_t now = esp_timer_get_time();
+    for (size_t i = 0; i < AUTH_CHALLENGE_COUNT; ++i) {
+        auth_challenge_t *challenge = &s_challenges[i];
+        if (challenge->active && now - challenge->created_us > AUTH_CHALLENGE_TTL_US) {
+            secure_zero(challenge, sizeof(*challenge));
+            continue;
+        }
+        if (challenge->active && hash_equal(challenge->nonce, nonce, AUTH_CHALLENGE_SIZE)) {
+            secure_zero(challenge, sizeof(*challenge));
+            return true;
+        }
+    }
+    return false;
+}
+
+static esp_err_t create_auth_session(httpd_req_t *req)
+{
+    int64_t now = esp_timer_get_time();
+    auth_session_t *slot = NULL;
+    for (size_t i = 0; i < AUTH_SESSION_COUNT; ++i) {
+        if (!s_sessions[i].active || now - s_sessions[i].created_us > AUTH_SESSION_TTL_US) {
+            slot = &s_sessions[i];
+            break;
+        }
+    }
+    if (!slot) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    memset(slot, 0, sizeof(*slot));
+    make_token(slot->token);
+    slot->active = true;
+    slot->created_us = now;
+
+    char cookie[160];
+    snprintf(cookie, sizeof(cookie), AUTH_COOKIE_NAME "=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200", slot->token);
+    esp_err_t err = httpd_resp_set_hdr(req, "Set-Cookie", cookie);
+    if (err != ESP_OK) {
+        secure_zero(slot, sizeof(*slot));
+        return err;
+    }
+    return ESP_OK;
 }
 
 static bool get_cookie_token(httpd_req_t *req, char token[65])
@@ -304,6 +396,58 @@ static esp_err_t auth_status_handler(httpd_req_t *req)
     return http_server_send_json_response(req, body);
 }
 
+static esp_err_t auth_challenge_handler(httpd_req_t *req)
+{
+    if (!s_configured) {
+        send_error(req, "409 Conflict", "Create an administrator password first");
+        return ESP_OK;
+    }
+
+    int64_t now = esp_timer_get_time();
+    auth_challenge_t *slot = NULL;
+    auth_challenge_t *oldest = NULL;
+    for (size_t i = 0; i < AUTH_CHALLENGE_COUNT; ++i) {
+        auth_challenge_t *challenge = &s_challenges[i];
+        if (challenge->active && now - challenge->created_us > AUTH_CHALLENGE_TTL_US) {
+            secure_zero(challenge, sizeof(*challenge));
+        }
+        if (!challenge->active) {
+            slot = challenge;
+            break;
+        }
+        if (!oldest || challenge->created_us < oldest->created_us) {
+            oldest = challenge;
+        }
+    }
+    if (!slot) {
+        slot = oldest;
+    }
+    if (!slot) {
+        return httpd_resp_send_500(req);
+    }
+
+    memset(slot, 0, sizeof(*slot));
+    esp_fill_random(slot->nonce, sizeof(slot->nonce));
+    slot->created_us = now;
+    slot->active = true;
+
+    char nonce_hex[AUTH_CHALLENGE_SIZE * 2 + 1];
+    char salt_hex[AUTH_SALT_SIZE * 2 + 1];
+    encode_hex(slot->nonce, sizeof(slot->nonce), nonce_hex);
+    encode_hex(s_credential.salt, sizeof(s_credential.salt), salt_hex);
+
+    cJSON *body = cJSON_CreateObject();
+    if (!body) {
+        secure_zero(slot, sizeof(*slot));
+        return httpd_resp_send_500(req);
+    }
+    cJSON_AddStringToObject(body, "challenge", nonce_hex);
+    cJSON_AddStringToObject(body, "salt", salt_hex);
+    cJSON_AddNumberToObject(body, "iterations", AUTH_PBKDF2_ITERATIONS);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return http_server_send_json_response(req, body);
+}
+
 static esp_err_t auth_setup_handler(httpd_req_t *req)
 {
     if (!request_origin_matches_host(req)) {
@@ -374,6 +518,11 @@ static esp_err_t auth_setup_handler(httpd_req_t *req)
     }
 
     ESP_RETURN_ON_ERROR(load_credential(), TAG, "Could not reload administrator verifier");
+    err = create_auth_session(req);
+    if (err != ESP_OK) {
+        send_error(req, "503 Service Unavailable", "Password was created, but a login session could not be opened");
+        return ESP_OK;
+    }
     cJSON *response = cJSON_CreateObject();
     if (!response) return httpd_resp_send_500(req);
     cJSON_AddBoolToObject(response, "ok", true);
@@ -408,16 +557,38 @@ static esp_err_t auth_login_handler(httpd_req_t *req)
         return ESP_OK;
     }
     const char *password = json_password(json, "password");
-    size_t password_len = password ? strlen(password) : 0;
+    const char *challenge_hex = json_password(json, "challenge");
+    const char *proof_hex = json_password(json, "proof");
     uint8_t candidate[AUTH_HASH_SIZE] = {0};
-    bool valid_length = password && password_len >= AUTH_PASSWORD_MIN && password_len <= AUTH_PASSWORD_MAX;
-    if (valid_length) {
-        err = derive_password_hash(password, password_len, s_credential.salt, candidate);
+    uint8_t nonce[AUTH_CHALLENGE_SIZE] = {0};
+    uint8_t proof[AUTH_HASH_SIZE] = {0};
+    uint8_t expected[AUTH_HASH_SIZE] = {0};
+    bool valid = false;
+
+    if (password) {
+        size_t password_len = strlen(password);
+        bool valid_length = password_len >= AUTH_PASSWORD_MIN && password_len <= AUTH_PASSWORD_MAX;
+        if (valid_length) {
+            err = derive_password_hash(password, password_len, s_credential.salt, candidate);
+            valid = err == ESP_OK && hash_equal(candidate, s_credential.hash, sizeof(candidate));
+        }
+    } else if (decode_hex(challenge_hex, sizeof(nonce), nonce) &&
+               decode_hex(proof_hex, sizeof(proof), proof) &&
+               consume_auth_challenge(nonce)) {
+        const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+        err = md ? mbedtls_md_hmac(md,
+                                   s_credential.hash,
+                                   sizeof(s_credential.hash),
+                                   nonce,
+                                   sizeof(nonce),
+                                   expected) : MBEDTLS_ERR_MD_FEATURE_UNAVAILABLE;
+        valid = err == 0 && hash_equal(proof, expected, sizeof(proof));
     }
     destroy_auth_body(req, body, json);
-
-    bool valid = valid_length && err == ESP_OK && hash_equal(candidate, s_credential.hash, sizeof(candidate));
     secure_zero(candidate, sizeof(candidate));
+    secure_zero(nonce, sizeof(nonce));
+    secure_zero(proof, sizeof(proof));
+    secure_zero(expected, sizeof(expected));
     if (!valid) {
         ++s_failed_logins;
         send_error(req, "401 Unauthorized", "Incorrect password");
@@ -425,25 +596,11 @@ static esp_err_t auth_login_handler(httpd_req_t *req)
     }
 
     s_failed_logins = 0;
-    auth_session_t *slot = NULL;
-    for (size_t i = 0; i < AUTH_SESSION_COUNT; ++i) {
-        if (!s_sessions[i].active || now - s_sessions[i].created_us > AUTH_SESSION_TTL_US) {
-            slot = &s_sessions[i];
-            break;
-        }
-    }
-    if (!slot) {
+    err = create_auth_session(req);
+    if (err != ESP_OK) {
         send_error(req, "503 Service Unavailable", "Too many active sessions");
         return ESP_OK;
     }
-    memset(slot, 0, sizeof(*slot));
-    make_token(slot->token);
-    slot->active = true;
-    slot->created_us = now;
-
-    char cookie[160];
-    snprintf(cookie, sizeof(cookie), AUTH_COOKIE_NAME "=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200", slot->token);
-    httpd_resp_set_hdr(req, "Set-Cookie", cookie);
     cJSON *response = cJSON_CreateObject();
     if (!response) return httpd_resp_send_500(req);
     cJSON_AddBoolToObject(response, "ok", true);
@@ -469,6 +626,7 @@ esp_err_t http_server_register_auth_routes(httpd_handle_t server)
 {
     static const httpd_uri_t routes[] = {
         { .uri = "/api/auth/status", .method = HTTP_GET, .handler = auth_status_handler },
+        { .uri = "/api/auth/challenge", .method = HTTP_GET, .handler = auth_challenge_handler },
         { .uri = "/api/auth/setup", .method = HTTP_POST, .handler = auth_setup_handler },
         { .uri = "/api/auth/login", .method = HTTP_POST, .handler = auth_login_handler },
         { .uri = "/api/auth/logout", .method = HTTP_POST, .handler = auth_logout_handler },
