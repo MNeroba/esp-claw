@@ -44,8 +44,7 @@ if(CONFIG_APP_CLAW_ENABLE_CLI)
 endif()
 
 set(app_claw_priv_requires console)
-if(CONFIG_APP_CLAW_CAP_IM_FEISHU OR CONFIG_APP_CLAW_CAP_IM_QQ OR
-        CONFIG_APP_CLAW_CAP_IM_TG OR CONFIG_APP_CLAW_CAP_IM_WECHAT)
+if(CONFIG_APP_CLAW_CAP_IM_TG)
     list(APPEND app_claw_priv_requires cap_im_platform)
 endif()
 

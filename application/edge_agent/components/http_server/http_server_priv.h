@@ -43,6 +43,9 @@ typedef struct {
 } http_server_ctx_t;
 
 http_server_ctx_t *http_server_ctx(void);
+esp_err_t http_server_auth_init(void);
+esp_err_t http_server_register_auth_routes(httpd_handle_t server);
+bool http_server_auth_require(httpd_req_t *req);
 
 char *http_server_alloc_scratch_buffer(void);
 bool http_server_path_is_safe(const char *path);

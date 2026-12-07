@@ -75,22 +75,6 @@ menu "App Claw Config"
             help
                 Initialize and start claw_core when LLM credentials are configured.
 
-        config APP_CLAW_CAP_IM_QQ
-            bool "Enable QQ capability"
-            select APP_CLAW_CAP_EVENT_ROUTER
-            default n
-            help
-                Enable the QQ capability and keep app_claw's direct dependency
-                on cap_im_qq.
-
-        config APP_CLAW_CAP_IM_FEISHU
-            bool "Enable Feishu capability"
-            select APP_CLAW_CAP_EVENT_ROUTER
-            default n
-            help
-                Enable the Feishu capability and keep app_claw's direct dependency
-                on cap_im_feishu.
-
         config APP_CLAW_CAP_IM_TG
             bool "Enable Telegram capability"
             select APP_CLAW_CAP_EVENT_ROUTER
@@ -98,14 +82,6 @@ menu "App Claw Config"
             help
                 Enable the Telegram capability and keep app_claw's direct dependency
                 on cap_im_tg.
-
-        config APP_CLAW_CAP_IM_WECHAT
-            bool "Enable WeChat capability"
-            select APP_CLAW_CAP_EVENT_ROUTER
-            default n
-            help
-                Enable the WeChat capability and keep app_claw's direct dependency
-                on cap_im_wechat.
 
         config APP_CLAW_CAP_IM_LOCAL
             bool "Enable local / Web IM capability (cap_im_local)"
@@ -297,8 +273,11 @@ menu "App Claw Config"
             bool "Enable BLE Lua module"
             default n
             depends on APP_CLAW_CAP_LUA
+            select BT_NIMBLE_ROLE_PERIPHERAL
+            select BT_NIMBLE_ROLE_OBSERVER
             help
-                Enable the generic BLE Lua module.
+                Enable the BLE Lua module with peripheral advertising, GATT server,
+                and observer scanning support.
 
         config APP_CLAW_LUA_MODULE_BLE_HID
             bool "Enable BLE HID Lua module"

@@ -44,25 +44,15 @@ typedef struct {
 #define APP_DEFAULT_LLM_SUPPORTS_TOOLS       "false"
 #define APP_DEFAULT_LLM_SUPPORTS_VISION      "false"
 #define APP_DEFAULT_LLM_IMAGE_REMOTE_URL_ONLY "false"
-#define APP_DEFAULT_QQ_APP_ID                ""
-#define APP_DEFAULT_QQ_APP_SECRET            ""
-#define APP_DEFAULT_QQ_MSG_TYPE              "0"
-#define APP_DEFAULT_FEISHU_APP_ID            ""
-#define APP_DEFAULT_FEISHU_APP_SECRET        ""
 #define APP_DEFAULT_TG_BOT_TOKEN             ""
 #define APP_DEFAULT_TG_ADMIN_USER_ID         ""
-#define APP_DEFAULT_WECHAT_TOKEN             ""
-#define APP_DEFAULT_WECHAT_BASE_URL          "https://ilinkai.weixin.qq.com"
-#define APP_DEFAULT_WECHAT_CDN_BASE_URL      "https://novac2c.cdn.weixin.qq.com/c2c"
-#define APP_DEFAULT_WECHAT_ACCOUNT_ID        "default"
 #define APP_DEFAULT_SEARCH_BRAVE_KEY         ""
 #define APP_DEFAULT_SEARCH_PROVIDER          "tavily"
-#define APP_DEFAULT_SEARCH_BOCHA_KEY         ""
 #define APP_DEFAULT_SEARCH_TAVILY_KEY        ""
 #define APP_DEFAULT_ENABLED_CAP_GROUPS       ""
 #define APP_DEFAULT_LLM_VISIBLE_CAP_GROUPS   ""
 #define APP_DEFAULT_ENABLED_LUA_MODULES      ""
-#define APP_DEFAULT_TIME_TIMEZONE            "CST-8"
+#define APP_DEFAULT_TIME_TIMEZONE            "EET-2EEST,M3.5.0/3,M10.5.0/4"
 
 static const app_config_field_t s_fields[] = {
     APP_CONFIG_FIELD(wifi_ssid, "wifi_ssid", APP_WIFI_SSID),
@@ -84,20 +74,10 @@ static const app_config_field_t s_fields[] = {
     APP_CONFIG_FIELD(llm_supports_tools, "llm_sup_tools", APP_DEFAULT_LLM_SUPPORTS_TOOLS),
     APP_CONFIG_FIELD(llm_supports_vision, "llm_sup_vis", APP_DEFAULT_LLM_SUPPORTS_VISION),
     APP_CONFIG_FIELD(llm_image_remote_url_only, "llm_img_url_o", APP_DEFAULT_LLM_IMAGE_REMOTE_URL_ONLY),
-    APP_CONFIG_FIELD(qq_app_id, "qq_app_id", APP_DEFAULT_QQ_APP_ID),
-    APP_CONFIG_FIELD(qq_app_secret, "qq_app_secret", APP_DEFAULT_QQ_APP_SECRET),
-    APP_CONFIG_FIELD(qq_msg_type, "qq_msg_type", APP_DEFAULT_QQ_MSG_TYPE),
-    APP_CONFIG_FIELD(feishu_app_id, "feishu_app_id", APP_DEFAULT_FEISHU_APP_ID),
-    APP_CONFIG_FIELD(feishu_app_secret, "feishu_secret", APP_DEFAULT_FEISHU_APP_SECRET),
     APP_CONFIG_FIELD(tg_bot_token, "tg_bot_token", APP_DEFAULT_TG_BOT_TOKEN),
     APP_CONFIG_FIELD(tg_admin_user_id, "tg_admin_id", APP_DEFAULT_TG_ADMIN_USER_ID),
-    APP_CONFIG_FIELD(wechat_token, "wechat_token", APP_DEFAULT_WECHAT_TOKEN),
-    APP_CONFIG_FIELD(wechat_base_url, "wechat_base_url", APP_DEFAULT_WECHAT_BASE_URL),
-    APP_CONFIG_FIELD(wechat_cdn_base_url, "wechat_cdn_url", APP_DEFAULT_WECHAT_CDN_BASE_URL),
-    APP_CONFIG_FIELD(wechat_account_id, "wechat_acct_id", APP_DEFAULT_WECHAT_ACCOUNT_ID),
     APP_CONFIG_FIELD(search_brave_key, "brave_key", APP_DEFAULT_SEARCH_BRAVE_KEY),
     APP_CONFIG_FIELD(search_provider, "search_provider", APP_DEFAULT_SEARCH_PROVIDER),
-    APP_CONFIG_FIELD(search_bocha_key, "bocha_key", APP_DEFAULT_SEARCH_BOCHA_KEY),
     APP_CONFIG_FIELD(search_tavily_key, "tavily_key", APP_DEFAULT_SEARCH_TAVILY_KEY),
     APP_CONFIG_FIELD(search_http_allowlist, "http_allow_ls", APP_SEARCH_HTTP_ALLOWLIST),
     APP_CONFIG_FIELD(enabled_cap_groups, "en_cap_groups", APP_DEFAULT_ENABLED_CAP_GROUPS),
@@ -233,6 +213,14 @@ esp_err_t app_config_load(app_config_t *config)
             return migration_err;
         }
     }
+    bool obsolete_key_exists = false;
+    esp_err_t obsolete_key_err = settings_store_has_key("bocha_key", &obsolete_key_exists);
+    if (obsolete_key_err == ESP_OK && obsolete_key_exists) {
+        obsolete_key_err = settings_store_erase_key("bocha_key");
+    }
+    if (obsolete_key_err != ESP_OK) {
+        ESP_LOGW(TAG, "Could not remove obsolete search-provider key: %s", esp_err_to_name(obsolete_key_err));
+    }
 
     for (size_t i = 0; i < sizeof(s_fields) / sizeof(s_fields[0]); ++i) {
         bool exists = false;
@@ -352,20 +340,10 @@ void app_config_to_claw(const app_config_t *config, app_claw_config_t *out)
     strlcpy(out->llm_image_remote_url_only,
             config->llm_image_remote_url_only,
             sizeof(out->llm_image_remote_url_only));
-    strlcpy(out->qq_app_id, config->qq_app_id, sizeof(out->qq_app_id));
-    strlcpy(out->qq_app_secret, config->qq_app_secret, sizeof(out->qq_app_secret));
-    strlcpy(out->qq_msg_type, config->qq_msg_type, sizeof(out->qq_msg_type));
-    strlcpy(out->feishu_app_id, config->feishu_app_id, sizeof(out->feishu_app_id));
-    strlcpy(out->feishu_app_secret, config->feishu_app_secret, sizeof(out->feishu_app_secret));
     strlcpy(out->tg_bot_token, config->tg_bot_token, sizeof(out->tg_bot_token));
     strlcpy(out->tg_admin_user_id, config->tg_admin_user_id, sizeof(out->tg_admin_user_id));
-    strlcpy(out->wechat_token, config->wechat_token, sizeof(out->wechat_token));
-    strlcpy(out->wechat_base_url, config->wechat_base_url, sizeof(out->wechat_base_url));
-    strlcpy(out->wechat_cdn_base_url, config->wechat_cdn_base_url, sizeof(out->wechat_cdn_base_url));
-    strlcpy(out->wechat_account_id, config->wechat_account_id, sizeof(out->wechat_account_id));
     strlcpy(out->search_brave_key, config->search_brave_key, sizeof(out->search_brave_key));
     strlcpy(out->search_provider, config->search_provider, sizeof(out->search_provider));
-    strlcpy(out->search_bocha_key, config->search_bocha_key, sizeof(out->search_bocha_key));
     strlcpy(out->search_tavily_key, config->search_tavily_key, sizeof(out->search_tavily_key));
     strlcpy(out->search_http_allowlist,
             config->search_http_allowlist,

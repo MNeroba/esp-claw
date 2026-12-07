@@ -1,85 +1,28 @@
-# Edge Agent Guide
+# Edge Agent
 
-## FATFS Image Layout
+Приложение ESP-Claw для платы ESP32-S3 N16R8. Обзор форка и его отличий от
+оригинального проекта находится в корневом [README](../../README.md).
 
-Source content for all FAT partitions lives under a single tree, with one
-subdirectory per partition:
+## Сборка
 
-```text
-application/edge_agent/fatfs_image/
-├── storage/   # → storage partition (writable, mounted at /fatfs)
-└── system/    # → system partition (read-only seed, mounted at /system)
-```
+Требуется ESP-IDF 5.5. В новом shell экспортируйте окружение ESP-IDF, затем из
+каталога приложения сгенерируйте файлы выбранной платы и соберите прошивку:
 
-Each subdirectory is copied into its own build-time staging directory:
+    source $IDF_PATH/export.sh
+    cd application/edge_agent
+    idf.py bmgr -c ./boards -b esp32_s3_n16r8
+    idf.py build
 
-```text
-application/edge_agent/build/fatfs_image/        # storage staging
-application/edge_agent/build/system_fs_image/    # system staging
-```
+Профиль платы: `boards/community/esp32_s3_n16r8`.
 
-Each board can also provide optional board-specific FATFS content under its own board directory. This content is overlaid onto the `system` partition:
+## Образ файловой системы
 
-```text
-application/edge_agent/boards/<vendor>/<board>/fatfs_image/
-```
+- `fatfs_image/storage` — начальные пользовательские данные для доступного на
+  запись раздела Storage.
+- `fatfs_image/system` — встроенные системные файлы и значения восстановления.
+- `boards/<vendor>/<board>/fatfs_image` может добавлять файлы в системный образ.
+- Lua-модули размещают свои встроенные Skills и скрипты в `skills/`.
 
-During the build, `application/edge_agent/CMakeLists.txt` first copies the base `fatfs_image/system/` directory into the system staging dir, then copies the selected board's `fatfs_image/` directory if it exists. The selected board path comes from the generated `components/gen_bmgr_codes/CMakeLists.txt`, which is produced by `idf.py bmgr`.
-
-If a board-specific file has the same relative path as a base system file, the board-specific file overwrites the base file in `build/system_fs_image/`. This lets a board replace firmware-baked defaults such as skills, scripts, and static assets without changing the shared base image. Board `fatfs_image/` content targets the SYSTEM image only; hidden board folders are not considered.
-
-Skill manifests and built-in Lua scripts/docs are synced into `build/system_fs_image/` so they end up on the read-only system partition; the writable storage partition can be reformatted at runtime and re-seeded from `/system` without losing them.
-
-
-## Quick Start
-
-### Prerequisites
-
-- ESP-IDF is installed and exported
-- `ESP-IDF v5.5.4` is recommended
-
-```bash
-. <your-esp-idf-path>/export.sh
-```
-
-### Configuration
-
-To make `esp-board-manager` easier to use, first install the helper package with `pip install esp-bmgr-assist`. You only need to do this once in a given ESP-IDF environment.
-
-1. Generate board support files:
-
-```bash
-cd application/edge_agent
-idf.py bmgr -c ./boards -b esp32_S3_DevKitC_1
-```
-
-> `idf.py bmgr -c ./boards -b <board_name>` generates the configuration for the specified board. Available board names can be found in the `boards` directory.
-
-2. Configure Wi-Fi, LLM, IM, search engine, and related parameters:
-
-The key demo settings include:
-
-- Wi-Fi SSID / Password
-- LLM API Key / Provider / Model
-- QQ App ID / App Secret
-- Telegram Bot Token
-- Brave / Tavily Search Key
-- Timezone
-
-Key Notes:
-
-- IM bot token: available from Telegram [@BotFather](https://t.me/BotFather) or [QQ Bot](https://q.qq.com/qqbot/openclaw/login.html)
-- LLM API key: available from [Anthropic Console](https://console.anthropic.com), [OpenAI Platform](https://platform.openai.com), or [Alibaba Cloud Bailian](https://bailian.console.aliyun.com/#/api-key)
-
-You can adjust compile-time default values through `menuconfig`:
-
-```bash
-idf.py menuconfig
-```
-
-3. Build and flash:
-
-```bash
-idf.py build
-idf.py flash monitor
-```
+Скрипты Skills вшиваются в образ System. Пользовательские файлы и настройки
+хранятся отдельно и сохраняются при обновлении только образа приложения и
+системных файлов.

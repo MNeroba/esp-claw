@@ -1,12 +1,12 @@
 # Lua BLE
 
-This document is an API guide for using the `ble` module from Lua for ordinary
-BLE Peripheral advertising and GATT Server tasks.
+This document is an API guide for using the `ble` module from Lua for BLE
+scanning, Peripheral advertising, and GATT Server tasks.
 
 ## When To Use
 
 - Use this module for normal BLE advertising, GATT service discovery,
-  characteristic read/write, notify, and indicate.
+  characteristic read/write, notify, indicate, and nearby-device discovery.
 - Use `lua_module_ble_hid` only when the user explicitly asks for HID keyboard,
   mouse, media keys, typing, key combos, cursor movement, clicking, or scrolling.
 - Do not use `ble_hid` as a fallback for ordinary BLE advertising or GATT tasks.
@@ -29,9 +29,8 @@ BLE Peripheral advertising and GATT Server tasks.
   diagnostic only.
 - Call `ble.notify()` or `ble.indicate()` only after a peer connects and
   subscribes to the characteristic.
-- Unsupported: scanning, observer mode, Central mode, GATT Client, extended
-  advertising, passkey / numeric-comparison Lua callbacks, and Lua
-  bond-management APIs.
+- Unsupported: Central connections, GATT Client, extended advertising,
+  passkey / numeric-comparison Lua callbacks, and Lua bond-management APIs.
 
 ## How To Call
 
@@ -45,6 +44,11 @@ BLE Peripheral advertising and GATT Server tasks.
   notifying peers.
 - `ble.adv_start(opts)`: start Legacy Advertising.
 - `ble.adv_stop()`: stop advertising and disable automatic re-advertising.
+- `ble.scan_start(opts)`: begin active or passive legacy BLE discovery.
+- `ble.scan_stop()`: stop the current discovery procedure.
+- `ble.scan_results([opts])`: return cached devices with RSSI, advertised name,
+  address, and age in milliseconds.
+- `ble.scan_clear()`: clear the bounded scan cache.
 - `ble.on_event(fn_or_nil)`: register or clear the single BLE event callback.
 - `ble.process_events(timeout_ms)`: dispatch up to 8 queued events.
 - `ble.stats([opts])`: inspect module state, connections, or cached characteristic
@@ -56,6 +60,62 @@ BLE Peripheral advertising and GATT Server tasks.
 
 Most operations return `true` on success or `nil, err` on recoverable runtime
 failure. Parameter type and shape errors raise Lua errors.
+
+## Scanning Nearby Devices
+
+Scanning requires the NimBLE Observer role. The ESP32-S3 N16R8 board build
+enables it together with the BLE Lua module. Scanning is limited to legacy BLE
+advertising reports; the cache holds the 32 most recently seen addresses.
+
+```lua
+local ble = require("ble")
+
+assert(ble.init())
+assert(ble.on_event(function(event)
+    if event.type == "scan_complete" then
+        print("scan ended, reason=" .. tostring(event.reason_code or event.error_code or 0))
+    end
+end))
+assert(ble.scan_start({
+    duration_ms = 5000, -- 0 scans until ble.scan_stop()
+    active = true,
+    filter_duplicates = true,
+}))
+
+while ble.stats().scanning do
+    ble.process_events(500)
+end
+
+for _, device in ipairs(ble.scan_results({ max_age_ms = 10000 })) do
+    print(device.address, device.address_type, device.name, device.rssi, device.age_ms)
+end
+assert(ble.deinit())
+```
+
+The cache reports a device's most recent address, name, RSSI, advertisement
+type, and age. `scan_results({ max_age_ms = N })` omits older records; a value
+of `0` (or no option) returns all cached records. `interval_ms` and `window_ms`
+may optionally tune the scan duty cycle. `active=false` uses passive scanning.
+
+Phones often hide their name or rotate their BLE address, and many only
+advertise while an app is actively using Bluetooth. For reliable presence
+checks, prefer a device name or a dedicated beacon that remains stable. A BLE
+name or address is not proof of identity and can be copied by another device.
+
+### Presence events for Router and Schedule Tasks
+
+The bundled `watch_presence.lua` script scans in finite windows and publishes
+`ble_presence` trigger events `device_appeared` and `device_disappeared` via
+`event_publisher`. Start it with `start_presence.lua`, passing one of `name`,
+`name_contains`, or `address`; stop it with `stop_presence.lua`.
+`missing_after_ms` defaults to 15 seconds and debounces disappearance.
+
+Create Router rules that match `source_cap=ble_presence`,
+`event_type=trigger`, and the event key, then attach actions such as
+`run_script`, `send_message`, or a capability call. Schedule Tasks publish
+time-based events; use a Router rule on a schedule event to start or stop the
+presence watcher at a chosen time. The scheduler itself does not execute Lua
+actions.
 
 ## Minimal Advertising Example
 

@@ -228,9 +228,9 @@ static esp_err_t init_timezone(const char *timezone)
     return ESP_OK;
 
 tz_default:
-    assert(setenv("TZ", "CST-8", 1) == 0);
+    assert(setenv("TZ", "EET-2EEST,M3.5.0/3,M10.5.0/4", 1) == 0);
     tzset();
-    ESP_LOGI(TAG, "Timezone set to default: CST-8");
+    ESP_LOGI(TAG, "Timezone set to default: Europe/Riga");
     return ret;
 }
 

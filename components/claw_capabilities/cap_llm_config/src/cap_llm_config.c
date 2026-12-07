@@ -75,19 +75,6 @@ static const cap_llm_preset_t s_presets[] = {
         .image_remote_url_only = "false",
     },
     {
-        .id = "qwen",
-        .backend_type = "openai_compatible",
-        .base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        .auth_type = "bearer",
-        .model = "qwen-plus",
-        .max_tokens_field = "max_tokens",
-        .reasoning_effort = "medium",
-        .default_image_max_bytes = "524288",
-        .supports_tools = "true",
-        .supports_vision = "true",
-        .image_remote_url_only = "false",
-    },
-    {
         .id = "anthropic",
         .backend_type = "anthropic_compatible",
         .base_url = "https://api.anthropic.com/v1",
@@ -107,7 +94,6 @@ static const char *s_usage =
     "/llm status\n"
     "/llm setup deepseek <api_token> [model]\n"
     "/llm setup openai <api_token> [model]\n"
-    "/llm setup qwen <api_token> [model]\n"
     "/llm setup anthropic <api_token> [model]\n"
     "/llm setup custom backend=<backend> url=<base_url> model=<model> token=<api_token>\n"
     "/llm token <api_token>\n"

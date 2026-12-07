@@ -93,6 +93,7 @@ esp_err_t http_server_webim_bind_im(void)
 
 static esp_err_t status_handler(httpd_req_t *req)
 {
+    if (!http_server_auth_require(req)) return ESP_OK;
     cJSON *root = cJSON_CreateObject();
     if (!root) return http_server_webim_error(req, ESP_ERR_NO_MEM);
     cJSON_AddBoolToObject(root, "bound", claw_event_router_channel_is_bound("web"));
@@ -102,6 +103,7 @@ static esp_err_t status_handler(httpd_req_t *req)
 
 static esp_err_t ws_handler(httpd_req_t *req)
 {
+    if (!http_server_auth_require(req)) return ESP_OK;
     if (req->method == HTTP_GET) return ESP_OK;
     httpd_ws_frame_t packet = {0};
     esp_err_t err = httpd_ws_recv_frame(req, &packet, 0);

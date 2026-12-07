@@ -27,7 +27,6 @@ typedef enum {
     CAP_WEB_SEARCH_PROVIDER_NONE = 0,
     CAP_WEB_SEARCH_PROVIDER_BRAVE,
     CAP_WEB_SEARCH_PROVIDER_TAVILY,
-    CAP_WEB_SEARCH_PROVIDER_BOCHA,
 } cap_web_search_provider_t;
 
 typedef struct {
@@ -40,7 +39,6 @@ typedef struct {
 typedef struct {
     char brave_key[CAP_WEB_SEARCH_KEY_SIZE];
     char tavily_key[CAP_WEB_SEARCH_KEY_SIZE];
-    char bocha_key[CAP_WEB_SEARCH_KEY_SIZE];
     cap_web_search_provider_t provider;
 } cap_web_search_state_t;
 
@@ -53,8 +51,6 @@ static const char *cap_web_search_provider_key(void)
         return s_search.brave_key;
     case CAP_WEB_SEARCH_PROVIDER_TAVILY:
         return s_search.tavily_key;
-    case CAP_WEB_SEARCH_PROVIDER_BOCHA:
-        return s_search.bocha_key;
     default:
         return "";
     }
@@ -199,11 +195,10 @@ static char *cap_web_search_build_payload(const char *query)
         return NULL;
     }
 
-    bool bocha = s_search.provider == CAP_WEB_SEARCH_PROVIDER_BOCHA;
     if (cJSON_AddStringToObject(root, "query", query) &&
-            cJSON_AddNumberToObject(root, bocha ? "count" : "max_results", CAP_WEB_SEARCH_RESULT_COUNT) &&
-            cJSON_AddBoolToObject(root, bocha ? "summary" : "include_answer", bocha) &&
-            cJSON_AddStringToObject(root, bocha ? "freshness" : "search_depth", bocha ? "noLimit" : "basic")) {
+            cJSON_AddNumberToObject(root, "max_results", CAP_WEB_SEARCH_RESULT_COUNT) &&
+            cJSON_AddBoolToObject(root, "include_answer", false) &&
+            cJSON_AddStringToObject(root, "search_depth", "basic")) {
         payload = cJSON_PrintUnformatted(root);
     }
     cJSON_Delete(root);
@@ -358,11 +353,10 @@ static esp_err_t cap_web_search_execute(const char *input_json,
     }
     buf.cap = CAP_WEB_SEARCH_BUF_SIZE;
 
-    if (s_search.provider == CAP_WEB_SEARCH_PROVIDER_TAVILY || s_search.provider == CAP_WEB_SEARCH_PROVIDER_BOCHA) {
-        const char *url = s_search.provider == CAP_WEB_SEARCH_PROVIDER_BOCHA ?
-                          "https://api.bochaai.com/v1/web-search" : "https://api.tavily.com/search";
+    if (s_search.provider == CAP_WEB_SEARCH_PROVIDER_TAVILY) {
         char *payload = cap_web_search_build_payload(query->valuestring);
-        err = payload ? cap_web_search_post(url, cap_web_search_provider_key(), payload, &buf) : ESP_ERR_NO_MEM;
+        err = payload ? cap_web_search_post("https://api.tavily.com/search",
+                                            cap_web_search_provider_key(), payload, &buf) : ESP_ERR_NO_MEM;
         free(payload);
     } else {
         char encoded_query[256];
@@ -398,19 +392,6 @@ static esp_err_t cap_web_search_execute(const char *input_json,
 
     if (s_search.provider == CAP_WEB_SEARCH_PROVIDER_TAVILY) {
         cap_web_search_format_results(cJSON_GetObjectItem(root, "results"), "title", "content", NULL, output, output_size);
-    } else if (s_search.provider == CAP_WEB_SEARCH_PROVIDER_BOCHA) {
-        cJSON *code = cJSON_GetObjectItem(root, "code");
-        cJSON *data = cJSON_GetObjectItem(root, "data");
-        cJSON *web = cJSON_GetObjectItem(data, "webPages");
-        cJSON *results = cJSON_GetObjectItem(web, "value");
-        if (!cJSON_IsNumber(code) || code->valueint != 200 || !cJSON_IsObject(data) ||
-                (web && !cJSON_IsArray(results))) {
-            ESP_LOGE(TAG, "Invalid Bocha response, code=%d", cJSON_IsNumber(code) ? code->valueint : -1);
-            snprintf(output, output_size, "Error: Bocha search failed (code=%d)", cJSON_IsNumber(code) ? code->valueint : -1);
-            err = ESP_FAIL;
-        } else {
-            cap_web_search_format_results(results, "name", "summary", "snippet", output, output_size);
-        }
     } else {
         cJSON *web = cJSON_GetObjectItem(root, "web");
         cap_web_search_format_results(cJSON_GetObjectItem(web, "results"), "title", "description", NULL, output, output_size);
@@ -453,9 +434,7 @@ esp_err_t cap_web_search_set_provider(const char *provider)
     if (!provider) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (strcmp(provider, "bocha") == 0) {
-        s_search.provider = CAP_WEB_SEARCH_PROVIDER_BOCHA;
-    } else if (strcmp(provider, "tavily") == 0) {
+    if (strcmp(provider, "tavily") == 0) {
         s_search.provider = CAP_WEB_SEARCH_PROVIDER_TAVILY;
     } else if (strcmp(provider, "brave") == 0) {
         s_search.provider = CAP_WEB_SEARCH_PROVIDER_BRAVE;
@@ -483,14 +462,5 @@ esp_err_t cap_web_search_set_tavily_key(const char *api_key)
     }
 
     strlcpy(s_search.tavily_key, api_key, sizeof(s_search.tavily_key));
-    return ESP_OK;
-}
-
-esp_err_t cap_web_search_set_bocha_key(const char *api_key)
-{
-    if (!api_key || strlen(api_key) >= sizeof(s_search.bocha_key)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    strlcpy(s_search.bocha_key, api_key, sizeof(s_search.bocha_key));
     return ESP_OK;
 }

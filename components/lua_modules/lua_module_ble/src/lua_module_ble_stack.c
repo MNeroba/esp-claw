@@ -116,6 +116,7 @@ static void lua_ble_deinit_enter(lua_ble_deinit_ctx_t *ctx)
 
 static void lua_ble_deinit_stop_advertising(const lua_ble_deinit_ctx_t *ctx)
 {
+    lua_ble_scan_stop_internal();
     if (ctx->advertising && ctx->advertising_requested) {
         lua_ble_event_simple_adv(LUA_BLE_EVENT_ADV_STOPPED, "deinit", 0);
     }

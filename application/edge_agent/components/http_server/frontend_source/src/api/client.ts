@@ -117,6 +117,32 @@ export type StatusInfo = {
   storage_base_path: string;
 };
 
+export type AuthStatus = { configured: boolean; authenticated: boolean };
+
+export function fetchAuthStatus() {
+  return request<AuthStatus>('/api/auth/status', undefined, 'Could not check administrator login');
+}
+
+export function createAdminPassword(password: string, confirmation: string) {
+  return request<{ ok: boolean }>('/api/auth/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password, confirmation }),
+  }, 'Could not create administrator password');
+}
+
+export function loginAdmin(password: string) {
+  return request<{ ok: boolean }>('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  }, 'Could not sign in');
+}
+
+export function logoutAdmin() {
+  return request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }, 'Could not sign out');
+}
+
 export type CapabilityItem = {
   group_id: string;
   display_name: string;

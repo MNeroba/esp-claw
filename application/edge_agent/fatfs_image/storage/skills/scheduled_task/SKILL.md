@@ -65,7 +65,7 @@ Do not retry with changed arguments or run another script in the same turn unles
     },
     "chat_channel": {
       "type": "string",
-      "description": "Required for wake_agent and send_message, for example feishu, weixin, qq, or telegram."
+      "description": "Required for wake_agent and send_message. This firmware build supports telegram."
     },
     "chat_id": {
       "type": "string",
@@ -95,13 +95,13 @@ Do not retry with changed arguments or run another script in the same turn unles
 Send a fixed IM message every day at 17:06:
 
 ```json
-{"path":"{CUR_SKILL_DIR}/scripts/add_scheduled_task.lua","args":{"task_id":"drink_water_reminder","kind":"cron","cron_expr":"6 17 * * *","mode":"send_message","text":"该喝水了","chat_channel":"feishu","chat_id":"ou_xxx","trigger_count":0},"timeout_ms":60000}
+{"path":"{CUR_SKILL_DIR}/scripts/add_scheduled_task.lua","args":{"task_id":"drink_water_reminder","kind":"cron","cron_expr":"6 17 * * *","mode":"send_message","text":"Пора выпить воды.","chat_channel":"telegram","chat_id":"123456789","trigger_count":0},"timeout_ms":60000}
 ```
 
 Wake the agent every day at 17:09:
 
 ```json
-{"path":"{CUR_SKILL_DIR}/scripts/add_scheduled_task.lua","args":{"task_id":"weather_outfit_reminder","kind":"cron","cron_expr":"9 17 * * *","mode":"wake_agent","text":"查询今天的天气，然后根据天气情况告诉我应该穿什么衣服。","chat_channel":"feishu","chat_id":"ou_xxx","trigger_count":0},"timeout_ms":60000}
+{"path":"{CUR_SKILL_DIR}/scripts/add_scheduled_task.lua","args":{"task_id":"weather_outfit_reminder","kind":"cron","cron_expr":"9 17 * * *","mode":"wake_agent","text":"Узнай погоду на сегодня и посоветуй, как одеться.","chat_channel":"telegram","chat_id":"123456789","trigger_count":0},"timeout_ms":60000}
 ```
 
 Run a Lua script every 120 seconds:

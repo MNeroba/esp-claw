@@ -37,7 +37,7 @@ config HTTP_REUSE_MAX_POOL
 
         Rough sizing (each concurrent long-lived HTTPS endpoint may hold one
         pooled client; actual use depends on your code paths):
-        - IM stacks such as QQ or Feishu often need about 1 to 2 clients.
+        - Telegram and other messaging clients often need about 1 to 2 clients.
         - A typical web-search integration often needs about 1 client.
         - A single LLM HTTP client flow often needs about 2 clients.
         If you enable more capabilities in parallel, increase this value only

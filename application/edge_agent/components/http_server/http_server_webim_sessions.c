@@ -79,6 +79,7 @@ static esp_err_t query_number(httpd_req_t *req, const char *key, size_t fallback
 
 static esp_err_t sessions_handler(httpd_req_t *req)
 {
+    if (!http_server_auth_require(req)) return ESP_OK;
     claw_session_info_t *info = calloc(1, sizeof(*info));
     cJSON *result = NULL;
     if (!info) return http_server_webim_error(req, ESP_ERR_NO_MEM);
@@ -136,6 +137,7 @@ static esp_err_t sessions_handler(httpd_req_t *req)
 
 static esp_err_t session_handler(httpd_req_t *req)
 {
+    if (!http_server_auth_require(req)) return ESP_OK;
     const char *path = req->uri + strlen(SESSION_URI) + 1;
     size_t length = strcspn(path, "/?");
     if (length != CLAW_SESSION_PUBLIC_ID_SIZE - 1) return http_server_webim_error(req, ESP_ERR_INVALID_ARG);

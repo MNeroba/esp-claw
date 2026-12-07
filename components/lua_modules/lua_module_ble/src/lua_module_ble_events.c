@@ -179,6 +179,8 @@ static const char *lua_ble_event_type_name(lua_ble_event_type_t type)
         return "notify_complete";
     case LUA_BLE_EVENT_INDICATE_COMPLETE:
         return "indicate_complete";
+    case LUA_BLE_EVENT_SCAN_COMPLETE:
+        return "scan_complete";
     default:
         return "unknown";
     }
@@ -319,6 +321,10 @@ static void lua_ble_event_push_specific_fields(lua_State *L, const lua_ble_event
     case LUA_BLE_EVENT_NOTIFY_COMPLETE:
     case LUA_BLE_EVENT_INDICATE_COMPLETE:
         lua_ble_event_push_tx_complete(L, event);
+        break;
+    case LUA_BLE_EVENT_SCAN_COMPLETE:
+        lua_pushinteger(L, event->error_code);
+        lua_setfield(L, -2, "reason_code");
         break;
     default:
         break;

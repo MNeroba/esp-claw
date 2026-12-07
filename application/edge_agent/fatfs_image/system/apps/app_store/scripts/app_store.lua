@@ -43,17 +43,17 @@ local T = {
         cache_cleared = "Cache cleared", apps_cleared = "Apps cleared", saved = "Settings saved", invalid_url = "Use http(s)://host[:port]",
         clear_failed = "Could not clear data", confirm = "Confirm", size = "Size", ready = "Ready"
     },
-    zh = {
-        preparing = "正在准备应用目录", busy = "任务进行中，请稍候", start_failed = "任务启动失败", connecting = "正在连接服务器", cancelling = "正在取消，请稍候",
-        all = "全部", games = "游戏", tools = "工具", local_apps = "已装",
-        empty = "暂无应用，请点击刷新", local_app = "本地应用", builtin = "内置", installed = "已安装", available = "可安装", peripherals = "外设：",
-        uninstall_hint = "再次点击确认卸载", uninstall_confirm = "确认卸载此应用？应用文件将被删除。", working = "处理中…", protected = "内置 / 当前应用",
-        confirm_uninstall = "确认卸载", uninstall = "卸载应用", install = "安装应用", cancelled = "操作已取消", storage_failed = "存储不足或写入失败",
-        already_installed = "应用已安装，请刷新", allowlist = "请将服务器加入 HTTP 白名单", failed = "操作失败，请检查网络",
-        app_store = "应用商店", settings = "设置", installed_done = "安装完成，请从桌面启动", done = "操作完成", language = "语言",
-        server = "服务器 URL", save = "保存更改", clear_cache = "清空缓存", clear_apps = "清空应用", confirm_cache = "再次点击清空缓存",
-        confirm_apps = "再次点击清空应用", cache_cleared = "缓存已清空", apps_cleared = "应用已清空", saved = "设置已保存",
-        invalid_url = "请输入 http(s)://主机[:端口]", clear_failed = "清理失败", confirm = "确认", size = "大小", ready = "就绪"
+    ru = {
+        preparing = "Подготовка каталога приложений", busy = "Задача выполняется. Подождите.", start_failed = "Не удалось запустить задачу", connecting = "Подключение к серверу", cancelling = "Отмена. Подождите.",
+        all = "Все", games = "Игры", tools = "Инструменты", local_apps = "Локальные",
+        empty = "Приложений пока нет. Нажмите «Обновить».", local_app = "Локальное приложение", builtin = "Встроенное", installed = "Установлено", available = "Доступно", peripherals = "Периферия: ",
+        uninstall_hint = "Нажмите ещё раз для удаления", uninstall_confirm = "Удалить это приложение? Его файлы будут удалены.", working = "Выполняется…", protected = "Встроенное / текущее приложение",
+        confirm_uninstall = "Подтвердить удаление", uninstall = "Удалить приложение", install = "Установить приложение", cancelled = "Операция отменена", storage_failed = "Недостаточно места или ошибка записи",
+        already_installed = "Приложение установлено. Нажмите «Обновить».", allowlist = "Добавьте сервер в список разрешённых HTTP-адресов", failed = "Не удалось выполнить. Проверьте сеть.",
+        app_store = "Магазин приложений", settings = "Настройки", installed_done = "Установлено. Запустите приложение через Launcher.", done = "Готово", language = "Язык",
+        server = "Адрес сервера", save = "Сохранить изменения", clear_cache = "Очистить кэш", clear_apps = "Удалить приложения", confirm_cache = "Нажмите ещё раз для очистки кэша",
+        confirm_apps = "Нажмите ещё раз для удаления приложений", cache_cleared = "Кэш очищен", apps_cleared = "Приложения удалены", saved = "Настройки сохранены",
+        invalid_url = "Укажите http(s)://хост[:порт]", clear_failed = "Не удалось очистить данные", confirm = "Подтвердить", size = "Размер", ready = "Готово"
     }
 }
 
@@ -81,7 +81,7 @@ local function load_settings()
     else
         print("[AppStore] load settings: " .. tostring(raw))
     end
-    language = value.language == "zh" and "zh" or "en"
+    language = value.language == "ru" and "ru" or "en"
     server = normalize_server(value.server) or default_server
     server_draft, notice = server, t("preparing")
 end
@@ -389,8 +389,8 @@ local function render_settings(parent, x, y, w, h)
     local inner_w, cursor = view_w - M.pad * 2, M.pad
     label(form, t("language"), M.pad, cursor, inner_w, M.text_h, C.muted)
     cursor = cursor + M.text_h + M.gap
-    local language_select = lvgl.dropdown(form, { x = M.pad, y = cursor, w = inner_w, h = M.button_h, options = { "English", "中文" }, selected = language == "zh" and 2 or 1, font = font, bg_color = C.surface, text_color = C.text, border_color = C.line, border_width = 1, radius = M.radius })
-    language_select:on("value_changed", function() change_language(language_select:get_value() == 2 and "zh" or "en") end)
+    local language_select = lvgl.dropdown(form, { x = M.pad, y = cursor, w = inner_w, h = M.button_h, options = { "English", "Русский" }, selected = language == "ru" and 2 or 1, font = font, bg_color = C.surface, text_color = C.text, border_color = C.line, border_width = 1, radius = M.radius })
+    language_select:on("value_changed", function() change_language(language_select:get_value() == 2 and "ru" or "en") end)
     cursor = cursor + M.button_h + M.gap * 2
     label(form, t("server"), M.pad, cursor, inner_w, M.text_h, C.muted)
     cursor = cursor + M.text_h + M.gap

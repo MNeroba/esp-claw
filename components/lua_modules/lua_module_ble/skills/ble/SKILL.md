@@ -10,7 +10,7 @@
 }
 ---
 
-# BLE Skill (lua_module_ble · Phase 1C)
+# BLE Skill (lua_module_ble)
 
 This skill describes how an Agent can control the BLE module on ESP-Claw via
 Lua scripts. The module is a thin ESP-IDF NimBLE adapter; it does not depend on
@@ -33,8 +33,10 @@ LuatOS, Arduino, or any intermediate framework.
   `ble.stats({ char = ... })`
 - Server-initiated `ble.notify()` / `ble.indicate()` using stable `conn_index`
 - SMP configuration via `ble.smp_config(opts)` before `ble.init()`
+- Legacy Observer scanning with a bounded recent-device cache
+- BLE presence scripts that publish appearance/disappearance triggers to Router
 
-**Not in Phase 1:** Central / scanning / GATT Client, passkey / numeric
+**Not supported:** Central connections / GATT Client, passkey / numeric
 comparison Lua callbacks, bond-management Lua APIs, BLE 5.x extended
 advertising.
 
@@ -93,6 +95,27 @@ lua --run --path builtin/skills/ble/scripts/stop_ble.lua
 
 All functions that can fail return `true` on success or `nil, "error_code"` on
 failure (recoverable errors). Parameter type errors raise `luaL_error`.
+
+### Scanning and presence
+
+- `ble.scan_start({ duration_ms, active, filter_duplicates, interval_ms, window_ms })`
+  starts legacy scanning. A duration of `0` means scan until stopped.
+- `ble.scan_stop()` stops discovery; `ble.scan_clear()` clears the cache.
+- `ble.scan_results({ max_age_ms })` returns cached device rows with
+  `address`, `address_type`, `name`, `rssi`, `event_type`, and `age_ms`.
+- `ble.stats().scanning` reports whether discovery is active.
+- `scan_complete` is delivered through `ble.on_event` / `ble.process_events`.
+
+The cache is bounded to 32 addresses. Phone names can be hidden and private
+addresses rotate. A BLE name/address can be spoofed, so do not use BLE presence
+as the only authorization check for sensitive actions.
+
+For Router integration use `scripts/start_presence.lua` with one of
+`name`, `name_contains`, or `address`, then match events from
+`source_cap=ble_presence` with `event_key=device_appeared` or
+`device_disappeared`. `scripts/stop_presence.lua` stops the job and tears down
+the BLE stack. Schedule Tasks can publish a time event that a Router rule uses
+to start or stop the watcher.
 
 ### `ble.init() → true | nil, err`
 

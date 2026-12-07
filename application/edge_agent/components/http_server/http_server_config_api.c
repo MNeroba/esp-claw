@@ -297,6 +297,7 @@ static esp_err_t emit_config(httpd_req_t *req,
 
 static esp_err_t config_get_handler(httpd_req_t *req)
 {
+    if (!http_server_auth_require(req)) return ESP_OK;
     http_server_ctx_t *ctx = http_server_ctx();
     app_config_t *config = NULL;
     esp_err_t err;
@@ -378,6 +379,7 @@ static esp_err_t config_get_handler(httpd_req_t *req)
 
 static esp_err_t config_post_handler(httpd_req_t *req)
 {
+    if (!http_server_auth_require(req)) return ESP_OK;
     http_server_ctx_t *ctx = http_server_ctx();
     app_config_t *config = NULL;
     esp_err_t err;

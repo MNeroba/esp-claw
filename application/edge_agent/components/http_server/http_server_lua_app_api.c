@@ -9,11 +9,13 @@
 
 static esp_err_t lua_static_handler(httpd_req_t *req)
 {
+    if (!http_server_auth_require(req)) return ESP_OK;
     return lua_module_http_server_handle_static(req);
 }
 
 static esp_err_t lua_api_handler(httpd_req_t *req)
 {
+    if (!http_server_auth_require(req)) return ESP_OK;
     return lua_module_http_server_handle_api(req);
 }
 

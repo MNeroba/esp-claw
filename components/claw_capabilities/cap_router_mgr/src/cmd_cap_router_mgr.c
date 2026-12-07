@@ -461,7 +461,7 @@ void register_cap_router_mgr(void)
         " router --update-rule-json '{...}'\n"
         " router --delete-rule sample-id\n"
         " router --reload\n"
-        " router --emit-message --source-cap qq_gateway --channel qq --chat-id 123 --text hello\n",
+        " router --emit-message --source-cap tg_gateway --channel telegram --chat-id 123456789 --text hello\n",
         .func = event_router_func,
         .argtable = &router_args,
     };

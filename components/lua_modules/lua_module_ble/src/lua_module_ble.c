@@ -67,6 +67,8 @@ static int lua_ble_stats(lua_State *L)
     lua_setfield(L, -2, "adv_requested");
     lua_pushboolean(L, s_advertising);
     lua_setfield(L, -2, "adv_active");
+    lua_pushboolean(L, s_ble_rt.scanning);
+    lua_setfield(L, -2, "scanning");
     lua_pushinteger(L, s_event_dropped);
     lua_setfield(L, -2, "event_dropped");
 
@@ -144,6 +146,14 @@ int luaopen_ble(lua_State *L)
     lua_setfield(L, -2, "adv_start");
     lua_pushcfunction(L, lua_ble_adv_stop);
     lua_setfield(L, -2, "adv_stop");
+    lua_pushcfunction(L, lua_ble_scan_start);
+    lua_setfield(L, -2, "scan_start");
+    lua_pushcfunction(L, lua_ble_scan_stop);
+    lua_setfield(L, -2, "scan_stop");
+    lua_pushcfunction(L, lua_ble_scan_clear);
+    lua_setfield(L, -2, "scan_clear");
+    lua_pushcfunction(L, lua_ble_scan_results);
+    lua_setfield(L, -2, "scan_results");
     lua_pushcfunction(L, lua_ble_disconnect);
     lua_setfield(L, -2, "disconnect");
     lua_pushcfunction(L, lua_ble_on_event);

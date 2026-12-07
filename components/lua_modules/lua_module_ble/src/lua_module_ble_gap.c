@@ -1044,6 +1044,8 @@ static int lua_ble_handle_gap_mtu(struct ble_gap_event *event)
 }
 
 static const lua_ble_gap_event_handler_entry_t s_gap_event_handlers[] = {
+    { BLE_GAP_EVENT_DISC, lua_ble_handle_gap_disc },
+    { BLE_GAP_EVENT_DISC_COMPLETE, lua_ble_handle_gap_disc },
     { BLE_GAP_EVENT_CONNECT, lua_ble_handle_gap_connect },
     { BLE_GAP_EVENT_DISCONNECT, lua_ble_handle_gap_disconnect },
     { BLE_GAP_EVENT_ADV_COMPLETE, lua_ble_handle_gap_adv_complete },

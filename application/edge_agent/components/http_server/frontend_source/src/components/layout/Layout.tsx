@@ -8,6 +8,7 @@ import { confirmTabSwitch, type TabId } from '../../state/dirty';
 type LayoutProps = {
   currentTab: TabId;
   onSelectTab: (id: TabId) => void;
+  onLogout: () => void;
   children: JSX.Element;
 };
 
@@ -98,7 +99,18 @@ export const Layout: Component<LayoutProps> = (props) => {
               </svg>
             </button>
           }
-          slot={() => <LanguageSwitcher />}
+          slot={() => (
+            <>
+              <LanguageSwitcher />
+              <button
+                type="button"
+                class="px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs text-[var(--color-text-secondary)] hover:bg-white/5 hover:text-[var(--color-text-primary)] transition"
+                onClick={props.onLogout}
+              >
+                {t('authLogout')}
+              </button>
+            </>
+          )}
         />
         <main class="flex-1 overflow-auto">
           <div class="max-w-5xl mx-auto w-full p-4 sm:p-6">{props.children}</div>

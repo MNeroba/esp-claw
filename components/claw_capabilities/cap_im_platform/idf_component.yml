@@ -3,4 +3,3 @@ dependencies:
     path: ../../claw_modules/claw_utils
   cap_skill_mgr:
     path: ../cap_skill_mgr
-  espressif/esp_websocket_client: "^1.4.0"

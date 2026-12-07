@@ -1,8 +1,16 @@
 import { createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount, Show, Suspense } from 'solid-js';
 import type { Component } from 'solid-js';
 
-import { fetchStatus, restartDevice } from './api/client';
+import {
+  createAdminPassword,
+  fetchAuthStatus,
+  fetchStatus,
+  loginAdmin,
+  logoutAdmin,
+  restartDevice,
+} from './api/client';
 import { Layout } from './components/layout/Layout';
+import { AuthPage } from './pages/AuthPage';
 import { LEAF_IDS } from './components/layout/Sidebar';
 import { RestartOverlay, type RestartOverlayState } from './components/system/RestartOverlay';
 import { ConnectionOverlay } from './components/system/ConnectionOverlay';
@@ -68,6 +76,11 @@ function readTabFromHash(): RouteId {
 
 const App: Component = () => {
   const statusReady = createMemo(() => appStatus() !== null);
+  const [authReady, setAuthReady] = createSignal(false);
+  const [authConfigured, setAuthConfigured] = createSignal(false);
+  const [authAuthenticated, setAuthAuthenticated] = createSignal(false);
+  const [authBusy, setAuthBusy] = createSignal(false);
+  const [authError, setAuthError] = createSignal('');
   const [currentTab, setCurrentTab] = createSignal<RouteId>(readTabFromHash());
   const [restartOverlay, setRestartOverlay] = createSignal<RestartOverlayState>({
     open: false,
@@ -80,6 +93,52 @@ const App: Component = () => {
   let restartTarget: TabId | null = null;
   let restartReloadOnSuccess = false;
   let restartActive = false;
+
+  const refreshAuthStatus = async () => {
+    try {
+      const state = await fetchAuthStatus();
+      setAuthConfigured(state.configured);
+      setAuthAuthenticated(state.authenticated);
+      setAuthReady(true);
+      setAuthError('');
+      return state;
+    } catch (error) {
+      setAuthReady(true);
+      setAuthError((error as Error).message || (t('authUnavailable') as string));
+      return null;
+    }
+  };
+
+  const handleAuthSubmit = async (password: string, confirmation: string) => {
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      if (!authConfigured()) {
+        await createAdminPassword(password, confirmation);
+        const state = await refreshAuthStatus();
+        if (!state?.configured) throw new Error(t('authSetupFailed') as string);
+        setAuthConfigured(true);
+        return;
+      }
+      await loginAdmin(password);
+      const state = await refreshAuthStatus();
+      if (!state?.authenticated) throw new Error(t('authLoginFailed') as string);
+      await reloadStatus();
+    } catch (error) {
+      setAuthError((error as Error).message || (t('authLoginFailed') as string));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logoutAdmin();
+    } finally {
+      setAuthAuthenticated(false);
+      setAuthError('');
+    }
+  };
 
   const clearRestartFlow = () => {
     restartActive = false;
@@ -112,10 +171,12 @@ const App: Component = () => {
 
   onMount(() => {
     window.addEventListener('hashchange', onHashChange);
-    const poll = () => {
-      if (!document.hidden) void reloadStatus().catch(() => undefined);
+    const poll = async () => {
+      if (document.hidden) return;
+      const auth = await refreshAuthStatus();
+      if (auth?.authenticated) void reloadStatus().catch(() => undefined);
     };
-    poll();
+    void poll();
     const timer = window.setInterval(poll, 5000);
     document.addEventListener('visibilitychange', poll);
     onCleanup(() => {
@@ -137,8 +198,8 @@ const App: Component = () => {
     setCurrentTab(next);
   };
 
-  createEffect(on([configGeneration, statusReady], () => {
-    if (statusReady()) void bootstrap();
+  createEffect(on([configGeneration, statusReady, authAuthenticated], () => {
+    if (authAuthenticated() && statusReady()) void bootstrap();
   }));
 
   const bootstrap = async () => {
@@ -242,32 +303,49 @@ const App: Component = () => {
 
   return (
     <>
-      <Show when={deviceConnected() && configSyncError()}>
-        <Banner kind="error" class="m-4">
-          {t('configSyncFailed')}
-          <Button
-            class="ml-3"
-            onClick={() =>
-              void reloadStatus()
-                .then(() => invalidateConfig())
-                .catch(() => undefined)
-            }
-          >
-            {t('configReload')}
-          </Button>
-        </Banner>
-      </Show>
-      <Show when={appStatus()}>
-        <Show when={configGeneration() + 1} keyed>
-          {(_generation) => (
-            <fieldset
-              class="min-w-0 border-0 m-0 p-0"
-              disabled={!deviceConnected() || configSyncError()}
+      <Show
+        when={authReady() && authAuthenticated()}
+        fallback={
+          <AuthPage
+            ready={authReady()}
+            configured={authConfigured()}
+            error={authError()}
+            busy={authBusy()}
+            onSubmit={handleAuthSubmit}
+            onRetry={() => void refreshAuthStatus()}
+          />
+        }
+      >
+        <Show when={deviceConnected() && configSyncError()}>
+          <Banner kind="error" class="m-4">
+            {t('configSyncFailed')}
+            <Button
+              class="ml-3"
+              onClick={() =>
+                void reloadStatus()
+                  .then(() => invalidateConfig())
+                  .catch(() => undefined)
+              }
             >
-              <Show
-                when={currentTab() === 'start'}
-                fallback={
-                  <Layout currentTab={currentTab() as TabId} onSelectTab={handleSelectTab}>
+              {t('configReload')}
+            </Button>
+          </Banner>
+        </Show>
+        <Show when={appStatus()}>
+          <Show when={configGeneration() + 1} keyed>
+            {(_generation) => (
+              <fieldset
+                class="min-w-0 border-0 m-0 p-0"
+                disabled={!deviceConnected() || configSyncError()}
+              >
+                <Show
+                  when={currentTab() === 'start'}
+                  fallback={
+                    <Layout
+                      currentTab={currentTab() as TabId}
+                      onSelectTab={handleSelectTab}
+                      onLogout={() => void handleLogout()}
+                    >
                     <Suspense
                       fallback={
                         <div class="p-6 text-[var(--color-text-muted)]">{t('statusLoading')}</div>
@@ -324,27 +402,28 @@ const App: Component = () => {
                         <FilesPage />
                       </Show>
                     </Suspense>
-                  </Layout>
-                }
-              >
-                <Suspense
-                  fallback={
-                    <div class="p-6 text-[var(--color-text-muted)]">{t('statusLoading')}</div>
+                    </Layout>
                   }
                 >
-                  <SetupWizardPage
-                    onRestartRequest={(targetTab) => void handleRestartRequest({ targetTab })}
-                  />
-                </Suspense>
-              </Show>
-            </fieldset>
-          )}
+                  <Suspense
+                    fallback={
+                      <div class="p-6 text-[var(--color-text-muted)]">{t('statusLoading')}</div>
+                    }
+                  >
+                    <SetupWizardPage
+                      onRestartRequest={(targetTab) => void handleRestartRequest({ targetTab })}
+                    />
+                  </Suspense>
+                </Show>
+              </fieldset>
+            )}
+          </Show>
         </Show>
+        <Show when={!deviceConnected() && !restartOverlay().open}>
+          <ConnectionOverlay />
+        </Show>
+        <RestartOverlay state={restartOverlay()} onClose={closeRestartOverlay} />
       </Show>
-      <Show when={!deviceConnected() && !restartOverlay().open}>
-        <ConnectionOverlay />
-      </Show>
-      <RestartOverlay state={restartOverlay()} onClose={closeRestartOverlay} />
       <ToastViewport />
     </>
   );

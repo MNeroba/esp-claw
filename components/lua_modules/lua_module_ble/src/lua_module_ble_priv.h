@@ -55,6 +55,8 @@
 #define LUA_BLE_MAX_CONNECTIONS 3
 #define LUA_BLE_EVENT_QUEUE_LEN 32
 #define LUA_BLE_PROCESS_EVENTS_MAX 8
+#define LUA_BLE_SCAN_CACHE_MAX 32
+#define LUA_BLE_SCAN_NAME_MAX 31
 #define LUA_BLE_DEFAULT_MTU 64
 #define LUA_BLE_MAX_MTU 517
 #define LUA_BLE_DEINIT_DISCONNECT_TIMEOUT_MS 3000
@@ -104,6 +106,17 @@ typedef struct {
     uint8_t scan_rsp_len;
 } lua_ble_adv_config_t;
 
+/* Most recent legacy advertising report for a discovered BLE address. */
+typedef struct {
+    bool used;
+    uint8_t addr_type;
+    uint8_t addr[6];
+    int8_t rssi;
+    uint8_t event_type;
+    char name[LUA_BLE_SCAN_NAME_MAX + 1];
+    int64_t last_seen_us;
+} lua_ble_scan_entry_t;
+
 /* Policy when NimBLE reports repeat pairing for an already-bonded peer. */
 typedef enum {
     LUA_BLE_SMP_REPEAT_PAIRING_IGNORE,       /* Reject the new pairing attempt */
@@ -139,6 +152,7 @@ typedef struct {
     bool advertising;                  /* Cached advertising-active state updated by start/stop/GAP callbacks */
     bool advertising_requested;        /* User wants adv running (survives temporary stop) */
     bool advertising_paused_for_connection_full; /* Adv paused because conn slots are full */
+    bool scanning;                    /* Legacy discovery procedure active */
     bool draining;                     /* deinit in progress; used to mark teardown-related disconnect events */
     bool stack_unrecoverable;          /* Host stop timed out; reboot required before using BLE again */
     uint8_t own_addr_type;
@@ -148,6 +162,7 @@ typedef struct {
     lua_ble_notify_subscription_t notify_subscriptions[LUA_BLE_NOTIFY_SUBSCRIPTION_MAX];
     char adv_name[LUA_BLE_ADV_NAME_MAX + 1]; /* Last GAP device name / default adv name */
     lua_ble_adv_config_t adv_config;
+    lua_ble_scan_entry_t scan_cache[LUA_BLE_SCAN_CACHE_MAX];
 } lua_ble_runtime_t;
 
 /* Event types delivered to Lua via ble.on_event / ble.process_events. */
@@ -163,6 +178,7 @@ typedef enum {
     LUA_BLE_EVENT_GATTS_WRITE,
     LUA_BLE_EVENT_NOTIFY_COMPLETE,
     LUA_BLE_EVENT_INDICATE_COMPLETE,
+    LUA_BLE_EVENT_SCAN_COMPLETE,
 } lua_ble_event_type_t;
 
 /* Queued event payload; only fields relevant to type are populated. */
@@ -332,6 +348,12 @@ int lua_ble_init(lua_State *L);
 
 /** @brief Lua API: ble.deinit() - drain events, disconnect, stop host. */
 int lua_ble_deinit(lua_State *L);
+int lua_ble_scan_start(lua_State *L);
+int lua_ble_scan_stop(lua_State *L);
+int lua_ble_scan_clear(lua_State *L);
+int lua_ble_scan_results(lua_State *L);
+int lua_ble_handle_gap_disc(struct ble_gap_event *event);
+void lua_ble_scan_stop_internal(void);
 
 /** @brief Lua API: ble.set_name(name). */
 int lua_ble_set_name(lua_State *L);

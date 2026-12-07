@@ -33,6 +33,23 @@ export const en = {
   chatAttachRemove: 'Remove attachment',
 
   docTitle: 'ESP-Claw Settings',
+  authSetupTitle: 'Create administrator password',
+  authSetupDescription: 'Create a password to protect the device settings and files. The rest of the interface stays locked until setup is complete.',
+  authLoginTitle: 'Administrator sign in',
+  authLoginDescription: 'Enter the administrator password to open device settings.',
+  authPassword: 'Password',
+  authPasswordConfirm: 'Confirm password',
+  authPasswordHint: 'Use at least 12 characters. The device stores a salted password hash in NVS.',
+  authPasswordLength: 'Use a password with at least 12 characters.',
+  authPasswordMismatch: 'The passwords do not match.',
+  authCreateButton: 'Create password',
+  authLoginButton: 'Sign in',
+  authLogout: 'Sign out',
+  authWorking: 'Please wait…',
+  authChecking: 'Checking device access…',
+  authUnavailable: 'Could not reach the device. Check the connection and retry.',
+  authSetupFailed: 'Administrator setup did not complete.',
+  authLoginFailed: 'Sign in did not complete.',
   pageTitle: 'Device Settings',
   pageSubtitle: 'View system operation basic information and status',
 
@@ -256,9 +273,9 @@ export const en = {
 
   sectionAdvanced: 'Advanced Settings',
   timezone: 'Timezone',
-  timezonePlaceholder: 'e.g. CST-8 (Beijing) or UTC0',
+  timezonePlaceholder: 'e.g. EET-2EEST,M3.5.0/3,M10.5.0/4 (Riga) or UTC0',
   timezoneHelp:
-    "POSIX TZ string only. The sign is INVERTED relative to common UTC notation: Beijing (UTC+8) must be written as 'CST-8'; New York (UTC-5) is 'EST5'. Names like 'Asia/Shanghai' will NOT work — please convert manually.",
+    "Use a POSIX TZ string. The offset sign is opposite to UTC notation: Riga standard time (UTC+2) is 'EET-2'; New York (UTC−5) is 'EST5'. IANA names such as 'Europe/Riga' are not supported.",
 
   memoryTitle: 'Memory Files',
   memoryDescription: 'Manage the device memory files.',

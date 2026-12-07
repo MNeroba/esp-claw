@@ -12,6 +12,7 @@ if(CONFIG_APP_CLAW_LUA_MODULE_BLE)
         "src/lua_module_ble_gap.c"
         "src/lua_module_ble_gatts.c"
         "src/lua_module_ble_smp.c"
+        "src/lua_module_ble_scan.c"
         "src/lua_module_ble_stack.c"
         "src/lua_module_ble_utils.c"
     )

@@ -1,6 +1,6 @@
 -- IM send capability demo.
 -- Supported args:
---   channel:     qq | telegram | tg | feishu | wechat | web | local, defaults to "qq"
+--   channel:     telegram | tg | web | local, defaults to "telegram"
 --   chat_id:     target chat id
 --   text:        optional text message
 --   message:     optional text message, used when text is missing
@@ -14,12 +14,6 @@ local capability = require("capability")
 local a = type(args) == "table" and args or {}
 
 local CHANNELS = {
-    qq = {
-        context_channel = "qq",
-        text = "qq_send_message",
-        image = "qq_send_image",
-        file = "qq_send_file",
-    },
     telegram = {
         context_channel = "telegram",
         text = "tg_send_message",
@@ -31,17 +25,6 @@ local CHANNELS = {
         text = "tg_send_message",
         image = "tg_send_image",
         file = "tg_send_file",
-    },
-    feishu = {
-        context_channel = "feishu",
-        text = "feishu_send_message",
-        image = "feishu_send_image",
-        file = "feishu_send_file",
-    },
-    wechat = {
-        context_channel = "wechat",
-        text = "wechat_send_message",
-        image = "wechat_send_image",
     },
     web = {
         context_channel = "web",
@@ -119,7 +102,7 @@ local function media_payload(chat_id, path, caption)
 end
 
 local function run()
-    local channel = normalize_channel(string_arg("channel", "qq"))
+    local channel = normalize_channel(string_arg("channel", "telegram"))
     local config = CHANNELS[channel]
     local opts
     local chat_id

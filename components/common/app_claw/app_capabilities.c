@@ -18,17 +18,8 @@
 #if CONFIG_APP_CLAW_CAP_FILES
 #include "cap_files.h"
 #endif
-#if CONFIG_APP_CLAW_CAP_IM_FEISHU
-#include "cap_im_feishu.h"
-#endif
-#if CONFIG_APP_CLAW_CAP_IM_QQ
-#include "cap_im_qq.h"
-#endif
 #if CONFIG_APP_CLAW_CAP_IM_TG
 #include "cap_im_tg.h"
-#endif
-#if CONFIG_APP_CLAW_CAP_IM_WECHAT
-#include "cap_im_wechat.h"
 #endif
 #if CONFIG_APP_CLAW_CAP_IM_LOCAL
 #include "cap_im_local.h"
@@ -434,76 +425,6 @@ static esp_err_t app_cap_register_files(const app_claw_config_t *config,
 }
 #endif
 
-#if CONFIG_APP_CLAW_CAP_IM_QQ
-static esp_err_t app_cap_prepare_im_qq(const app_claw_config_t *config,
-                                       const app_claw_storage_paths_t *paths)
-{
-    (void)config;
-    (void)paths;
-    return ESP_OK;
-}
-
-static esp_err_t app_cap_register_im_qq(const app_claw_config_t *config,
-                                        const app_claw_storage_paths_t *paths)
-{
-    ESP_RETURN_ON_ERROR(cap_im_qq_register_group(),
-                        TAG,
-                        "Failed to register QQ group");
-
-    ESP_RETURN_ON_ERROR(cap_im_qq_set_attachment_config(&(cap_im_qq_attachment_config_t) {
-                            .storage_root_dir = paths->im_attachment_root,
-                            .max_inbound_file_bytes = APP_IM_ATTACHMENT_MAX_BYTES,
-                            .enable_inbound_attachments = true,
-                        }),
-                        TAG, "Failed to set QQ attachment config");
-
-    if (config->qq_app_id[0] && config->qq_app_secret[0]) {
-        ESP_RETURN_ON_ERROR(cap_im_qq_set_credentials(config->qq_app_id, config->qq_app_secret),
-                            TAG, "Failed to set QQ credentials");
-    }
-
-    int msg_type = 0;
-    if (config->qq_msg_type[0]) {
-        msg_type = atoi(config->qq_msg_type);
-    }
-    cap_im_qq_set_msg_type(msg_type);
-
-    return ESP_OK;
-}
-#endif
-
-#if CONFIG_APP_CLAW_CAP_IM_FEISHU
-static esp_err_t app_cap_prepare_im_feishu(const app_claw_config_t *config,
-                                           const app_claw_storage_paths_t *paths)
-{
-    (void)config;
-    (void)paths;
-    return ESP_OK;
-}
-
-static esp_err_t app_cap_register_im_feishu(const app_claw_config_t *config,
-                                            const app_claw_storage_paths_t *paths)
-{
-    ESP_RETURN_ON_ERROR(cap_im_feishu_register_group(),
-                        TAG, "Failed to register Feishu group");
-
-    ESP_RETURN_ON_ERROR(cap_im_feishu_set_attachment_config(&(cap_im_feishu_attachment_config_t) {
-                            .storage_root_dir = paths->im_attachment_root,
-                            .max_inbound_file_bytes = APP_IM_ATTACHMENT_MAX_BYTES,
-                            .enable_inbound_attachments = true,
-                        }),
-                        TAG, "Failed to set Feishu attachment config");
-
-    if (config->feishu_app_id[0] && config->feishu_app_secret[0]) {
-        ESP_RETURN_ON_ERROR(cap_im_feishu_set_credentials(config->feishu_app_id,
-                                                          config->feishu_app_secret),
-                            TAG, "Failed to set Feishu credentials");
-    }
-
-    return ESP_OK;
-}
-#endif
-
 #if CONFIG_APP_CLAW_CAP_IM_TG
 static esp_err_t app_cap_prepare_im_tg(const app_claw_config_t *config,
                                        const app_claw_storage_paths_t *paths)
@@ -539,39 +460,6 @@ static esp_err_t app_cap_register_im_tg(const app_claw_config_t *config,
     }
 
     return ESP_OK;
-}
-#endif
-
-#if CONFIG_APP_CLAW_CAP_IM_WECHAT
-static esp_err_t app_cap_prepare_im_wechat(const app_claw_config_t *config,
-                                           const app_claw_storage_paths_t *paths)
-{
-    ESP_RETURN_ON_ERROR(cap_im_wechat_set_attachment_config(&(cap_im_wechat_attachment_config_t) {
-                            .storage_root_dir = paths->im_attachment_root,
-                            .max_inbound_file_bytes = APP_IM_ATTACHMENT_MAX_BYTES,
-                            .enable_inbound_attachments = true,
-                        }),
-                        TAG, "Failed to set WeChat attachment config");
-
-    if (config->wechat_token[0] && config->wechat_base_url[0]) {
-        ESP_RETURN_ON_ERROR(cap_im_wechat_set_client_config(&(cap_im_wechat_client_config_t) {
-                                .token = config->wechat_token,
-                                .base_url = config->wechat_base_url,
-                                .cdn_base_url = config->wechat_cdn_base_url,
-                                .account_id = config->wechat_account_id,
-                            }),
-                            TAG, "Failed to set WeChat client config");
-    }
-
-    return ESP_OK;
-}
-
-static esp_err_t app_cap_register_im_wechat(const app_claw_config_t *config,
-                                            const app_claw_storage_paths_t *paths)
-{
-    (void)config;
-    (void)paths;
-    return cap_im_wechat_register_group();
 }
 #endif
 
@@ -712,8 +600,6 @@ static esp_err_t app_cap_prepare_web_search(const app_claw_config_t *config,
     (void)paths;
 
     ESP_RETURN_ON_ERROR(cap_web_search_set_provider(config->search_provider), TAG, "Invalid search provider");
-    ESP_RETURN_ON_ERROR(cap_web_search_set_bocha_key(config->search_bocha_key), TAG, "Failed to set Bocha search key");
-
     ESP_RETURN_ON_ERROR(cap_web_search_set_brave_key(config->search_brave_key), TAG, "Failed to set Brave search key");
     ESP_RETURN_ON_ERROR(cap_web_search_set_tavily_key(config->search_tavily_key), TAG, "Failed to set Tavily search key");
 
@@ -763,17 +649,8 @@ static const app_capability_group_entry_t s_capability_group_entries[] = {
 #if CONFIG_APP_CLAW_CAP_AGENT_MGR
     { "cap_agent_mgr", "Agent Manager", "Register agent manager cap", true, NULL, app_cap_register_agent_mgr },
 #endif
-#if CONFIG_APP_CLAW_CAP_IM_QQ
-    { "cap_im_qq", "QQ", "Register QQ cap", false, app_cap_prepare_im_qq, app_cap_register_im_qq },
-#endif
-#if CONFIG_APP_CLAW_CAP_IM_FEISHU
-    { "cap_im_feishu", "Feishu", "Register Feishu cap", false, app_cap_prepare_im_feishu, app_cap_register_im_feishu },
-#endif
 #if CONFIG_APP_CLAW_CAP_IM_TG
     { "cap_im_tg", "Telegram", "Register Telegram cap", false, app_cap_prepare_im_tg, app_cap_register_im_tg },
-#endif
-#if CONFIG_APP_CLAW_CAP_IM_WECHAT
-    { "cap_im_wechat", "WeChat", "Register WeChat cap", false, app_cap_prepare_im_wechat, app_cap_register_im_wechat },
 #endif
 #if CONFIG_APP_CLAW_CAP_IM_LOCAL
     { "cap_im_local", "Local IM", "Register local / Web IM cap", false, app_cap_prepare_im_local, app_cap_register_im_local },
@@ -820,17 +697,8 @@ static const app_capability_group_info_t s_capability_group_infos[] = {
 #if CONFIG_APP_CLAW_CAP_AGENT_MGR
     { "cap_agent_mgr", "Agent Manager", true },
 #endif
-#if CONFIG_APP_CLAW_CAP_IM_QQ
-    { "cap_im_qq", "QQ", false },
-#endif
-#if CONFIG_APP_CLAW_CAP_IM_FEISHU
-    { "cap_im_feishu", "Feishu", false },
-#endif
 #if CONFIG_APP_CLAW_CAP_IM_TG
     { "cap_im_tg", "Telegram", false },
-#endif
-#if CONFIG_APP_CLAW_CAP_IM_WECHAT
-    { "cap_im_wechat", "WeChat", false },
 #endif
 #if CONFIG_APP_CLAW_CAP_IM_LOCAL
     { "cap_im_local", "Local IM", false },

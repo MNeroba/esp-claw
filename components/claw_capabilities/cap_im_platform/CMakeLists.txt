@@ -1,32 +1,8 @@
 set(srcs
     "src/cap_im_attachment.c"
-    "src/cap_im_platform.c"
+    "src/cap_im_tg.c"
+    "src/cap_im_tg_commands.c"
 )
-
-if(CONFIG_APP_CLAW_CAP_IM_FEISHU)
-    list(APPEND srcs
-        "src/cap_im_feishu.c"
-    )
-endif()
-
-if(CONFIG_APP_CLAW_CAP_IM_QQ)
-    list(APPEND srcs
-        "src/cap_im_qq.c"
-    )
-endif()
-
-if(CONFIG_APP_CLAW_CAP_IM_TG)
-    list(APPEND srcs
-        "src/cap_im_tg.c"
-        "src/cap_im_tg_commands.c"
-    )
-endif()
-
-if(CONFIG_APP_CLAW_CAP_IM_WECHAT)
-    list(APPEND srcs
-        "src/cap_im_wechat.c"
-    )
-endif()
 
 idf_component_register(
     SRCS
@@ -42,11 +18,6 @@ idf_component_register(
         claw_utils
         claw_event_router
         esp_http_client
-        http_reuse
-        esp_event
-        esp_http_client
         esp_timer
-        esp_websocket_client
         freertos
-        mbedtls
 )

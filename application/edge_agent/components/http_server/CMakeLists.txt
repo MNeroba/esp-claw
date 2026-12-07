@@ -14,6 +14,7 @@ endif()
 
 set(http_server_srcs
     "http_server_core.c"
+    "http_server_auth.c"
     "http_server_assets.c"
     "http_server_capabilities_api.c"
     "http_server_config_api.c"
@@ -31,6 +32,9 @@ set(http_server_requires
     app_claw
     esp_http_server
     heap
+    mbedtls
+    nvs_flash
+    esp_timer
 )
 
 if(CONFIG_APP_CLAW_LUA_MODULE_HTTP_SERVER)

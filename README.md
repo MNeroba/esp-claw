@@ -1,196 +1,61 @@
-<div align="center">
+# ESP-Claw — персональная сборка
 
-  <a href="https://esp-claw.com/en/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/src/assets/logos/logo-f.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="./docs/src/assets/logos/logo.svg" />
-      <img alt="ESP-Claw logo" src="./docs/src/assets/logos/logo.svg" width="50%" />
-    </picture>
-  </a>
+Это форк [Espressif ESP-Claw](https://github.com/espressif/esp-claw), настроенный
+для платы ESP32-S3 N16R8 и русскоязычного использования.
 
-  <h1>ESP-Claw 🦞 AI Agent Framework for IoT Devices</h1>
+## Зачем создан форк
 
-  <h3>💬 Chat as Creation · 🚀 Millisecond Response · 🧩 Smart and Extensible · 😋 Grows with You</h3>
+Исходный проект поддерживает широкий набор плат, LLM-провайдеров и мессенджеров.
+Для этой сборки оставлены только нужная конфигурация платы, три LLM-подключения
+и Telegram с проверкой User ID администратора. Остальные изменения уменьшают
+размер прошивки и убирают неиспользуемые пользовательские настройки.
 
-  <p>
-    <a href="https://www.espressif.com">
-      <img src="https://img.shields.io/badge/runs_on-ESP32_Series-red?style=flat-square" alt="Runs on ESP32 Series" />
-    </a>
-    <a href="./LICENSE">
-      <img src="https://img.shields.io/github/license/espressif/esp-claw?style=flat-square" alt="License" />
-    </a>
-  </p>
+## Что добавлено
 
-  <a href="https://esp-claw.com/en/">Home</a>
-  |
-  <a href="https://esp-claw.com/en/tutorial/">Docs</a>
-  |
-  <a href="https://esp-claw.com/en/flash/">Online Flashing</a>
-  |
-  <a href="https://esp-claw.com/en/reference-project/build-from-source/">Build from Source</a>
-</div>
+- Профиль ESP32-S3 N16R8: 16 МБ Flash и 8 МБ Octal PSRAM на 80 МГц.
+- Подключения к OpenCode Go, OpenRouter и OpenAI Compatible API; списки моделей
+  OpenCode Go и OpenRouter загружаются через API провайдера.
+- Telegram как единственный внешний мессенджер. Для его включения нужны bot token
+  и числовой Telegram User ID администратора; сообщения от остальных аккаунтов
+  и из групп игнорируются.
+- Lua BLE Observer API для сканирования устройств поблизости и Lua-монитор
+  присутствия, публикующий события появления/исчезновения для Router.
+- Первый вход в WEB-интерфейс с созданием администратора и последующей проверкой
+  пароля. В NVS хранится соль и PBKDF2-HMAC-SHA256 проверочная сумма; исходный
+  пароль в конфигурацию не записывается.
 
-**ESP-Claw** is Espressif's **Chat Coding** AI agent framework for IoT devices. It defines device behavior through conversation and completes the full loop of sensing, decision-making, and execution locally on Espressif chips. Inspired by the OpenClaw concept and reimplemented in C, ESP-Claw is lightweight, intelligent, and continuously evolving. With just an ESP32-series chip that costs only a few dollars, you can experience what makes ESP-Claw so nimble.
+## Ограничения защиты WEB-интерфейса
 
-<div align="center">
-  <img alt="From traditional IoT to Edge Agent" src="./docs/static/from-traditional-iot-to-edge-agent.webp" width="90%" />
-</div>
+WEB-сервер этого образа работает по HTTP без TLS: пароль и cookie передаются по
+локальной сети без шифрования канала. Используйте интерфейс только в доверенной
+сети. В NVS хранится стойкая проверочная сумма пароля, но сама область NVS в этой
+сборке не зашифрована; включение шифрования потребовало бы отдельного
+необратимого provisioning ключей, поэтому оно не выполняется.
 
-## 🌟 Key Features
+## Что удалено
 
-Traditional IoT usually stops at connectivity: devices can connect to the network, but they cannot think; they can execute commands, but they cannot make decisions. ESP-Claw brings the Agent Runtime down onto Espressif chips, turning them from passive executors into active decision-making centers.
+- Интеграции WeChat, QQ и Feishu, их настройки, регистрации возможностей и
+  WebSocket-зависимость.
+- Неиспользуемые настройки и документы провайдеров, ориентированные на Китай.
+- Устаревший корневой `CLAUDE.md`, дублировавший инструкции разработки.
 
-<table align="center">
-  <tr>
-    <th><div align="center"> 💬 Chat as Creation </div></th>
-    <th><div align="center"> ⚙️ Event Driven </div></th>
-  </tr>
-  <tr>
-    <th>
-      <div align="center">
-        IM chat + dynamic Lua loading
-        <br />
-        Ordinary users can define device behavior without programming
-      </div>
-    </th>
-    <th>
-      <div align="center">
-        Any event can trigger the Agent Loop and more
-        <br />
-        Response can be as fast as milliseconds
-      </div>
-    </th>
-  </tr>
-  <tr>
-    <th width="45%">
-      <video src="https://github.com/user-attachments/assets/717a4dae-fbd3-4364-afca-2d45432f156e" />
-    </th>
-    <th width="45%">
-      <video src="https://github.com/user-attachments/assets/5a274a4a-e1dc-4c13-81aa-fb1c22d470bf" />
-    </th>
-  </tr>
+## Сборка
 
-  <tr>
-    <td colspan="2"><!-- spacer row --></td>
-  </tr>
+Нужен ESP-IDF 5.5 и настроенный `idf.py bmgr`. Экспортируйте ESP-IDF, затем из
+каталога приложения выберите плату и соберите прошивку:
 
-  <tr>
-    <th><div align="center"> 🧬 Structured Memory </div></th>
-    <th><div align="center"> 📤 MCP Communication </div></th>
-  </tr>
-  <tr>
-    <th>
-      <div align="center">
-        Organize memories in a structured way
-        <br />
-        Privacy stays off the cloud
-      </div>
-    </th>
-    <th>
-      <div align="center">
-        Supports standard MCP devices
-        <br />
-        Works as both Server and Client
-      </div>
-    </th>
-  </tr>
-  <tr>
-    <th width="45%">
-      <video src="https://github.com/user-attachments/assets/2c8bcaa4-3606-49d3-9b70-86ad3234d48f" />
-    </th>
-    <th width="45%">
-      <video src="https://github.com/user-attachments/assets/b1f71cee-e428-4b92-ad7e-d7816839f866" />
-    </th>
-  </tr>
+    source $IDF_PATH/export.sh
+    cd application/edge_agent
+    idf.py bmgr -c ./boards -b esp32_s3_n16r8
+    idf.py build
 
-  <tr>
-    <td colspan="2"><!-- spacer row --></td>
-  </tr>
+Профиль платы находится в
+[`application/edge_agent/boards/community/esp32_s3_n16r8`](application/edge_agent/boards/community/esp32_s3_n16r8).
+Дополнительные инструкции по сборке находятся в
+[`application/edge_agent/README.md`](application/edge_agent/README.md).
 
-  <tr>
-    <th><div align="center"> 🧰 Ready Out of the Box </div></th>
-    <th><div align="center"> 🧩 Component Extensibility </div></th>
-  </tr>
-  <tr>
-    <th>
-      <div align="center">
-        Quick setup with Board Manager
-        <br />
-        Supports one-click flashing
-      </div>
-    </th>
-    <th>
-      <div align="center">
-        Every module can be trimmed as needed
-        <br />
-        You can also add your own component integrations
-      </div>
-    </th>
-  </tr>
-</table>
+## Происхождение и лицензия
 
-## 📦 Quick Start
-
-<div align="center">
-  <img src="docs/src/assets/images/claw-breadboard-photo.jpg" width="80%" alt="ESP-Claw on ESP32-S3 Breadboard" />
-</div>
-
-ESP-Claw now supports a wide range of development boards based on ESP32-S3, ESP32-P4, ESP32-C5, and ESP32-S31, including breadboards, M5Stack CoreS3, and many others. Supported boards in [`./application/edge_agent/boards/`](./application/edge_agent/boards/) can be flashed online directly: configuration and flashing are done entirely in the browser, with no need to compile firmware locally or install a development environment first.
-
-<div align="center">
-  <a href="https://esp-claw.com/en/flash/">
-    <img src="./docs/static/flash-via-browser-button.svg" width="200" />
-  </a>
-</div>
-
-You can also build ESP-Claw locally. Please refer to the [local build documentation](https://esp-claw.com/en/tutorial/) for board adaptation, building, and flashing. Boards not listed above, as well as chips like the ESP32-P4, can also be supported through local builds and flashing.
-
-You can find practical examples in our [documentation](https://esp-claw.com/en/tutorial/).
-
-### Supported Platforms
-
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/static/claw-providers-white.webp" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/static/claw-providers-black.webp" />
-    <img alt="Supported Platforms" src="./docs/static/claw-providers-black.webp" width="90%" />
-  </picture>
-</div>
-
-**LLM**: This fork provides presets for OpenCode Go, OpenRouter, and OpenAI-compatible APIs. OpenCode Go loads its available chat models from the official model-list API.
-
-> [!TIP]
->
-> ESP-Claw's agent features depend on models with strong tool-use and instruction-following ability. The OpenCode Go preset selects DeepSeek V4.1 Flash and can load the current model list from OpenCode.
-
-**IM**: This fork supports Telegram only. It requires a bot token and the owner's numeric Telegram User ID. The bot accepts private messages from that ID and ignores other users and group chats.
-
-## Development Plan
-
-ESP-Claw is still under active development. Open an issue in this fork to report problems or request features.
-
-## Security
-
-ESP-Claw is not currently included in the Espressif Bug Bounty Program. Responsible vulnerability reports remain highly valued, but no monetary reward is promised or guaranteed under this policy.
-
-## 📷 Follow Us
-
-If this project helps you, please consider giving it a star. ⭐⭐⭐⭐⭐
-
-### Star History
-
-<div align="center">
-  <a href="https://www.star-history.com/?repos=espressif%2Fesp-claw&type=date&legend=top-left">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=espressif/esp-claw&type=date&theme=dark&legend=top-left" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=espressif/esp-claw&type=date&legend=top-left" />
-    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=espressif/esp-claw&type=date&legend=top-left" />
-  </picture>
-  </a>
-</div>
-
-## Acknowledgements
-
-Inspired by [OpenClaw](https://github.com/openclaw/openclaw).
-
-The implementation of Agent Loop, IM communication, and related capabilities on ESP32 also draws on [MimiClaw](https://github.com/memovai/mimiclaw).
+Форк сохраняет связь с оригинальным проектом Espressif и его историей. Исходные
+уведомления об авторских правах сохранены в изменяемых компонентах. Код
+распространяется на условиях [Apache License 2.0](LICENSE).

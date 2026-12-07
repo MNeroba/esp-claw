@@ -899,21 +899,9 @@ esp_err_t app_claw_start(const app_claw_config_t *config, claw_hw_registry_handl
     ESP_RETURN_ON_ERROR(init_apps(&paths), TAG, "Failed to init Apps");
 #endif
     ESP_RETURN_ON_ERROR(app_capabilities_init(config, &paths), TAG, "Failed to init capabilities");
-#if CONFIG_APP_CLAW_CAP_IM_QQ
-    ESP_RETURN_ON_ERROR(claw_event_router_register_outbound_binding("qq", "qq_send_message"),
-                        TAG, "Failed to bind QQ outbound");
-#endif
-#if CONFIG_APP_CLAW_CAP_IM_FEISHU
-    ESP_RETURN_ON_ERROR(claw_event_router_register_outbound_binding("feishu", "feishu_send_message"),
-                        TAG, "Failed to bind Feishu outbound");
-#endif
 #if CONFIG_APP_CLAW_CAP_IM_TG
     ESP_RETURN_ON_ERROR(claw_event_router_register_outbound_binding("telegram", "tg_send_message"),
                         TAG, "Failed to bind Telegram outbound");
-#endif
-#if CONFIG_APP_CLAW_CAP_IM_WECHAT
-    ESP_RETURN_ON_ERROR(claw_event_router_register_outbound_binding("wechat", "wechat_send_message"),
-                        TAG, "Failed to bind WeChat outbound");
 #endif
 #if CONFIG_APP_CLAW_CAP_IM_LOCAL
     ESP_RETURN_ON_ERROR(claw_event_router_register_outbound_binding("web", "local_send_message"),
