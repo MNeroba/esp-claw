@@ -81,9 +81,11 @@ Normal listing pagination:
 
 Other bounds:
 
-- JSON response hard cap: 512 KiB (`HTTP_SERVER_JSON_MAX_RESPONSE`); oversized
-  responses are rejected instead of silently truncated;
-- JSON request body remains capped at 8 KiB;
+- JSON response hard cap: 256 KiB (`HTTP_SERVER_JSON_MAX_RESPONSE`), serialized
+  into a bounded buffer; oversized responses are rejected instead of silently
+  truncated;
+- JSON request body cap: 32 KiB (`HTTP_SERVER_JSON_MAX_BODY`); WebIM text is
+  separately capped at 8 KiB and automation at 24 KiB;
 - `cap_files` recursive listing depth capped at 16;
 - client folder archive already capped at depth 3 and 50 files.
 
@@ -206,9 +208,10 @@ formatted.
 
 ## 5. Resource result
 
-Final combined image: **3 303 136 B** firmware, **211 624 B** frontend gzip.
-After the final restart: internal RAM free **174 387 B**, minimum free
-**165 191 B**, PSRAM free **4 731 752 B**, DATA free **2 646 016 B**.
+Final combined image: **3 304 080 B** firmware, **211 624 B** frontend gzip.
+After final boot: internal RAM free **174 251 B**, minimum free
+**164 867 B**, PSRAM free **4 612 556 B**, minimum **4 543 180 B**, DATA free
+**2 646 016 B**.
 The main-task stack increase costs about 2 KiB; the minimum is about 1.1 KiB
 below the pre-change measurement, while the FATFS listing path no longer
 allocates 128 objects for the damaged state directory.
@@ -220,11 +223,165 @@ allocates 128 objects for the damaged state directory.
   warnings from the image generator.
 - The recovered `identity.md` is the user-supplied 1026-byte version; the old
   in-browser 1023-byte buffer is not available for byte-for-byte comparison.
-- Crash breadcrumbs cover boot, HTTP JSON and LLM diagnostics; they do not yet
-  cover every scheduler/automation/capability path.
+- Crash breadcrumbs cover boot, HTTP JSON, LLM diagnostics and production
+  serialize/TLS/response/parse/vision hooks; automation/tool execution still
+  has no dedicated checkpoint.
 - The allocation recorder is limited to selected HTTP/LLM allocation sites, not
   a global allocator wrapper.
-- Base64 copies were not reduced in this pass.
+- Base64 copies are reduced in the OpenAI-compatible and Anthropic media paths, but one serialized JSON copy is still unavoidable.
 - Bounded scans reduce peak memory but do not globally serialize concurrent
   filesystem operations.
+- XIP-off experimental build was not completed: the production config already
+  enables PSRAM instruction/rodata placement, and the isolated build-dir
+  override did not change the generated sdkconfig. No incompatible build was
+  flashed.
 - Main-task stack was increased by 2 KiB; this is a stability/RAM tradeoff.
+
+## 7. Phase 2 — LLM, Vision, OOM diagnostics (baseline `3fb20d33`)
+
+### FreeRTOS timer lifecycle
+
+The diagnostic job no longer owns a `TimerHandle_t`. The previous
+`xTimerStop(..., portMAX_DELAY)` / `xTimerDelete(..., portMAX_DELAY)` did not
+guarantee that a running Timer Service callback had returned. The timer and its
+raw `llm_test_job_t *` callback are removed.
+
+Timeout is now bounded by:
+
+- the transport's per-call `timeout_ms`, enforced by `claw_http_send()`'s
+  100 ms polling loop and `esp_http_client` timeout;
+- `allow_request()` checking the monotonic job deadline between calls;
+- cancellation through the existing `abort_flag`.
+
+There is no timer command queue, no callback-after-free window, and no error
+path for failed timer commands. A call can start just before the job deadline
+and run up to one per-call timeout; the job budget is therefore a bound with a
+documented one-call overshoot rather than a hard interrupt.
+
+Observed checks:
+
+| Check | Result |
+| --- | --- |
+| Cancel immediately after start | `cancelled`, done, no panic |
+| Provider timeout (`llm_timeout_ms=1`) | `timeout`, done, no panic |
+| Normal connection check | completed in 3 044 ms |
+| Tool round trip | completed in 5 617 ms |
+| Vision diagnostic | completed in 4 771 ms |
+
+### Bounded LLM transport
+
+`claw_llm_http_transport.c` now:
+
+- rejects request bodies above **4 MiB** before allocation;
+- rejects response JSON above **512 KiB** without truncation, returning
+  `LLM response exceeds 524288-byte limit`;
+- checks `size_t` overflow and the remaining capacity before each append;
+- grows 4 KiB → 8 KiB → 16 KiB internally, then moves buffers above
+  **16 KiB** to PSRAM with `heap_caps_malloc(MALLOC_CAP_SPIRAM)`;
+- uses `heap_caps`-backed PSRAM for large response bodies and frees every
+  temporary buffer on success and failure;
+- validates UTF-8 first and borrows the caller's immutable body when it is
+  already valid; `sanitize_utf8_body_copy()` is only called for invalid input;
+- does not silent-truncate JSON and does not reduce the user's `max_tokens`.
+
+### JSON / Vision copies
+
+- `build_chat_body()` still owns a cJSON tree and one serialized `post_data`;
+  the tree is deleted immediately after serialization.
+- OpenAI-compatible media path now frees the cJSON body and
+  `claw_media_prepared_t` (including the first Base64 data URL) immediately
+  after `cJSON_PrintUnformatted()`, then frees `post_data` immediately after the
+  HTTP call — before response parsing. At network time only the serialized body
+  remains.
+- Anthropic media path frees the prepared data URL after `parse_data_url()`,
+  frees the detached Base64 string after it is copied into cJSON, and frees the
+  cJSON body before the request.
+- OpenAI Responses media path already frees each prepared asset after adding
+  its URL copy.
+- Provider-specific reasoning replay, tool-call arrays and session-history
+  fields are retained; only already-serialized temporary structures are
+  released earlier.
+
+### HTTP JSON limits
+
+- Response serialization uses a reusable **64 KiB PSRAM** buffer for ordinary
+  responses and a bounded **256 KiB** buffer for larger pages. It never calls
+  the unbounded `cJSON_PrintUnformatted()` for response bodies.
+- JSON request body limit is now **32 KiB** (was 8 KiB hard-coded). WebIM text
+  remains capped at 8 KiB and automation has its own 24 KiB reader; 12 KiB JSON
+  test bodies are accepted and validated.
+- Responses over 256 KiB fail explicitly instead of being silently truncated.
+
+### OOM and panic diagnostics
+
+- `heap_caps_register_failed_alloc_callback()` is registered at boot.
+- The callback is `IRAM_ATTR`; it records size, caps, count and a subsystem tag
+  with atomics only. It does not allocate, log, read flash or block. The
+  callback receives a function-name pointer that may be in flash, so it is not
+  dereferenced; targeted callers supply tags (`JSON`, `PARS`, `LLMT`).
+- RTC diagnostics are split into `current` and `previous`; `http_server_diag_boot()`
+  rotates them before new breadcrumbs. At restart, `previous` contained the
+  prior boot's stage 11 / sequence 63 / min 164 531 B, proving preservation.
+- New checkpoints: context/serialize 41, TLS/HTTP 42, response received 43,
+  JSON parse 44, vision 46. A weak core hook is overridden by the HTTP
+  diagnostics component, so core does not depend on the HTTP component.
+
+### Image limits
+
+Web UI and Telegram inbound image limit are now **512 KiB**, matching the
+media pipeline/default LLM image limit. The diagnostic image is synthetic and
+small; 128/256/512 KiB production images were not exercised.
+
+### Measurements (same device, diagnostic and mock scenarios)
+
+| Metric | Short connection | Tool round trip | Vision diagnostic |
+| --- | ---: | ---: | ---: |
+| --- | ---: | ---: | ---: |
+| Duration | 3 044 ms | 5 617 ms | 4 771 ms |
+| Internal free | 174 511 B | 174 511 B | 174 511 B |
+| Internal minimum | 165 187 B | 165 187 B | 165 187 B |
+| Internal largest block | 90 112 B | 90 112 B | 90 112 B |
+| PSRAM free | 4 662 352 B | 4 659 956 B | 4 659 956 B |
+| PSRAM minimum | 4 543 080 B | 4 543 080 B | 4 543 080 B |
+| PSRAM largest block | 4 587 520 B | 4 587 520 B | 4 587 520 B |
+| Allocation failures | 0 | 0 | 0 |
+| Panic/reset | none | none | none |
+
+Mock long-response checks used a local OpenAI-compatible endpoint (no user
+session, no provider cost). The mock returned valid `choices[].message.content`
+with the connection marker:
+
+| Mock content | Result | Duration | PSRAM minimum | PSRAM free after | Internal min |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 256 KiB | completed | 1 360 ms | 3 330 464 B | 4 666 648 B | 161 099 B |
+| 900 KiB | explicit `524288-byte limit` error | 2 806 ms | 3 330 464 B | 4 118 160 B (transient) | 161 099 B |
+
+The 256 KiB mock is larger than 32K tokens of plain text and exercises the
+bounded growth / PSRAM / parser path. The 900 KiB over-limit case returns a
+clear error instead of truncating; its PSRAM free value settles back toward
+baseline. The earlier 1.2 MiB run belonged to the previous 1 MiB-cap build and
+is not counted as a 512 KiB-cap result. Exact 16K/32K-token provider responses and 128/256/512 KiB vision
+images were **not** executed; no production session was created.
+
+### Resource result
+
+Final image: **3 304 080 B** firmware, **211 624 B** frontend gzip.
+After the peak tests: internal free **174 543 B**, minimum **161 099 B**,
+largest **90 112 B**; PSRAM free **4 666 576 B**, minimum **3 330 464 B**,
+largest **4 587 520 B**; DATA free **2 646 016 B**. The minimum PSRAM includes
+the 256 KiB mock response parse; idle free returns to ~4.66 MiB.
+
+The 64 KiB reusable JSON buffer and the 2 KiB main-stack increase are fixed
+costs; the response and request paths are now bounded instead of growing with
+the provider body. The observed internal minimum is about 0.4 KiB below the
+previous phase and the PSRAM free value is about 64 KiB below it, which is the
+expected fixed-buffer tradeoff.
+
+### Data safety
+
+Before phase-2 tests a fresh logical manifest was taken (56 accessible files,
+134 076 B). After all diagnostics it was compared by path and SHA-256:
+**no file changed, none added, none missing**. `identity.md` remains 1026 B
+`7e1cf620…`, `soul.md` 1706 B, `user.md` 2299 B. No test session or user chat
+history was created by the diagnostic tests. The prepared recovery image was
+not flashed.

@@ -2,6 +2,31 @@
 
 ## 2026-12-08
 
+### LLM and Vision memory optimization
+
+* Removed the LLM diagnostics software timer (and its raw job-pointer callback);
+  timeout/cancellation now use the transport's per-call timeout, `abort_flag`
+  and the monotonic job deadline. Verified cancel, 1 ms timeout, connection,
+  tool and vision checks.
+* Bounded LLM HTTP transport: 4 MiB request limit, 512 KiB response limit with an
+  explicit error (no truncation), overflow-checked bounded growth, PSRAM above
+  16 KiB, full cleanup, and zero-copy UTF-8 request bodies when already valid.
+* Vision/JSON lifetime: OpenAI-compatible and Anthropic media paths free the
+  prepared Base64/data URL and cJSON body immediately after serialization, and
+  free `post_data` before parsing the response. Provider reasoning replay and
+  tool-call data are preserved.
+* `heap_caps_register_failed_alloc_callback()` records size/caps/count/tag from
+  an IRAM callback; RTC diagnostics now expose `current` and `previous` boot
+  separately. Added production serialize/TLS/response/parse/vision checkpoints.
+* HTTP JSON responses are serialized into a reusable 64 KiB PSRAM buffer with a
+  bounded 256 KiB fallback; request body limit is 32 KiB (WebIM text still 8 KiB,
+  automation 24 KiB). Web UI and Telegram image limits are aligned to 512 KiB.
+* Final firmware 3 304 080 B; short diagnostic: internal min 165 187 B,
+  PSRAM min 3 330 464 B with a 256 KiB mock long response; no allocation failures.
+  Over-limit mock (900 KiB) returns an explicit 512 KiB error, no panic.
+* Before/after SHA-256 manifests: 56 accessible files unchanged; identity/soul/
+  user untouched. Recovery image still not flashed.
+
 ### Memory optimization and runtime stability
 
 * Files API: default listing now returns only valid accessible entries plus

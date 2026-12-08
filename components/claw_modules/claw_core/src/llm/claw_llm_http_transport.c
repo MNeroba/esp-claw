@@ -6,6 +6,7 @@
 #include "llm/claw_llm_http_transport.h"
 
 #include "llm/claw_llm_profile.h"
+#include "llm/claw_llm_diag.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -17,12 +18,25 @@
 
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 
 static const char *TAG = "llm_http";
 
+#if defined(__GNUC__)
+__attribute__((weak))
+#endif
+void claw_llm_diag_checkpoint(uint32_t stage, uint32_t detail)
+{
+    (void)stage;
+    (void)detail;
+}
+
 #define CLAW_LLM_HTTP_RB_INITIAL_CAP 4096
+#define CLAW_LLM_HTTP_MAX_RESPONSE_BYTES (512U * 1024U)
+#define CLAW_LLM_HTTP_MAX_REQUEST_BYTES (4U * 1024U * 1024U)
+#define CLAW_LLM_HTTP_PSRAM_THRESHOLD 16384U
 #define CLAW_LLM_HTTP_STATUS_UNAUTHORIZED 401
 
 #define CLAW_LLM_HTTP_US_PER_MS 1000
@@ -94,6 +108,43 @@ static char *dup_printf(const char *fmt, ...)
     return buf;
 }
 
+static bool json_body_utf8_is_valid(const char *body)
+{
+    const unsigned char *s = (const unsigned char *)body;
+
+    if (!body) return false;
+    while (*s) {
+        unsigned char c = *s++;
+        if (c < 0x20 || c == 0x7f) return false;
+        if (c < 0x80) continue;
+        size_t remaining;
+        uint32_t cp;
+        if ((c & 0xe0) == 0xc0) {
+            remaining = 1;
+            cp = c & 0x1f;
+            if (cp < 2) return false;
+        } else if ((c & 0xf0) == 0xe0) {
+            remaining = 2;
+            cp = c & 0x0f;
+        } else if ((c & 0xf8) == 0xf0) {
+            remaining = 3;
+            cp = c & 0x07;
+        } else {
+            return false;
+        }
+        for (size_t i = 0; i < remaining; i++) {
+            if ((*s & 0xc0) != 0x80) return false;
+            cp = (cp << 6) | (*s++ & 0x3f);
+        }
+        if ((remaining == 2 && cp < 0x800) ||
+                (remaining == 3 && cp < 0x10000) ||
+                (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static char *sanitize_utf8_body_copy(const char *body)
 {
     size_t src = 0;
@@ -160,43 +211,49 @@ static char *sanitize_utf8_body_copy(const char *body)
 
 static esp_err_t response_buffer_init(response_buffer_t *buffer)
 {
-    if (!buffer) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
+    if (!buffer) return ESP_ERR_INVALID_ARG;
     buffer->data = calloc(1, CLAW_LLM_HTTP_RB_INITIAL_CAP);
-    if (!buffer->data) {
-        return ESP_ERR_NO_MEM;
-    }
-
+    if (!buffer->data) return ESP_ERR_NO_MEM;
     buffer->cap = CLAW_LLM_HTTP_RB_INITIAL_CAP;
     buffer->len = 0;
     return ESP_OK;
 }
 
+static char *response_buffer_grow(char *old, size_t old_cap, size_t new_cap)
+{
+    if (new_cap <= CLAW_LLM_HTTP_PSRAM_THRESHOLD) {
+        return realloc(old, new_cap);
+    }
+    char *next = heap_caps_malloc(new_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!next) return NULL;
+    if (old && old_cap) memcpy(next, old, old_cap);
+    free(old);
+    return next;
+}
+
 static esp_err_t response_buffer_append(response_buffer_t *buffer, const char *data, size_t len)
 {
-    char *grown;
-    size_t cap;
-
-    if (!buffer || !data) {
-        return ESP_ERR_INVALID_ARG;
+    if (!buffer || !data || !buffer->data) return ESP_ERR_INVALID_ARG;
+    if (len > CLAW_LLM_HTTP_MAX_RESPONSE_BYTES - buffer->len ||
+            buffer->len + len + 1 > CLAW_LLM_HTTP_MAX_RESPONSE_BYTES) {
+        return ESP_ERR_INVALID_SIZE;
     }
-
-    cap = buffer->cap;
-    while (buffer->len + len + 1 > cap) {
-        cap *= 2;
-    }
-
-    if (cap != buffer->cap) {
-        grown = realloc(buffer->data, cap);
-        if (!grown) {
-            return ESP_ERR_NO_MEM;
+    size_t needed = buffer->len + len + 1;
+    if (needed > buffer->cap) {
+        size_t cap = buffer->cap;
+        while (cap < needed) {
+            if (cap > CLAW_LLM_HTTP_MAX_RESPONSE_BYTES / 2) {
+                cap = CLAW_LLM_HTTP_MAX_RESPONSE_BYTES;
+                break;
+            }
+            cap *= 2;
         }
+        if (cap < needed) return ESP_ERR_INVALID_SIZE;
+        char *grown = response_buffer_grow(buffer->data, buffer->cap, cap);
+        if (!grown) return ESP_ERR_NO_MEM;
         buffer->data = grown;
         buffer->cap = cap;
     }
-
     memcpy(buffer->data + buffer->len, data, len);
     buffer->len += len;
     buffer->data[buffer->len] = '\0';
@@ -334,6 +391,7 @@ esp_err_t claw_llm_http_post_json(const claw_llm_http_json_request_t *request,
     esp_http_client_config_t config = {0};
     esp_http_client_handle_t client = NULL;
     char *sanitized_body = NULL;
+    bool sanitized_owned = false;
     int status_code = 0;
     uint32_t profile_request_bytes = 0;
     int64_t http_started_us = 0;
@@ -349,11 +407,24 @@ esp_err_t claw_llm_http_post_json(const claw_llm_http_json_request_t *request,
         return ESP_ERR_INVALID_ARG;
     }
 
-    sanitized_body = sanitize_utf8_body_copy(request->body);
-    if (!sanitized_body) {
-        *out_error_message = dup_printf("Out of memory sanitizing HTTP request body");
-        ESP_LOGE(TAG, "OOM sanitizing HTTP request body");
-        return ESP_ERR_NO_MEM;
+    size_t request_len = strlen(request->body);
+    if (request_len > CLAW_LLM_HTTP_MAX_REQUEST_BYTES) {
+        *out_error_message = dup_printf("LLM request body exceeds %u-byte limit",
+                                        (unsigned)CLAW_LLM_HTTP_MAX_REQUEST_BYTES);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (json_body_utf8_is_valid(request->body)) {
+        /* The transport only reads the body; keep the caller's immutable buffer
+         * instead of duplicating a potentially multi-hundred-KiB JSON string. */
+        sanitized_body = (char *)request->body;
+    } else {
+        sanitized_body = sanitize_utf8_body_copy(request->body);
+        sanitized_owned = true;
+        if (!sanitized_body) {
+            *out_error_message = dup_printf("Out of memory sanitizing HTTP request body");
+            ESP_LOGE(TAG, "OOM sanitizing HTTP request body");
+            return ESP_ERR_NO_MEM;
+        }
     }
 
     err = response_buffer_init(&receive.buffer);
@@ -424,7 +495,14 @@ esp_err_t claw_llm_http_post_json(const claw_llm_http_json_request_t *request,
     if (receive.measure_ttfb) {
         http_started_us = esp_timer_get_time();
     }
+    claw_llm_diag_checkpoint(42, profile_request_bytes); /* TLS/HTTP */
     err = claw_http_send(client, sanitized_body, budget, receive_body, &receive);
+    claw_llm_diag_checkpoint(43, size_to_u32(receive.buffer.len)); /* response received */
+    if (err == ESP_ERR_INVALID_SIZE) {
+        *out_error_message = dup_printf("LLM response exceeds %u-byte limit",
+                                        (unsigned)CLAW_LLM_HTTP_MAX_RESPONSE_BYTES);
+        goto cleanup;
+    }
     if (receive.measure_ttfb) {
         int64_t http_ended_us = esp_timer_get_time();
         uint32_t http_ms = elapsed_us_to_ms(http_started_us, http_ended_us);
@@ -463,7 +541,7 @@ esp_err_t claw_llm_http_post_json(const claw_llm_http_json_request_t *request,
     err = ESP_OK;
 
 cleanup:
-    free(sanitized_body);
+    if (sanitized_owned) free(sanitized_body);
     if (client) {
         esp_http_client_cleanup(client);
     }

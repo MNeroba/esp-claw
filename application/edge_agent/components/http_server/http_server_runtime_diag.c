@@ -4,23 +4,85 @@
  */
 #include "http_server_runtime_diag.h"
 
-#include "http_server.h"
-
 #include <string.h>
 
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 
 RTC_NOINIT_ATTR static http_server_runtime_diag_t s_diag;
+static portMUX_TYPE s_diag_lock = portMUX_INITIALIZER_UNLOCKED;
 
-static void ensure_initialized(void)
+static void fill_live_counters(http_server_diag_boot_t *out)
 {
-    if (s_diag.magic == HTTP_SERVER_DIAG_MAGIC) return;
-    memset(&s_diag, 0, sizeof(s_diag));
-    s_diag.magic = HTTP_SERVER_DIAG_MAGIC;
-    s_diag.reset_reason = (uint32_t)esp_reset_reason();
+    out->free_internal = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    out->minimum_internal = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    out->free_psram = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    out->uptime_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    out->reset_reason = (uint32_t)esp_reset_reason();
+}
+
+void http_server_diag_boot(void)
+{
+    taskENTER_CRITICAL(&s_diag_lock);
+    if (s_diag.magic == HTTP_SERVER_DIAG_MAGIC) {
+        s_diag.previous = s_diag.current;
+        s_diag.boot_sequence++;
+    } else {
+        memset(&s_diag, 0, sizeof(s_diag));
+        s_diag.magic = HTTP_SERVER_DIAG_MAGIC;
+    }
+    memset(&s_diag.current, 0, sizeof(s_diag.current));
+    fill_live_counters(&s_diag.current);
+    taskEXIT_CRITICAL(&s_diag_lock);
+}
+
+void http_server_runtime_diag_mark(uint32_t stage, uint32_t detail)
+{
+    taskENTER_CRITICAL(&s_diag_lock);
+    if (s_diag.magic != HTTP_SERVER_DIAG_MAGIC) {
+        memset(&s_diag, 0, sizeof(s_diag));
+        s_diag.magic = HTTP_SERVER_DIAG_MAGIC;
+    }
+    s_diag.current.sequence++;
+    s_diag.current.stage = stage;
+    s_diag.current.detail = detail;
+    fill_live_counters(&s_diag.current);
+    taskEXIT_CRITICAL(&s_diag_lock);
+}
+
+IRAM_ATTR void http_server_runtime_diag_note_alloc_failure(size_t size, uint32_t caps, uint32_t tag)
+{
+    if (s_diag.magic != HTTP_SERVER_DIAG_MAGIC) return;
+    __atomic_add_fetch(&s_diag.current.alloc_failures, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_diag.current.last_alloc_size,
+                     (uint32_t)(size > UINT32_MAX ? UINT32_MAX : size), __ATOMIC_RELAXED);
+    __atomic_store_n(&s_diag.current.last_alloc_caps, caps, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_diag.current.last_alloc_tag, tag, __ATOMIC_RELAXED);
+}
+
+void http_server_runtime_diag_snapshot(http_server_runtime_diag_t *out)
+{
+    if (!out) return;
+    taskENTER_CRITICAL(&s_diag_lock);
+    *out = s_diag;
+    taskEXIT_CRITICAL(&s_diag_lock);
+}
+
+/* IRAM-only: no logging, allocation, flash access or blocking. The function
+ * name pointer may live in flash, so it is deliberately not dereferenced. */
+static void IRAM_ATTR failed_alloc_cb(size_t size, uint32_t caps, const char *function_name)
+{
+    (void)function_name;
+    if (s_diag.magic != HTTP_SERVER_DIAG_MAGIC) return;
+    http_server_runtime_diag_note_alloc_failure(size, caps, 0);
+}
+
+void http_server_diag_register_oom_hook(void)
+{
+    (void)heap_caps_register_failed_alloc_callback(failed_alloc_cb);
 }
 
 void http_server_diag_mark(uint32_t stage, uint32_t detail)
@@ -28,30 +90,9 @@ void http_server_diag_mark(uint32_t stage, uint32_t detail)
     http_server_runtime_diag_mark(stage, detail);
 }
 
-void http_server_runtime_diag_mark(uint32_t stage, uint32_t detail)
+/* Strong implementation for the weak core checkpoint hook. RTC writes are
+ * short critical sections and never allocate. */
+void claw_llm_diag_checkpoint(uint32_t stage, uint32_t detail)
 {
-    ensure_initialized();
-    s_diag.sequence++;
-    s_diag.reset_reason = (uint32_t)esp_reset_reason();
-    s_diag.stage = stage;
-    s_diag.detail = detail;
-    s_diag.free_internal = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    s_diag.minimum_internal = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
-    s_diag.free_psram = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    s_diag.uptime_ms = (uint32_t)(esp_timer_get_time() / 1000);
-}
-
-void http_server_runtime_diag_note_alloc_failure(size_t size, uint32_t tag)
-{
-    ensure_initialized();
-    if (s_diag.alloc_failures != UINT32_MAX) s_diag.alloc_failures++;
-    s_diag.last_alloc_size = (uint32_t)(size > UINT32_MAX ? UINT32_MAX : size);
-    s_diag.last_alloc_tag = tag;
-}
-
-void http_server_runtime_diag_snapshot(http_server_runtime_diag_t *out)
-{
-    if (!out) return;
-    ensure_initialized();
-    *out = s_diag;
+    http_server_runtime_diag_mark(stage, detail);
 }

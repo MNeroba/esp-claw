@@ -134,7 +134,7 @@ static void cap_im_tg_init_defaults(void)
         return;
     }
 
-    s_tg.max_inbound_file_bytes = 2 * 1024 * 1024;
+    s_tg.max_inbound_file_bytes = 512 * 1024;
     s_tg.enable_inbound_attachments = false;
     s_tg.next_update_id = 0;
     s_tg_initialized = true;

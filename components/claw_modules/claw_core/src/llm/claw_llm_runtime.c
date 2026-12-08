@@ -6,6 +6,7 @@
 #include "llm/claw_llm_runtime.h"
 
 #include "llm/claw_llm_profile.h"
+#include "llm/claw_llm_diag.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -452,6 +453,7 @@ esp_err_t claw_llm_runtime_chat(claw_llm_runtime_t *runtime,
     }
 
     scope = request_scope(request->scope);
+    claw_llm_diag_checkpoint(40, request->messages ? (uint32_t)cJSON_GetArraySize(request->messages) : 0);
     deadline_us = request_deadline_us(runtime->config.timeout_ms);
     diagnostics_mark_running(scope);
 
@@ -533,6 +535,7 @@ esp_err_t claw_llm_runtime_infer_media(claw_llm_runtime_t *runtime,
     }
 
     scope = request_scope(request->scope);
+    claw_llm_diag_checkpoint(46, 0);
     deadline_us = request_deadline_us(runtime->config.timeout_ms);
     diagnostics_mark_running(scope);
 

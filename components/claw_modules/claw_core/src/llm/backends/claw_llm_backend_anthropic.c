@@ -924,6 +924,8 @@ static esp_err_t anthropic_infer_media(void *backend_ctx,
         *out_error_message = dup_printf("Failed to prepare Anthropic image payload");
         goto cleanup;
     }
+    /* The MIME/base64 pair is now independent of the prepared data URL. */
+    claw_media_prepared_free(&prepared);
 
     body = cJSON_CreateObject();
     messages = cJSON_CreateArray();
@@ -953,6 +955,8 @@ static esp_err_t anthropic_infer_media(void *backend_ctx,
     cJSON_AddStringToObject(source, "type", "base64");
     cJSON_AddStringToObject(source, "media_type", mime);
     cJSON_AddStringToObject(source, "data", base64_data);
+    free(base64_data);
+    base64_data = NULL;
     cJSON_AddItemToObject(image_block, "source", source);
     source = NULL;
     cJSON_AddItemToArray(content, image_block);
@@ -972,6 +976,10 @@ static esp_err_t anthropic_infer_media(void *backend_ctx,
         goto cleanup;
     }
 
+    cJSON_Delete(body);
+    body = NULL;
+    free(mime);
+    mime = NULL;
     http_request.body = post_data;
     http_request.timeout_ms = ctx->timeout_ms;
     http_request.headers = headers;
@@ -979,6 +987,8 @@ static esp_err_t anthropic_infer_media(void *backend_ctx,
 
     err = claw_llm_http_post_endpoint(ctx->endpoint, profile->chat_path, &http_request,
                                       &http_response, out_error_message);
+    free(post_data);
+    post_data = NULL;
     if (err != ESP_OK) {
         goto cleanup;
     }

@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "llm/claw_llm_http_transport.h"
+#include "llm/claw_llm_diag.h"
 #include "llm/media/claw_media_pipeline.h"
 #include "mbedtls/sha256.h"
 
@@ -413,6 +414,7 @@ static esp_err_t build_chat_body(const openai_compatible_backend_ctx_t *ctx,
         return ESP_ERR_NO_MEM;
     }
 
+    claw_llm_diag_checkpoint(41, strlen(post_data) > UINT32_MAX ? UINT32_MAX : (uint32_t)strlen(post_data)); /* serialized */
     *out_post_data = post_data;
     return ESP_OK;
 }
@@ -508,6 +510,7 @@ static esp_err_t openai_compatible_chat(void *backend_ctx,
         return err;
     }
 
+    claw_llm_diag_checkpoint(44, strlen(http_response.body) > UINT32_MAX ? UINT32_MAX : (uint32_t)strlen(http_response.body));
     err = parse_chat_response(http_response.body, out_response, out_error_message);
     claw_llm_http_response_free(&http_response);
     return err;
@@ -553,6 +556,7 @@ static esp_err_t openai_compatible_infer_media(void *backend_ctx,
         return ESP_ERR_INVALID_ARG;
     }
 
+    claw_llm_diag_checkpoint(46, 0); /* vision preparation */
     err = claw_media_prepare_asset(&request->media[0],
                                    profile,
                                    ctx->image_max_bytes,
@@ -615,6 +619,12 @@ static esp_err_t openai_compatible_infer_media(void *backend_ctx,
         *out_error_message = dup_printf("Out of memory serializing media request");
         goto cleanup;
     }
+    /* The body and the prepared base64 are no longer needed once post_data
+     * owns the serialized copy. Releasing both here keeps only one Base64
+     * payload alive during the network request. */
+    cJSON_Delete(body);
+    body = NULL;
+    claw_media_prepared_free(&prepared);
 
     http_request.body = post_data;
     http_request.timeout_ms = ctx->timeout_ms;
@@ -637,6 +647,8 @@ static esp_err_t openai_compatible_infer_media(void *backend_ctx,
 
     err = claw_llm_http_post_endpoint(ctx->endpoint, profile->chat_path, &http_request,
                                       &http_response, out_error_message);
+    free(post_data);
+    post_data = NULL;
     if (err != ESP_OK) {
         goto cleanup;
     }

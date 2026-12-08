@@ -20,7 +20,6 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
-#include "freertos/timers.h"
 #include "http_server_llm_test_image.h"
 #include "http_server_llm_test_support.h"
 #include "llm/claw_llm_runtime.h"
@@ -107,7 +106,6 @@ typedef struct {
     uint8_t *image_bytes;
     size_t image_byte_count;
     http_server_llm_test_color_t stripe_colors[HTTP_SERVER_LLM_TEST_STRIPE_COUNT];
-    TimerHandle_t timeout_timer;
     llm_test_stage_status_t stages[LLM_TEST_STAGE_COUNT];
     char message[LLM_TEST_MESSAGE_MAX];
     char sanitized[LLM_TEST_MESSAGE_MAX];
@@ -511,46 +509,9 @@ static bool allow_request(llm_test_job_t *job)
     return true;
 }
 
-static void timeout_timer_cb(TimerHandle_t timer)
-{
-    llm_test_job_t *job = (llm_test_job_t *)pvTimerGetTimerID(timer);
-
-    if (!job) {
-        return;
-    }
-    job->timed_out = true;
-    job->abort_flag = true;
-}
-
-static void start_timeout_timer(llm_test_job_t *job)
-{
-    uint32_t budget_ms = resolve_job_budget_ms(job->timeout_ms, job->kind);
-
-    job->timeout_timer = xTimerCreate("llm_test_to",
-                                      pdMS_TO_TICKS(budget_ms),
-                                      pdFALSE,
-                                      job,
-                                      timeout_timer_cb);
-    if (!job->timeout_timer) {
-        return;
-    }
-    if (xTimerStart(job->timeout_timer, 0) != pdPASS) {
-        xTimerDelete(job->timeout_timer, portMAX_DELAY);
-        job->timeout_timer = NULL;
-    }
-}
-
-static void stop_timeout_timer(llm_test_job_t *job)
-{
-    if (!job->timeout_timer) {
-        return;
-    }
-    /* Blocks until the timer command is processed, so the callback cannot
-     * touch the job after this point. */
-    xTimerStop(job->timeout_timer, portMAX_DELAY);
-    xTimerDelete(job->timeout_timer, portMAX_DELAY);
-    job->timeout_timer = NULL;
-}
+/* Timeout is enforced by the transport's per-call timeout and by allow_request()
+ * between calls. No software timer holds a raw job pointer: xTimerStop() only
+ * queues a command and does not wait for a running Timer Service callback. */
 
 static void run_connection_check(llm_test_job_t *job)
 {
@@ -947,8 +908,6 @@ static void execute_llm_test(llm_test_job_t *job)
     if (job->cancel_requested) {
         goto done;
     }
-    start_timeout_timer(job);
-
     job->response = calloc(1, sizeof(*job->response));
     if (!job->response) {
         mark_error(job, LLM_TEST_STAGE_API, "Not enough memory to run the diagnostic.");
@@ -981,7 +940,6 @@ static void execute_llm_test(llm_test_job_t *job)
     }
 
 done:
-    stop_timeout_timer(job);
     release_job_resources(job);
     finalize_snapshot(job);
 }
@@ -1141,7 +1099,7 @@ static esp_err_t llm_test_post_handler(httpd_req_t *req)
 
     job = calloc(1, sizeof(*job));
     if (!job) {
-        http_server_runtime_diag_note_alloc_failure(sizeof(*job), 0x4c4c4d54u); /* LLMT */
+        http_server_runtime_diag_note_alloc_failure(sizeof(*job), 0, 0x4c4c4d54u); /* LLMT */
     }
     if (job) {
         job->snapshot = calloc(1, sizeof(*job->snapshot));

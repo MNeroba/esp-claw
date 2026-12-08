@@ -1226,23 +1226,42 @@ fail:
     return NULL;
 }
 
+static cJSON *boot_diag_json(const http_server_diag_boot_t *boot)
+{
+    cJSON *out = cJSON_CreateObject();
+    if (!out) return NULL;
+    cJSON_AddNumberToObject(out, "stage", boot->stage);
+    cJSON_AddNumberToObject(out, "detail", boot->detail);
+    cJSON_AddNumberToObject(out, "sequence", boot->sequence);
+    cJSON_AddNumberToObject(out, "alloc_failures", boot->alloc_failures);
+    cJSON_AddNumberToObject(out, "last_alloc_size", boot->last_alloc_size);
+    cJSON_AddNumberToObject(out, "last_alloc_caps", boot->last_alloc_caps);
+    cJSON_AddNumberToObject(out, "last_alloc_tag", boot->last_alloc_tag);
+    cJSON_AddNumberToObject(out, "free_internal_bytes", boot->free_internal);
+    cJSON_AddNumberToObject(out, "minimum_internal_bytes", boot->minimum_internal);
+    cJSON_AddNumberToObject(out, "free_psram_bytes", boot->free_psram);
+    cJSON_AddNumberToObject(out, "uptime_ms", boot->uptime_ms);
+    cJSON_AddNumberToObject(out, "reset_reason", boot->reset_reason);
+    return out;
+}
+
 static cJSON *build_runtime_diag(void)
 {
     http_server_runtime_diag_t diag;
     http_server_runtime_diag_snapshot(&diag);
     cJSON *out = cJSON_CreateObject();
     if (!out) return NULL;
-    cJSON_AddNumberToObject(out, "stage", diag.stage);
-    cJSON_AddNumberToObject(out, "detail", diag.detail);
-    cJSON_AddNumberToObject(out, "sequence", diag.sequence);
-    cJSON_AddNumberToObject(out, "alloc_failures", diag.alloc_failures);
-    cJSON_AddNumberToObject(out, "last_alloc_size", diag.last_alloc_size);
-    cJSON_AddNumberToObject(out, "last_alloc_tag", diag.last_alloc_tag);
-    cJSON_AddNumberToObject(out, "free_internal_bytes", diag.free_internal);
-    cJSON_AddNumberToObject(out, "minimum_internal_bytes", diag.minimum_internal);
-    cJSON_AddNumberToObject(out, "free_psram_bytes", diag.free_psram);
-    cJSON_AddNumberToObject(out, "uptime_ms", diag.uptime_ms);
-    cJSON_AddNumberToObject(out, "reset_reason", diag.reset_reason);
+    cJSON_AddNumberToObject(out, "boot_sequence", diag.boot_sequence);
+    cJSON *current = boot_diag_json(&diag.current);
+    cJSON *previous = boot_diag_json(&diag.previous);
+    if (!current || !previous) {
+        cJSON_Delete(current);
+        cJSON_Delete(previous);
+        cJSON_Delete(out);
+        return NULL;
+    }
+    cJSON_AddItemToObject(out, "current", current);
+    cJSON_AddItemToObject(out, "previous", previous);
     return out;
 }
 

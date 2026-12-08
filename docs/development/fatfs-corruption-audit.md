@@ -5,7 +5,7 @@ Build audited: `Dec  8 2026 17:25:14`, commit `585f57c4` plus the FATFS changes
 in this document (`git_dirty: true`), app partition only.
 Filesystem: DATA `storage` partition, `0xcaa000`, size `0x300000` (3 MiB),
 FAT12 over ESP-IDF Wear Levelling, 4096-byte sectors/clusters.
-Final combined image after later memory-optimization changes: 3 303 136 B;
+Final combined image after later memory-optimization changes: 3 304 080 B;
 frontend 211 624 B gzip.
 
 ## 1. Backup before any filesystem work

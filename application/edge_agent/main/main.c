@@ -396,6 +396,8 @@ static void memory_monitor_task(void *arg)
 
 void app_main(void)
 {
+    http_server_diag_boot();
+    http_server_diag_register_oom_hook();
     esp_log_level_set("esp-x509-crt-bundle", ESP_LOG_WARN);
     esp_log_level_set("http_reuse", ESP_LOG_WARN);
 

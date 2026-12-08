@@ -54,6 +54,9 @@ esp_err_t http_server_start(void);
 esp_err_t http_server_stop(void);
 esp_err_t http_server_webim_bind_im(void);
 
+/** Rotate RTC diagnostics and register the heap OOM callback at boot. */
+void http_server_diag_boot(void);
+void http_server_diag_register_oom_hook(void);
 /** Record a non-allocating RTC breadcrumb for reset/panic diagnostics. */
 void http_server_diag_mark(uint32_t stage, uint32_t detail);
 

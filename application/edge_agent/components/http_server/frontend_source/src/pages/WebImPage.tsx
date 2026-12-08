@@ -60,7 +60,7 @@ import {
 const DRAFT_POLL_MS = 5000;
 const PROGRESS_POLL_MS = 1000;
 const MAX_IMAGES = 4;
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 512 * 1024;
 
 type SessionFilter = 'all' | 'web' | 'telegram' | 'automation';
 
