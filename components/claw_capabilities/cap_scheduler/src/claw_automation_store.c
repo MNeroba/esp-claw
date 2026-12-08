@@ -1,0 +1,1407 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Automation persistence: definitions, instructions, baseline state,
+ * execution history and drafts under DATA/automations.
+ *
+ * Definitions are written atomically (tmp + fsync + rename). Instructions are
+ * kept in a separate file so scheduler entries stay small. History is pruned
+ * to 20 entries per automation and 512 KiB in total.
+ */
+#include "claw_automation_internal.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "esp_log.h"
+#include "esp_timer.h"
+
+static const char *TAG = "claw_automation_store";
+
+claw_automation_runtime_t s_automation;
+
+const char *claw_automation_root(void)
+{
+    return s_automation.root_dir;
+}
+
+static void path_join(char *dst, size_t size, const char *a, const char *b)
+{
+    strlcpy(dst, a, size);
+    strlcat(dst, "/", size);
+    strlcat(dst, b, size);
+}
+
+static void path_join3(char *dst, size_t size, const char *a, const char *b, const char *c)
+{
+    path_join(dst, size, a, b);
+    strlcat(dst, "/", size);
+    strlcat(dst, c, size);
+}
+
+static esp_err_t ensure_dir(const char *path)
+{
+    struct stat st = {0};
+
+    if (stat(path, &st) == 0) {
+        return S_ISDIR(st.st_mode) ? ESP_OK : ESP_ERR_INVALID_STATE;
+    }
+    if (mkdir(path, 0755) == 0 || errno == EEXIST) {
+        return ESP_OK;
+    }
+    ESP_LOGE(TAG, "mkdir %s failed: errno=%d", path, errno);
+    return ESP_FAIL;
+}
+
+static esp_err_t write_atomic(const char *path, const char *data, size_t len)
+{
+    char tmp[CLAW_AUTOMATION_PATH_MAX + 8];
+    FILE *file;
+
+    if (!path || !data) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    file = fopen(tmp, "wb");
+    if (!file) {
+        ESP_LOGE(TAG, "open %s failed: errno=%d", tmp, errno);
+        return ESP_FAIL;
+    }
+    bool ok = fwrite(data, 1, len, file) == len;
+
+    if (ok && fflush(file) != 0) {
+        ok = false;
+    }
+    if (ok && fsync(fileno(file)) != 0) {
+        ok = false;
+    }
+    if (fclose(file) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        remove(tmp);
+        return ESP_FAIL;
+    }
+    /* FATFS refuses to rename over an existing file, so replace explicitly.
+     * A crash between remove and rename leaves a missing file rather than a
+     * partially written one. */
+    (void)remove(path);
+    if (rename(tmp, path) != 0) {
+        remove(tmp);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t read_file_alloc(const char *path, size_t max_size, char **out)
+{
+    FILE *file;
+    long size;
+    char *data;
+
+    *out = NULL;
+    file = fopen(path, "rb");
+    if (!file) {
+        return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    }
+    if (fseek(file, 0, SEEK_END) != 0 || (size = ftell(file)) < 0 ||
+            (size_t)size > max_size || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    data = calloc(1, (size_t)size + 1);
+    if (!data) {
+        fclose(file);
+        return ESP_ERR_NO_MEM;
+    }
+    if (fread(data, 1, (size_t)size, file) != (size_t)size) {
+        free(data);
+        fclose(file);
+        return ESP_FAIL;
+    }
+    fclose(file);
+    *out = data;
+    return ESP_OK;
+}
+
+static esp_err_t ensure_layout(void)
+{
+    char path[CLAW_AUTOMATION_PATH_MAX];
+    const char *sub[] = { "defs", "instructions", "state", "history", "drafts" };
+
+    for (size_t i = 0; i < sizeof(sub) / sizeof(sub[0]); i++) {
+        path_join(path, sizeof(path), s_automation.root_dir, sub[i]);
+        esp_err_t err = ensure_dir(path);
+
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+    return ESP_OK;
+}
+
+esp_err_t claw_automation_store_init(const char *root_dir)
+{
+    if (!root_dir || !root_dir[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    strlcpy(s_automation.root_dir, root_dir, sizeof(s_automation.root_dir));
+    esp_err_t err = ensure_dir(s_automation.root_dir);
+
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = ensure_layout();
+    if (err == ESP_OK) {
+        s_automation.initialized = true;
+    }
+    return err;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Definition JSON                                                        */
+/* ---------------------------------------------------------------------- */
+
+static const char *type_to_string(claw_automation_type_t type)
+{
+    switch (type) {
+    case CLAW_AUTOMATION_TYPE_REMINDER:
+        return "reminder";
+    case CLAW_AUTOMATION_TYPE_AGENT_TASK:
+        return "agent_task";
+    case CLAW_AUTOMATION_TYPE_MONITORING:
+        return "monitoring";
+    case CLAW_AUTOMATION_TYPE_CAPABILITY_TASK:
+    default:
+        return "capability_task";
+    }
+}
+
+static const char *schedule_kind_to_string(claw_automation_schedule_kind_t kind)
+{
+    switch (kind) {
+    case CLAW_AUTOMATION_SCHEDULE_ONCE:
+        return "once";
+    case CLAW_AUTOMATION_SCHEDULE_DAILY:
+        return "daily";
+    case CLAW_AUTOMATION_SCHEDULE_WEEKLY:
+        return "weekly";
+    case CLAW_AUTOMATION_SCHEDULE_INTERVAL:
+        return "interval";
+    case CLAW_AUTOMATION_SCHEDULE_CRON:
+    default:
+        return "cron";
+    }
+}
+
+static const char *policy_to_string(claw_automation_notify_policy_t policy)
+{
+    switch (policy) {
+    case CLAW_AUTOMATION_POLICY_ON_CHANGE:
+        return "on_change";
+    case CLAW_AUTOMATION_POLICY_ON_ERROR:
+        return "on_error";
+    case CLAW_AUTOMATION_POLICY_NEVER:
+        return "never";
+    case CLAW_AUTOMATION_POLICY_ALWAYS:
+    default:
+        return "always";
+    }
+}
+
+static const char *channel_to_string(claw_automation_delivery_channel_t channel)
+{
+    switch (channel) {
+    case CLAW_AUTOMATION_DELIVERY_TELEGRAM:
+        return "telegram";
+    case CLAW_AUTOMATION_DELIVERY_NONE:
+        return "none";
+    case CLAW_AUTOMATION_DELIVERY_WEB:
+    default:
+        return "web";
+    }
+}
+
+const char *claw_automation_state_name(claw_automation_exec_state_t state)
+{
+    switch (state) {
+    case CLAW_AUTOMATION_STATE_QUEUED:
+        return "queued";
+    case CLAW_AUTOMATION_STATE_RUNNING:
+        return "running";
+    case CLAW_AUTOMATION_STATE_SUCCESS:
+        return "success";
+    case CLAW_AUTOMATION_STATE_NO_CHANGES:
+        return "no_changes";
+    case CLAW_AUTOMATION_STATE_FAILED:
+        return "failed";
+    case CLAW_AUTOMATION_STATE_TIMEOUT:
+        return "timeout";
+    case CLAW_AUTOMATION_STATE_CANCELLED:
+        return "cancelled";
+    case CLAW_AUTOMATION_STATE_SKIPPED:
+        return "skipped";
+    case CLAW_AUTOMATION_STATE_INTERRUPTED:
+        return "interrupted";
+    case CLAW_AUTOMATION_STATE_DELIVERY_FAILED:
+        return "delivery_failed";
+    default:
+        return "unknown";
+    }
+}
+
+static claw_automation_exec_state_t state_from_string(const char *text)
+{
+    if (!text) {
+        return CLAW_AUTOMATION_STATE_FAILED;
+    }
+    if (strcmp(text, "queued") == 0) return CLAW_AUTOMATION_STATE_QUEUED;
+    if (strcmp(text, "running") == 0) return CLAW_AUTOMATION_STATE_RUNNING;
+    if (strcmp(text, "success") == 0) return CLAW_AUTOMATION_STATE_SUCCESS;
+    if (strcmp(text, "no_changes") == 0) return CLAW_AUTOMATION_STATE_NO_CHANGES;
+    if (strcmp(text, "timeout") == 0) return CLAW_AUTOMATION_STATE_TIMEOUT;
+    if (strcmp(text, "cancelled") == 0) return CLAW_AUTOMATION_STATE_CANCELLED;
+    if (strcmp(text, "skipped") == 0) return CLAW_AUTOMATION_STATE_SKIPPED;
+    if (strcmp(text, "interrupted") == 0) return CLAW_AUTOMATION_STATE_INTERRUPTED;
+    if (strcmp(text, "delivery_failed") == 0) return CLAW_AUTOMATION_STATE_DELIVERY_FAILED;
+    return CLAW_AUTOMATION_STATE_FAILED;
+}
+
+static claw_automation_type_t type_from_string(const char *text)
+{
+    if (text && strcmp(text, "reminder") == 0) return CLAW_AUTOMATION_TYPE_REMINDER;
+    if (text && strcmp(text, "agent_task") == 0) return CLAW_AUTOMATION_TYPE_AGENT_TASK;
+    if (text && strcmp(text, "monitoring") == 0) return CLAW_AUTOMATION_TYPE_MONITORING;
+    return CLAW_AUTOMATION_TYPE_CAPABILITY_TASK;
+}
+
+static claw_automation_schedule_kind_t schedule_kind_from_string(const char *text)
+{
+    if (text && strcmp(text, "once") == 0) return CLAW_AUTOMATION_SCHEDULE_ONCE;
+    if (text && strcmp(text, "daily") == 0) return CLAW_AUTOMATION_SCHEDULE_DAILY;
+    if (text && strcmp(text, "weekly") == 0) return CLAW_AUTOMATION_SCHEDULE_WEEKLY;
+    if (text && strcmp(text, "interval") == 0) return CLAW_AUTOMATION_SCHEDULE_INTERVAL;
+    return CLAW_AUTOMATION_SCHEDULE_CRON;
+}
+
+static claw_automation_notify_policy_t policy_from_string(const char *text)
+{
+    if (text && strcmp(text, "on_change") == 0) return CLAW_AUTOMATION_POLICY_ON_CHANGE;
+    if (text && strcmp(text, "on_error") == 0) return CLAW_AUTOMATION_POLICY_ON_ERROR;
+    if (text && strcmp(text, "never") == 0) return CLAW_AUTOMATION_POLICY_NEVER;
+    return CLAW_AUTOMATION_POLICY_ALWAYS;
+}
+
+static claw_automation_delivery_channel_t channel_from_string(const char *text)
+{
+    if (text && strcmp(text, "telegram") == 0) return CLAW_AUTOMATION_DELIVERY_TELEGRAM;
+    if (text && strcmp(text, "none") == 0) return CLAW_AUTOMATION_DELIVERY_NONE;
+    return CLAW_AUTOMATION_DELIVERY_WEB;
+}
+
+static void copy_string(cJSON *root, const char *key, char *dst, size_t size)
+{
+    const char *value = cJSON_GetStringValue(cJSON_GetObjectItem(root, key));
+
+    if (value) {
+        strlcpy(dst, value, size);
+    }
+}
+
+static int64_t json_int64(cJSON *root, const char *key, int64_t fallback)
+{
+    cJSON *value = cJSON_GetObjectItem(root, key);
+
+    return cJSON_IsNumber(value) ? (int64_t)value->valuedouble : fallback;
+}
+
+static uint32_t json_u32(cJSON *root, const char *key, uint32_t fallback)
+{
+    cJSON *value = cJSON_GetObjectItem(root, key);
+
+    if (!cJSON_IsNumber(value) || value->valuedouble < 0) {
+        return fallback;
+    }
+    return (uint32_t)value->valuedouble;
+}
+
+esp_err_t claw_automation_def_from_json(cJSON *root, claw_automation_def_t *out)
+{
+    cJSON *schedule;
+
+    if (!cJSON_IsObject(root) || !out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    out->timeout_ms = CLAW_AUTOMATION_DEFAULT_TIMEOUT_MS;
+    out->token_budget = CLAW_AUTOMATION_DEFAULT_TOKEN_BUDGET;
+    out->policy = CLAW_AUTOMATION_POLICY_ALWAYS;
+    out->channel = CLAW_AUTOMATION_DELIVERY_WEB;
+    out->misfire = CLAW_AUTOMATION_MISFIRE_SKIP;
+    out->revision = 1;
+
+    copy_string(root, "id", out->id, sizeof(out->id));
+    copy_string(root, "name", out->name, sizeof(out->name));
+    copy_string(root, "description", out->description, sizeof(out->description));
+    out->type = type_from_string(cJSON_GetStringValue(cJSON_GetObjectItem(root, "type")));
+    out->enabled = true;
+    if (cJSON_GetObjectItem(root, "enabled")) {
+        out->enabled = cJSON_IsTrue(cJSON_GetObjectItem(root, "enabled"));
+    }
+    out->paused = cJSON_IsTrue(cJSON_GetObjectItem(root, "paused"));
+
+    schedule = cJSON_GetObjectItem(root, "schedule");
+    if (cJSON_IsObject(schedule)) {
+        out->schedule_kind = schedule_kind_from_string(
+            cJSON_GetStringValue(cJSON_GetObjectItem(schedule, "kind")));
+        out->at_ms = json_int64(schedule, "at_ms", 0);
+        copy_string(schedule, "time", out->time, sizeof(out->time));
+        out->interval_ms = json_int64(schedule, "interval_ms", 0);
+        copy_string(schedule, "cron", out->cron, sizeof(out->cron));
+        out->start_at_ms = json_int64(schedule, "start_at_ms", 0);
+        out->end_at_ms = json_int64(schedule, "end_at_ms", 0);
+        out->max_runs = (int)json_int64(schedule, "max_runs", 0);
+        cJSON *days = cJSON_GetObjectItem(schedule, "weekdays");
+
+        if (cJSON_IsArray(days)) {
+            cJSON *day = NULL;
+
+            cJSON_ArrayForEach(day, days) {
+                if (cJSON_IsNumber(day) && day->valuedouble >= 0 && day->valuedouble <= 6) {
+                    out->weekdays |= (uint8_t)(1U << (int)day->valuedouble);
+                }
+            }
+        } else {
+            out->weekdays = (uint8_t)json_u32(schedule, "weekdays", 0);
+        }
+    }
+
+    copy_string(root, "capability", out->capability, sizeof(out->capability));
+    cJSON *input = cJSON_GetObjectItem(root, "input");
+    if (cJSON_IsObject(input)) {
+        char *rendered = cJSON_PrintUnformatted(input);
+
+        if (rendered) {
+            strlcpy(out->cap_input, rendered, sizeof(out->cap_input));
+            free(rendered);
+        }
+    } else if (cJSON_IsString(input)) {
+        strlcpy(out->cap_input, input->valuestring, sizeof(out->cap_input));
+    }
+
+    cJSON *delivery = cJSON_GetObjectItem(root, "delivery");
+    if (cJSON_IsObject(delivery)) {
+        out->channel = channel_from_string(
+            cJSON_GetStringValue(cJSON_GetObjectItem(delivery, "channel")));
+        copy_string(delivery, "chat_id", out->chat_id, sizeof(out->chat_id));
+        out->policy = policy_from_string(
+            cJSON_GetStringValue(cJSON_GetObjectItem(delivery, "policy")));
+    }
+
+    cJSON *limits = cJSON_GetObjectItem(root, "limits");
+    if (cJSON_IsObject(limits)) {
+        out->timeout_ms = json_u32(limits, "timeout_ms", out->timeout_ms);
+        out->token_budget = json_u32(limits, "token_budget", out->token_budget);
+        out->max_output_tokens = json_u32(limits, "max_output_tokens", 0);
+        out->max_tool_calls = json_u32(limits, "max_tool_calls", 0);
+        out->max_iterations = json_u32(limits, "max_iterations", 0);
+        out->retries = json_u32(limits, "retries", 0);
+    }
+    const char *misfire = cJSON_GetStringValue(cJSON_GetObjectItem(root, "misfire"));
+    out->misfire = (misfire && strcmp(misfire, "run_once") == 0) ?
+                   CLAW_AUTOMATION_MISFIRE_RUN_ONCE : CLAW_AUTOMATION_MISFIRE_SKIP;
+
+    cJSON *compare = cJSON_GetObjectItem(root, "compare");
+    if (cJSON_IsObject(compare)) {
+        copy_string(compare, "op", out->compare_op, sizeof(out->compare_op));
+        out->compare_threshold = cJSON_GetNumberValue(
+                                     cJSON_GetObjectItem(compare, "threshold"));
+        copy_string(compare, "path", out->compare_path, sizeof(out->compare_path));
+    }
+    cJSON *tools = cJSON_GetObjectItem(root, "tools");
+
+    if (cJSON_IsArray(tools)) {
+        size_t used = 0;
+        cJSON *tool = NULL;
+
+        cJSON_ArrayForEach(tool, tools) {
+            const char *value = cJSON_GetStringValue(tool);
+            int written;
+
+            if (!value || !value[0]) {
+                continue;
+            }
+            written = snprintf(out->tools_csv + used, sizeof(out->tools_csv) - used,
+                               "%s%s", used ? "," : "", value);
+            if (written <= 0 || (size_t)written >= sizeof(out->tools_csv) - used) {
+                break;
+            }
+            used += (size_t)written;
+        }
+    }
+    out->revision = json_u32(root, "revision", 1);
+    return ESP_OK;
+}
+
+cJSON *claw_automation_def_to_json(const claw_automation_def_t *def)
+{
+    cJSON *root;
+    cJSON *schedule;
+    cJSON *delivery;
+    cJSON *limits;
+    cJSON *compare;
+
+    if (!def) {
+        return NULL;
+    }
+    root = cJSON_CreateObject();
+    schedule = cJSON_CreateObject();
+    delivery = cJSON_CreateObject();
+    limits = cJSON_CreateObject();
+    compare = cJSON_CreateObject();
+    if (!root || !schedule || !delivery || !limits || !compare) {
+        cJSON_Delete(root);
+        cJSON_Delete(schedule);
+        cJSON_Delete(delivery);
+        cJSON_Delete(limits);
+        cJSON_Delete(compare);
+        return NULL;
+    }
+    cJSON_AddStringToObject(root, "id", def->id);
+    cJSON_AddStringToObject(root, "name", def->name);
+    cJSON_AddStringToObject(root, "description", def->description);
+    cJSON_AddStringToObject(root, "type", type_to_string(def->type));
+    cJSON_AddBoolToObject(root, "enabled", def->enabled);
+    cJSON_AddBoolToObject(root, "paused", def->paused);
+
+    cJSON_AddStringToObject(schedule, "kind", schedule_kind_to_string(def->schedule_kind));
+    cJSON_AddNumberToObject(schedule, "at_ms", (double)def->at_ms);
+    cJSON_AddStringToObject(schedule, "time", def->time);
+    cJSON *days = cJSON_CreateArray();
+
+    if (days) {
+        for (int day = 0; day < 7; day++) {
+            if (def->weekdays & (1U << day)) {
+                cJSON_AddItemToArray(days, cJSON_CreateNumber(day));
+            }
+        }
+        cJSON_AddItemToObject(schedule, "weekdays", days);
+    }
+    cJSON_AddNumberToObject(schedule, "interval_ms", (double)def->interval_ms);
+    cJSON_AddStringToObject(schedule, "cron", def->cron);
+    cJSON_AddNumberToObject(schedule, "start_at_ms", (double)def->start_at_ms);
+    cJSON_AddNumberToObject(schedule, "end_at_ms", (double)def->end_at_ms);
+    cJSON_AddNumberToObject(schedule, "max_runs", def->max_runs);
+    cJSON_AddItemToObject(root, "schedule", schedule);
+
+    cJSON_AddStringToObject(root, "capability", def->capability);
+    cJSON *input = NULL;
+
+    if (def->cap_input[0]) {
+        input = cJSON_Parse(def->cap_input);
+    }
+    cJSON_AddItemToObject(root, "input", input ? input : cJSON_CreateObject());
+
+    cJSON_AddStringToObject(delivery, "channel", channel_to_string(def->channel));
+    cJSON_AddStringToObject(delivery, "chat_id", def->chat_id);
+    cJSON_AddStringToObject(delivery, "policy", policy_to_string(def->policy));
+    cJSON_AddItemToObject(root, "delivery", delivery);
+
+    cJSON_AddNumberToObject(limits, "timeout_ms", def->timeout_ms);
+    cJSON_AddNumberToObject(limits, "token_budget", def->token_budget);
+    cJSON_AddNumberToObject(limits, "max_output_tokens", def->max_output_tokens);
+    cJSON_AddNumberToObject(limits, "max_tool_calls", def->max_tool_calls);
+    cJSON_AddNumberToObject(limits, "max_iterations", def->max_iterations);
+    cJSON_AddNumberToObject(limits, "retries", def->retries);
+    cJSON_AddItemToObject(root, "limits", limits);
+
+    cJSON_AddStringToObject(root, "misfire",
+                            def->misfire == CLAW_AUTOMATION_MISFIRE_RUN_ONCE ?
+                            "run_once" : "skip");
+    cJSON_AddStringToObject(compare, "op", def->compare_op);
+    cJSON_AddNumberToObject(compare, "threshold", def->compare_threshold);
+    cJSON_AddStringToObject(compare, "path", def->compare_path);
+    cJSON_AddItemToObject(root, "compare", compare);
+
+    cJSON *tools = cJSON_CreateArray();
+
+    if (tools) {
+        char buffer[CLAW_AUTOMATION_TOOLS_LEN];
+        char *save = NULL;
+        char *token;
+
+        strlcpy(buffer, def->tools_csv, sizeof(buffer));
+        for (token = strtok_r(buffer, ",", &save); token;
+                token = strtok_r(NULL, ",", &save)) {
+            cJSON_AddItemToArray(tools, cJSON_CreateString(token));
+        }
+        cJSON_AddItemToObject(root, "tools", tools);
+    }
+    cJSON_AddNumberToObject(root, "revision", def->revision);
+    return root;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Definition files                                                       */
+/* ---------------------------------------------------------------------- */
+
+static void def_path(char *dst, size_t size, const char *id)
+{
+    char name[CLAW_AUTOMATION_ID_LEN + 8];
+
+    snprintf(name, sizeof(name), "%s.json", id);
+    path_join(dst, size, s_automation.root_dir, "defs");
+    strlcat(dst, "/", size);
+    strlcat(dst, name, size);
+}
+
+static void instruction_path(char *dst, size_t size, const char *id)
+{
+    char name[CLAW_AUTOMATION_ID_LEN + 8];
+
+    snprintf(name, sizeof(name), "%s.txt", id);
+    path_join(dst, size, s_automation.root_dir, "instructions");
+    strlcat(dst, "/", size);
+    strlcat(dst, name, size);
+}
+
+esp_err_t claw_automation_store_load_def(const char *id,
+                                         claw_automation_def_t *out_def,
+                                         char **out_instruction)
+{
+    char path[CLAW_AUTOMATION_PATH_MAX];
+    char *json = NULL;
+    cJSON *root;
+    esp_err_t err;
+
+    if (out_instruction) {
+        *out_instruction = NULL;
+    }
+    def_path(path, sizeof(path), id);
+    err = read_file_alloc(path, 8192, &json);
+    if (err != ESP_OK) {
+        return err;
+    }
+    root = cJSON_Parse(json);
+    free(json);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    err = claw_automation_def_from_json(root, out_def);
+    cJSON_Delete(root);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (out_instruction) {
+        char ipath[CLAW_AUTOMATION_PATH_MAX];
+
+        instruction_path(ipath, sizeof(ipath), id);
+        err = read_file_alloc(ipath, CLAW_AUTOMATION_INSTRUCTION_MAX, out_instruction);
+        if (err == ESP_ERR_NOT_FOUND) {
+            *out_instruction = strdup("");
+            err = ESP_OK;
+        }
+    }
+    return err;
+}
+
+esp_err_t claw_automation_store_save_def(const claw_automation_def_t *def,
+                                         const char *instruction)
+{
+    char path[CLAW_AUTOMATION_PATH_MAX];
+    cJSON *root;
+    char *json;
+    esp_err_t err;
+
+    if (!def || !def->id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    root = claw_automation_def_to_json(def);
+    if (!root) {
+        return ESP_ERR_NO_MEM;
+    }
+    json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!json) {
+        return ESP_ERR_NO_MEM;
+    }
+    def_path(path, sizeof(path), def->id);
+    err = write_atomic(path, json, strlen(json));
+    free(json);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (instruction) {
+        instruction_path(path, sizeof(path), def->id);
+        err = write_atomic(path, instruction, strlen(instruction));
+    }
+    return err;
+}
+
+esp_err_t claw_automation_store_delete_def(const char *id)
+{
+    char path[CLAW_AUTOMATION_PATH_MAX];
+
+    def_path(path, sizeof(path), id);
+    remove(path);
+    instruction_path(path, sizeof(path), id);
+    remove(path);
+    path_join3(path, sizeof(path), s_automation.root_dir, "state", id);
+    strlcat(path, ".json", sizeof(path));
+    remove(path);
+    return ESP_OK;
+}
+
+/* ---------------------------------------------------------------------- */
+/* State                                                                  */
+/* ---------------------------------------------------------------------- */
+
+static void state_path(char *dst, size_t size, const char *id)
+{
+    char name[CLAW_AUTOMATION_ID_LEN + 8];
+
+    snprintf(name, sizeof(name), "%s.json", id);
+    path_join(dst, size, s_automation.root_dir, "state");
+    strlcat(dst, "/", size);
+    strlcat(dst, name, size);
+}
+
+esp_err_t claw_automation_store_load_state(const char *id, cJSON **out_state)
+{
+    char path[CLAW_AUTOMATION_PATH_MAX];
+    char *json = NULL;
+    esp_err_t err;
+
+    *out_state = NULL;
+    state_path(path, sizeof(path), id);
+    err = read_file_alloc(path, 8192, &json);
+    if (err != ESP_OK) {
+        return err;
+    }
+    *out_state = cJSON_Parse(json);
+    free(json);
+    if (!cJSON_IsObject(*out_state)) {
+        cJSON_Delete(*out_state);
+        *out_state = NULL;
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    return ESP_OK;
+}
+
+esp_err_t claw_automation_store_save_state(const char *id, cJSON *state)
+{
+    char path[CLAW_AUTOMATION_PATH_MAX];
+    char dir[CLAW_AUTOMATION_PATH_MAX];
+    char *json;
+    esp_err_t err;
+
+    if (!state) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    path_join(dir, sizeof(dir), s_automation.root_dir, "state");
+    err = ensure_dir(dir);
+    if (err != ESP_OK) {
+        return err;
+    }
+    json = cJSON_PrintUnformatted(state);
+    if (!json) {
+        return ESP_ERR_NO_MEM;
+    }
+    state_path(path, sizeof(path), id);
+    err = write_atomic(path, json, strlen(json));
+    free(json);
+    return err;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Executions                                                             */
+/* ---------------------------------------------------------------------- */
+
+static void history_dir(char *dst, size_t size, const char *automation_id)
+{
+    path_join3(dst, size, s_automation.root_dir, "history", automation_id);
+}
+
+static esp_err_t ensure_history_dir(const char *automation_id)
+{
+    char dir[CLAW_AUTOMATION_PATH_MAX];
+
+    history_dir(dir, sizeof(dir), automation_id);
+    return ensure_dir(dir);
+}
+
+static void execution_path(char *dst, size_t size, const char *automation_id, const char *exec_id)
+{
+    char dir[CLAW_AUTOMATION_PATH_MAX];
+    char name[CLAW_AUTOMATION_EXEC_ID_LEN + 8];
+
+    history_dir(dir, sizeof(dir), automation_id);
+    snprintf(name, sizeof(name), "%s.json", exec_id);
+    path_join(dst, size, dir, name);
+}
+
+static cJSON *execution_to_json(const claw_automation_execution_t *exec, const char *result)
+{
+    cJSON *root = cJSON_CreateObject();
+
+    if (!root) {
+        return NULL;
+    }
+    cJSON_AddStringToObject(root, "id", exec->id);
+    cJSON_AddStringToObject(root, "automation_id", exec->automation_id);
+    cJSON_AddStringToObject(root, "automation_name", exec->automation_name);
+    cJSON_AddStringToObject(root, "event_id", exec->event_id);
+    cJSON_AddNumberToObject(root, "request_id", exec->request_id);
+    cJSON_AddStringToObject(root, "state", claw_automation_state_name(exec->state));
+    cJSON_AddNumberToObject(root, "scheduled_ms", (double)exec->scheduled_ms);
+    cJSON_AddNumberToObject(root, "started_ms", (double)exec->started_ms);
+    cJSON_AddNumberToObject(root, "finished_ms", (double)exec->finished_ms);
+    cJSON_AddNumberToObject(root, "duration_ms", exec->duration_ms);
+    cJSON_AddNumberToObject(root, "iterations", exec->iterations);
+    cJSON_AddNumberToObject(root, "tool_calls", exec->tool_calls);
+    cJSON_AddNumberToObject(root, "prompt_tokens", exec->prompt_tokens);
+    cJSON_AddNumberToObject(root, "completion_tokens", exec->completion_tokens);
+    cJSON_AddBoolToObject(root, "changed", exec->changed);
+    cJSON_AddBoolToObject(root, "notified", exec->notified);
+    cJSON_AddStringToObject(root, "delivery", exec->delivery);
+    cJSON_AddStringToObject(root, "summary", exec->summary);
+    cJSON_AddStringToObject(root, "error", exec->error);
+    cJSON_AddStringToObject(root, "hash", exec->hash);
+    if (result && result[0]) {
+        char truncated[CLAW_AUTOMATION_RESULT_MAX + 1];
+
+        strlcpy(truncated, result, sizeof(truncated));
+        cJSON_AddStringToObject(root, "result", truncated);
+    }
+    return root;
+}
+
+static esp_err_t write_execution_file(const claw_automation_execution_t *exec,
+                                      const char *result)
+{
+    char path[CLAW_AUTOMATION_PATH_MAX];
+    cJSON *root;
+    char *json;
+    esp_err_t err;
+
+    err = ensure_history_dir(exec->automation_id);
+    if (err != ESP_OK) {
+        return err;
+    }
+    root = execution_to_json(exec, result);
+    if (!root) {
+        return ESP_ERR_NO_MEM;
+    }
+    json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!json) {
+        return ESP_ERR_NO_MEM;
+    }
+    execution_path(path, sizeof(path), exec->automation_id, exec->id);
+    err = write_atomic(path, json, strlen(json));
+    free(json);
+    if (err == ESP_OK) {
+        (void)claw_automation_store_prune();
+    }
+    return err;
+}
+
+esp_err_t claw_automation_store_write_running(const claw_automation_execution_t *exec)
+{
+    return write_execution_file(exec, NULL);
+}
+
+esp_err_t claw_automation_store_write_execution(const claw_automation_execution_t *exec,
+                                                const char *result_text)
+{
+    return write_execution_file(exec, result_text);
+}
+
+/* Directory helpers */
+typedef struct {
+    char path[CLAW_AUTOMATION_PATH_MAX];
+    int64_t mtime_ms;
+    size_t size;
+} history_file_t;
+
+static int compare_history_desc(const void *a, const void *b)
+{
+    const history_file_t *fa = a;
+    const history_file_t *fb = b;
+
+    if (fa->mtime_ms != fb->mtime_ms) {
+        return fa->mtime_ms < fb->mtime_ms ? 1 : -1;
+    }
+    return strcmp(fb->path, fa->path);
+}
+
+static int compare_names_desc(const void *a, const void *b)
+{
+    const char *na = *(const char *const *)a;
+    const char *nb = *(const char *const *)b;
+
+    return strcmp(nb, na);
+}
+
+static size_t collect_history_files(const char *automation_id,
+                                    history_file_t *files,
+                                    size_t max_files)
+{
+    char dir[CLAW_AUTOMATION_PATH_MAX];
+    DIR *handle;
+    struct dirent *entry;
+    size_t count = 0;
+
+    if (automation_id && automation_id[0]) {
+        history_dir(dir, sizeof(dir), automation_id);
+    } else {
+        path_join(dir, sizeof(dir), s_automation.root_dir, "history");
+    }
+    handle = opendir(dir);
+    if (!handle) {
+        return 0;
+    }
+    while ((entry = readdir(handle)) != NULL && count < max_files) {
+        char full[CLAW_AUTOMATION_PATH_MAX];
+        struct stat st;
+
+        if (entry->d_name[0] == '.') {
+            continue;
+        }
+        if (automation_id && automation_id[0]) {
+            if (strstr(entry->d_name, ".json") == NULL) {
+                continue;
+            }
+            strlcpy(full, dir, sizeof(full));
+            strlcat(full, "/", sizeof(full));
+            strlcat(full, entry->d_name, sizeof(full));
+        } else {
+            /* Global scan: entry is a task directory. */
+            DIR *task = NULL;
+            struct dirent *file = NULL;
+            char task_dir[CLAW_AUTOMATION_PATH_MAX];
+
+            if (strstr(entry->d_name, ".json") != NULL) {
+                continue;
+            }
+            strlcpy(task_dir, dir, sizeof(task_dir));
+            strlcat(task_dir, "/", sizeof(task_dir));
+            strlcat(task_dir, entry->d_name, sizeof(task_dir));
+            task = opendir(task_dir);
+            if (!task) {
+                continue;
+            }
+            while ((file = readdir(task)) != NULL && count < max_files) {
+                char file_path[CLAW_AUTOMATION_PATH_MAX];
+
+                if (file->d_name[0] == '.' || strstr(file->d_name, ".json") == NULL) {
+                    continue;
+                }
+                strlcpy(file_path, task_dir, sizeof(file_path));
+                strlcat(file_path, "/", sizeof(file_path));
+                strlcat(file_path, file->d_name, sizeof(file_path));
+                if (stat(file_path, &st) != 0) {
+                    continue;
+                }
+                strlcpy(files[count].path, file_path, sizeof(files[count].path));
+                files[count].mtime_ms = (int64_t)st.st_mtime * 1000;
+                files[count].size = (size_t)st.st_size;
+                count++;
+            }
+            closedir(task);
+            continue;
+        }
+        if (stat(full, &st) != 0) {
+            continue;
+        }
+        strlcpy(files[count].path, full, sizeof(files[count].path));
+        files[count].mtime_ms = (int64_t)st.st_mtime * 1000;
+        files[count].size = (size_t)st.st_size;
+        count++;
+    }
+    closedir(handle);
+    qsort(files, count, sizeof(files[0]), compare_history_desc);
+    return count;
+}
+
+static char *read_json_file(const char *path)
+{
+    char *json = NULL;
+
+    if (read_file_alloc(path, 8192, &json) != ESP_OK) {
+        return NULL;
+    }
+    return json;
+}
+
+esp_err_t claw_automation_store_history_json(const char *automation_id,
+                                             size_t offset,
+                                             size_t limit,
+                                             char **out_json)
+{
+    const size_t max_files = 256;
+    history_file_t *files = calloc(max_files, sizeof(history_file_t));
+    cJSON *array = cJSON_CreateArray();
+
+    *out_json = NULL;
+    if (!files || !array) {
+        free(files);
+        cJSON_Delete(array);
+        return ESP_ERR_NO_MEM;
+    }
+    size_t count = collect_history_files(automation_id, files, max_files);
+    size_t emitted = 0;
+
+    for (size_t i = offset; i < count && emitted < limit; i++) {
+        char *json = read_json_file(files[i].path);
+        cJSON *item = json ? cJSON_Parse(json) : NULL;
+
+        free(json);
+        if (cJSON_IsObject(item)) {
+            cJSON_AddItemToArray(array, item);
+            emitted++;
+        } else {
+            cJSON_Delete(item);
+        }
+    }
+    *out_json = cJSON_PrintUnformatted(array);
+    cJSON_Delete(array);
+    free(files);
+    return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+esp_err_t claw_automation_store_execution_json(const char *exec_id, char **out_json)
+{
+    const size_t max_files = 512;
+    history_file_t *files = calloc(max_files, sizeof(history_file_t));
+
+    *out_json = NULL;
+    if (!files) {
+        return ESP_ERR_NO_MEM;
+    }
+    size_t count = collect_history_files(NULL, files, max_files);
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+
+    for (size_t i = 0; i < count; i++) {
+        if (strstr(files[i].path, exec_id) == NULL) {
+            continue;
+        }
+        *out_json = read_json_file(files[i].path);
+        err = *out_json ? ESP_OK : ESP_FAIL;
+        break;
+    }
+    free(files);
+    return err;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Listing and definitions                                                */
+/* ---------------------------------------------------------------------- */
+
+static bool contains_ci(const char *haystack, const char *needle)
+{
+    size_t len;
+
+    if (!needle || !needle[0]) {
+        return true;
+    }
+    if (!haystack) {
+        return false;
+    }
+    len = strlen(needle);
+    for (const char *p = haystack; *p; p++) {
+        size_t i = 0;
+
+        while (i < len && p[i] &&
+                tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == len) {
+            return true;
+        }
+    }
+    return false;
+}
+
+esp_err_t claw_automation_store_list_json(size_t offset,
+                                          size_t limit,
+                                          const char *query,
+                                          char **out_json)
+{
+    char dir[CLAW_AUTOMATION_PATH_MAX];
+    DIR *handle;
+    struct dirent *entry;
+    cJSON *array = cJSON_CreateArray();
+    size_t matched = 0;
+    size_t emitted = 0;
+
+    *out_json = NULL;
+    if (!array) {
+        return ESP_ERR_NO_MEM;
+    }
+    path_join(dir, sizeof(dir), s_automation.root_dir, "defs");
+    handle = opendir(dir);
+    if (!handle) {
+        *out_json = cJSON_PrintUnformatted(array);
+        cJSON_Delete(array);
+        return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
+    }
+    while ((entry = readdir(handle)) != NULL) {
+        char id[CLAW_AUTOMATION_ID_LEN];
+        char path[CLAW_AUTOMATION_PATH_MAX];
+        char *json;
+        cJSON *root;
+
+        if (entry->d_name[0] == '.' || strstr(entry->d_name, ".json") == NULL) {
+            continue;
+        }
+        strlcpy(id, entry->d_name, sizeof(id));
+        char *dot = strrchr(id, '.');
+
+        if (dot) {
+            *dot = '\0';
+        }
+        strlcpy(path, dir, sizeof(path));
+            strlcat(path, "/", sizeof(path));
+            strlcat(path, entry->d_name, sizeof(path));
+        json = read_json_file(path);
+        root = json ? cJSON_Parse(json) : NULL;
+
+        free(json);
+        if (!cJSON_IsObject(root)) {
+            cJSON_Delete(root);
+            continue;
+        }
+        const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(root, "name"));
+        const char *description = cJSON_GetStringValue(
+                                      cJSON_GetObjectItem(root, "description"));
+
+        if (!contains_ci(name, query) && !contains_ci(description, query) &&
+                !contains_ci(id, query)) {
+            cJSON_Delete(root);
+            continue;
+        }
+        matched++;
+        if (matched > offset && emitted < limit) {
+            cJSON_AddItemToArray(array, root);
+            emitted++;
+        } else {
+            cJSON_Delete(root);
+        }
+    }
+    closedir(handle);
+    *out_json = cJSON_PrintUnformatted(array);
+    cJSON_Delete(array);
+    return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+esp_err_t claw_automation_store_get_json(const char *id,
+                                         bool with_instruction,
+                                         char **out_json)
+{
+    claw_automation_def_t def;
+    char *instruction = NULL;
+    esp_err_t err = claw_automation_store_load_def(id, &def, &instruction);
+
+    *out_json = NULL;
+    if (err != ESP_OK) {
+        return err;
+    }
+    cJSON *root = claw_automation_def_to_json(&def);
+
+    if (!root) {
+        free(instruction);
+        return ESP_ERR_NO_MEM;
+    }
+    if (with_instruction) {
+        cJSON_AddStringToObject(root, "instruction", instruction ? instruction : "");
+    }
+    *out_json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    free(instruction);
+    return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Summary                                                                */
+/* ---------------------------------------------------------------------- */
+
+static size_t directory_size(const char *path)
+{
+    DIR *dir = opendir(path);
+    struct dirent *entry;
+    size_t total = 0;
+
+    if (!dir) {
+        return 0;
+    }
+    while ((entry = readdir(dir)) != NULL) {
+        char full[CLAW_AUTOMATION_PATH_MAX];
+        struct stat st;
+
+        if (entry->d_name[0] == '.') {
+            continue;
+        }
+        strlcpy(full, path, sizeof(full));
+        strlcat(full, "/", sizeof(full));
+        strlcat(full, entry->d_name, sizeof(full));
+        if (stat(full, &st) != 0) {
+            continue;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            total += directory_size(full);
+        } else if (S_ISREG(st.st_mode)) {
+            total += (size_t)st.st_size;
+        }
+    }
+    closedir(dir);
+    return total;
+}
+
+esp_err_t claw_automation_store_summary_json(char **out_json)
+{
+    char dir[CLAW_AUTOMATION_PATH_MAX];
+    DIR *handle;
+    struct dirent *entry;
+    cJSON *root = cJSON_CreateObject();
+    int total = 0;
+    int enabled = 0;
+    int paused = 0;
+    int failed = 0;
+    int running = 0;
+    int64_t next_ms = 0;
+
+    *out_json = NULL;
+    if (!root) {
+        return ESP_ERR_NO_MEM;
+    }
+    path_join(dir, sizeof(dir), s_automation.root_dir, "defs");
+    handle = opendir(dir);
+    if (handle) {
+        while ((entry = readdir(handle)) != NULL) {
+            claw_automation_def_t def;
+            char id[CLAW_AUTOMATION_ID_LEN];
+            char path[CLAW_AUTOMATION_PATH_MAX];
+            char *json;
+            cJSON *item;
+
+            if (entry->d_name[0] == '.' || strstr(entry->d_name, ".json") == NULL) {
+                continue;
+            }
+            strlcpy(id, entry->d_name, sizeof(id));
+            char *dot = strrchr(id, '.');
+
+            if (dot) {
+                *dot = '\0';
+            }
+            strlcpy(path, dir, sizeof(path));
+            strlcat(path, "/", sizeof(path));
+            strlcat(path, entry->d_name, sizeof(path));
+            json = read_json_file(path);
+            item = json ? cJSON_Parse(json) : NULL;
+
+            free(json);
+            if (!cJSON_IsObject(item)) {
+                cJSON_Delete(item);
+                continue;
+            }
+            memset(&def, 0, sizeof(def));
+            if (claw_automation_def_from_json(item, &def) == ESP_OK) {
+                total++;
+                if (def.enabled) {
+                    enabled++;
+                }
+                if (def.paused) {
+                    paused++;
+                }
+            }
+            cJSON_Delete(item);
+
+            char sched_id[CAP_SCHEDULER_ID_LEN];
+            cap_scheduler_snapshot_t snapshot;
+
+            snprintf(sched_id, sizeof(sched_id), "auto_%s", id);
+            if (cap_scheduler_get_snapshot(sched_id, &snapshot) == ESP_OK) {
+                if (snapshot.status == CAP_SCHEDULER_STATUS_RUNNING) {
+                    running++;
+                }
+                if (snapshot.next_fire_ms > 0 &&
+                        (next_ms == 0 || snapshot.next_fire_ms < next_ms)) {
+                    next_ms = snapshot.next_fire_ms;
+                }
+                if (snapshot.status == CAP_SCHEDULER_STATUS_ERROR) {
+                    failed++;
+                }
+            }
+        }
+        closedir(handle);
+    }
+    char history_path[CLAW_AUTOMATION_PATH_MAX];
+    char defs_path[CLAW_AUTOMATION_PATH_MAX];
+    char instructions_path[CLAW_AUTOMATION_PATH_MAX];
+
+    path_join(history_path, sizeof(history_path), s_automation.root_dir, "history");
+    path_join(defs_path, sizeof(defs_path), s_automation.root_dir, "defs");
+    path_join(instructions_path, sizeof(instructions_path), s_automation.root_dir,
+              "instructions");
+    cJSON_AddNumberToObject(root, "total", total);
+    cJSON_AddNumberToObject(root, "enabled", enabled);
+    cJSON_AddNumberToObject(root, "paused", paused);
+    cJSON_AddNumberToObject(root, "running", running);
+    cJSON_AddNumberToObject(root, "failed", failed);
+    cJSON_AddNumberToObject(root, "next_ms", (double)next_ms);
+    cJSON_AddNumberToObject(root, "history_bytes", directory_size(history_path));
+    cJSON_AddNumberToObject(root, "defs_bytes", directory_size(defs_path) +
+                            directory_size(instructions_path));
+    cJSON_AddNumberToObject(root, "history_limit_bytes",
+                            CLAW_AUTOMATION_HISTORY_TOTAL_BYTES);
+    *out_json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Retention and recovery                                                 */
+/* ---------------------------------------------------------------------- */
+
+esp_err_t claw_automation_store_prune(void)
+{
+    const size_t max_files = 512;
+    history_file_t *files = calloc(max_files, sizeof(history_file_t));
+
+    if (!files) {
+        return ESP_ERR_NO_MEM;
+    }
+    size_t count = collect_history_files(NULL, files, max_files);
+    size_t total = 0;
+
+    for (size_t i = 0; i < count; i++) {
+        total += files[i].size;
+    }
+    /* Delete oldest entries until the global limit is respected. */
+    for (size_t i = 0; i < count && total > CLAW_AUTOMATION_HISTORY_TOTAL_BYTES; i++) {
+        if (remove(files[i].path) == 0) {
+            total -= files[i].size;
+        }
+    }
+    free(files);
+    return ESP_OK;
+}
+
+esp_err_t claw_automation_store_mark_interrupted(void)
+{
+    const size_t max_files = 512;
+    history_file_t *files = calloc(max_files, sizeof(history_file_t));
+
+    if (!files) {
+        return ESP_ERR_NO_MEM;
+    }
+    size_t count = collect_history_files(NULL, files, max_files);
+
+    for (size_t i = 0; i < count; i++) {
+        char *json = read_json_file(files[i].path);
+        cJSON *root = json ? cJSON_Parse(json) : NULL;
+
+        free(json);
+        if (!cJSON_IsObject(root)) {
+            cJSON_Delete(root);
+            continue;
+        }
+        const char *state = cJSON_GetStringValue(cJSON_GetObjectItem(root, "state"));
+
+        if (state && (strcmp(state, "running") == 0 || strcmp(state, "queued") == 0)) {
+            cJSON_DeleteItemFromObjectCaseSensitive(root, "state");
+            cJSON_AddStringToObject(root, "state", "interrupted");
+            cJSON_AddStringToObject(root, "error", "interrupted by reboot");
+            cJSON_AddNumberToObject(root, "finished_ms", (double)(time(NULL) * 1000LL));
+            char *rendered = cJSON_PrintUnformatted(root);
+
+            if (rendered) {
+                (void)write_atomic(files[i].path, rendered, strlen(rendered));
+                free(rendered);
+            }
+        }
+        cJSON_Delete(root);
+    }
+    ESP_LOGI(TAG, "interrupted scan: %u execution files checked", (unsigned)count);
+    free(files);
+    return ESP_OK;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Drafts                                                                 */
+/* ---------------------------------------------------------------------- */
+
+static void draft_path(char *dst, size_t size, const char *draft_id)
+{
+    char name[CLAW_AUTOMATION_DRAFT_LEN + 8];
+
+    snprintf(name, sizeof(name), "%s.json", draft_id);
+    path_join(dst, size, s_automation.root_dir, "drafts");
+    strlcat(dst, "/", size);
+    strlcat(dst, name, size);
+}
+
+esp_err_t claw_automation_store_save_draft(const char *draft_id,
+                                           const char *draft_json,
+                                           const char *instruction,
+                                           const char *chat_id)
+{
+    char path[CLAW_AUTOMATION_PATH_MAX];
+    cJSON *root = cJSON_CreateObject();
+    cJSON *def;
+    char *rendered;
+    esp_err_t err;
+
+    if (!root) {
+        return ESP_ERR_NO_MEM;
+    }
+    def = cJSON_Parse(draft_json);
+    if (!def) {
+        cJSON_Delete(root);
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON_AddItemToObject(root, "def", def);
+    cJSON_AddStringToObject(root, "instruction", instruction ? instruction : "");
+    cJSON_AddStringToObject(root, "chat_id", chat_id ? chat_id : "");
+    rendered = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!rendered) {
+        return ESP_ERR_NO_MEM;
+    }
+    draft_path(path, sizeof(path), draft_id);
+    err = write_atomic(path, rendered, strlen(rendered));
+    free(rendered);
+    return err;
+}
+
+esp_err_t claw_automation_store_load_draft(const char *draft_id, char **out_json)
+{
+    char path[CLAW_AUTOMATION_PATH_MAX];
+
+    *out_json = NULL;
+    draft_path(path, sizeof(path), draft_id);
+    return read_file_alloc(path, 32768, out_json);
+}
+
+esp_err_t claw_automation_store_delete_draft(const char *draft_id)
+{
+    char path[CLAW_AUTOMATION_PATH_MAX];
+
+    draft_path(path, sizeof(path), draft_id);
+    remove(path);
+    return ESP_OK;
+}

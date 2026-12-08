@@ -72,6 +72,7 @@ esp_err_t http_server_register_lua_modules_routes(httpd_handle_t server);
 esp_err_t http_server_register_config_routes(httpd_handle_t server);
 esp_err_t http_server_register_status_routes(httpd_handle_t server);
 esp_err_t http_server_register_llm_routes(httpd_handle_t server);
+esp_err_t http_server_register_automation_routes(httpd_handle_t server);
 
 /* Result of the last successful diagnostic capability check. Kept in RAM only and
  * bound to the model/provider identity it was measured against, so a configuration

@@ -382,6 +382,24 @@ void claw_core_agent_loop_task(void *arg)
                 goto finish_request;
             }
 
+            response.view.iterations = iteration + 1;
+            response.view.tool_calls += (uint32_t)llm_response.tool_call_count;
+            if (llm_response.has_usage) {
+                response.view.prompt_tokens += llm_response.prompt_tokens;
+                response.view.completion_tokens += llm_response.completion_tokens;
+            }
+            if (request.view.token_budget > 0) {
+                uint64_t used = (uint64_t)response.view.prompt_tokens +
+                                response.view.completion_tokens;
+
+                if (used > request.view.token_budget) {
+                    response.view.error_message = claw_utils_string_dup(
+                        "automation token budget exceeded");
+                    err = ESP_ERR_INVALID_STATE;
+                    goto finish_request;
+                }
+            }
+
             if (llm_response.incomplete || llm_response.cancelled) {
                 /* Truncated (or cancelled) responses may still carry partial
                  * tool calls. Never execute them, and never persist their raw

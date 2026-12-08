@@ -81,6 +81,10 @@ esp_err_t cap_im_tg_stop(void);
 esp_err_t cap_im_tg_send_text(const char *chat_id, const char *text);
 esp_err_t cap_im_tg_send_image(const char *chat_id, const char *path, const char *caption);
 esp_err_t cap_im_tg_send_file(const char *chat_id, const char *path, const char *caption);
+/** Send an automation draft with Confirm/Cancel buttons. */
+esp_err_t cap_im_tg_send_automation_draft(const char *chat_id,
+                                          const char *draft_id,
+                                          const char *summary);
 
 /** Ask the command-menu worker to publish the current command set. */
 esp_err_t cap_im_tg_request_command_sync(bool force);

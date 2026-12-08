@@ -4,6 +4,14 @@
 
 ### Feature:
 
+* Added the Automation Manager on top of the existing scheduler and event router: autonomous task definitions (`reminder`, `agent_task`, `monitoring`, `capability_task`), a single PSRAM-stack worker, a bounded execution queue, execution history with real states, notification policies, deduplication, execution limits and interrupted-run recovery. Definitions and instructions live under DATA/automations; the scheduler entry stays small.
+* Added the authenticated `/api/automations` API (CRUD, enable/disable, pause/resume, run now, cancel, history, execution detail, schedule preview, summary, settings, read-only legacy scheduler entries).
+* Added the **Automations / Автоматизации** Web UI section with Tasks, Execution history and Scheduler settings, a structured task editor with next-five-runs preview, filters/sorting, compact actions and detail modals.
+* Telegram `/tasks`, `/schedule`, `/task_run` and `/task_edit` now use the Automation Manager; natural-language automation drafts are validated and require explicit confirmation (`automation_draft` capability + `auto:ok|no` keyboard).
+* Added a read-only capability allowlist for autonomous Agent runs and creation-time rejection of side-effect capabilities for deterministic tasks.
+* Extended the scheduler cron parser with comma lists (multi-day weekly), added `cap_scheduler_preview_next()`, per-request token budgets and run token/tool accounting.
+* Added a boot-time storage repair for a critically full/corrupt DATA FATFS (PSRAM snapshot, format, restore, recovery defaults) and a free-space guard for automation creation.
+
 * Telegram gained eleven workflow commands: `/schedule`, `/task_run`, `/task_edit`, `/notifications`, `/search`, `/recall`, `/summarize`, `/export`, `/pin`, `/compact` and `/health`. Scheduled tasks run through the agent via the `telegram_scheduled_task` router rule; the rest use existing capabilities or local state.
 * Long-term memory can be pinned (`/pin`); pinned items are injected into every request context from a cached block that is rebuilt only when stored items change.
 * `/compact` folds the oldest messages into a summary marker without rewriting the stored history; `/compact clear` restores the full context.

@@ -54,6 +54,9 @@ const SkillsPage = lazy(() =>
 const FilesPage = lazy(() =>
   import('./pages/FilesPage').then((mod) => ({ default: mod.FilesPage })),
 );
+const AutomationsPage = lazy(() =>
+  import('./pages/AutomationsPage').then((mod) => ({ default: mod.AutomationsPage })),
+);
 const WebImPage = lazy(() =>
   import('./pages/WebImPage').then((mod) => ({ default: mod.WebImPage })),
 );
@@ -346,7 +349,7 @@ const App: Component = () => {
                       currentTab={currentTab() as TabId}
                       onSelectTab={handleSelectTab}
                       onLogout={() => void handleLogout()}
-                      wideContent={currentTab() === 'status'}
+                      wideContent={currentTab() === 'status' || currentTab() === 'automations'}
                     >
                     <Suspense
                       fallback={
@@ -402,6 +405,9 @@ const App: Component = () => {
                       </Show>
                       <Show when={currentTab() === 'files'}>
                         <FilesPage />
+                      </Show>
+                      <Show when={currentTab() === 'automations'}>
+                        <AutomationsPage />
                       </Show>
                     </Suspense>
                     </Layout>

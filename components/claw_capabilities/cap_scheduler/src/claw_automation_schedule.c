@@ -1,0 +1,299 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Mapping between automation definitions and scheduler entries, plus the
+ * "next five runs" preview which reuses the scheduler's own computation.
+ */
+#include "claw_automation_internal.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+static bool parse_hhmm(const char *text, int *hour, int *minute)
+{
+    int h = 0;
+    int m = 0;
+    int digits = 0;
+
+    if (!text) {
+        return false;
+    }
+    while (digits < 2 && isdigit((unsigned char)text[digits])) {
+        h = h * 10 + (text[digits] - '0');
+        digits++;
+    }
+    if (digits == 0 || text[digits] != ':') {
+        return false;
+    }
+    text += digits + 1;
+    if (!isdigit((unsigned char)text[0]) || !isdigit((unsigned char)text[1])) {
+        return false;
+    }
+    m = (text[0] - '0') * 10 + (text[1] - '0');
+    if (h > 23 || m > 59) {
+        return false;
+    }
+    *hour = h;
+    *minute = m;
+    return true;
+}
+
+esp_err_t claw_automation_build_scheduler_item(const claw_automation_def_t *def,
+                                               cap_scheduler_item_t *out)
+{
+    int hour = 0;
+    int minute = 0;
+
+    if (!def || !out || !def->id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    snprintf(out->id, sizeof(out->id), "auto_%s", def->id);
+    out->enabled = def->enabled && !def->paused;
+    out->start_at_ms = def->start_at_ms;
+    out->end_at_ms = def->end_at_ms;
+    out->max_runs = def->max_runs;
+    strlcpy(out->event_type, "automation_run", sizeof(out->event_type));
+    strlcpy(out->event_key, def->id, sizeof(out->event_key));
+    strlcpy(out->source_channel, "automation", sizeof(out->source_channel));
+    strlcpy(out->chat_id, def->chat_id, sizeof(out->chat_id));
+    strlcpy(out->content_type, "text", sizeof(out->content_type));
+    strlcpy(out->session_policy, "trigger", sizeof(out->session_policy));
+    strlcpy(out->text, def->name, sizeof(out->text));
+    snprintf(out->payload_json, sizeof(out->payload_json),
+             "{\"automation_id\":\"%s\"}", def->id);
+
+    switch (def->schedule_kind) {
+    case CLAW_AUTOMATION_SCHEDULE_ONCE:
+        out->kind = CAP_SCHEDULER_ITEM_ONCE;
+        out->start_at_ms = def->at_ms;
+        if (out->max_runs <= 0) {
+            out->max_runs = 1;
+        }
+        break;
+    case CLAW_AUTOMATION_SCHEDULE_DAILY:
+        if (!parse_hhmm(def->time, &hour, &minute)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        out->kind = CAP_SCHEDULER_ITEM_CRON;
+        snprintf(out->cron_expr, sizeof(out->cron_expr), "%d %d * * *", minute, hour);
+        break;
+    case CLAW_AUTOMATION_SCHEDULE_WEEKLY:
+        if (!parse_hhmm(def->time, &hour, &minute) || def->weekdays == 0) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        out->kind = CAP_SCHEDULER_ITEM_CRON;
+        {
+            char days[24];
+            size_t used = 0;
+
+            for (int day = 0; day < 7; day++) {
+                if (def->weekdays & (1U << day)) {
+                    int written = snprintf(days + used, sizeof(days) - used,
+                                           "%s%d", used ? "," : "", day);
+
+                    if (written <= 0 || (size_t)written >= sizeof(days) - used) {
+                        return ESP_ERR_INVALID_SIZE;
+                    }
+                    used += (size_t)written;
+                }
+            }
+            snprintf(out->cron_expr, sizeof(out->cron_expr), "%d %d * * %s",
+                     minute, hour, days);
+        }
+        break;
+    case CLAW_AUTOMATION_SCHEDULE_INTERVAL:
+        out->kind = CAP_SCHEDULER_ITEM_INTERVAL;
+        out->interval_ms = def->interval_ms;
+        break;
+    case CLAW_AUTOMATION_SCHEDULE_CRON:
+    default:
+        out->kind = CAP_SCHEDULER_ITEM_CRON;
+        strlcpy(out->cron_expr, def->cron, sizeof(out->cron_expr));
+        break;
+    }
+    return ESP_OK;
+}
+
+esp_err_t claw_automation_preview_ms(const claw_automation_def_t *def,
+                                     size_t count,
+                                     int64_t *out_ms,
+                                     size_t *out_count)
+{
+    cap_scheduler_item_t item;
+    esp_err_t err = claw_automation_build_scheduler_item(def, &item);
+
+    if (out_count) {
+        *out_count = 0;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    int64_t now_ms = (int64_t)time(NULL) * 1000LL;
+
+    return cap_scheduler_preview_next(&item, now_ms, count, out_ms, out_count);
+}
+
+esp_err_t claw_automation_validate_def(const claw_automation_def_t *def,
+                                       const char *instruction,
+                                       char *err,
+                                       size_t err_size)
+{
+    if (!def || !err || err_size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    err[0] = '\0';
+    if (!def->name[0]) {
+        snprintf(err, err_size, "name is required");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (strlen(def->name) >= sizeof(def->name) ||
+            strlen(def->description) >= sizeof(def->description)) {
+        snprintf(err, err_size, "name or description is too long");
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (def->timeout_ms < 1000 || def->timeout_ms > 3600000) {
+        snprintf(err, err_size, "timeout_ms must be 1000..3600000");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (def->token_budget > 1000000U) {
+        snprintf(err, err_size, "token_budget is too large");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (def->retries > 5) {
+        snprintf(err, err_size, "retries must be 0..5");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (def->max_runs < 0) {
+        snprintf(err, err_size, "max_runs must be >= 0");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if ((def->type == CLAW_AUTOMATION_TYPE_AGENT_TASK) &&
+            (!instruction || !instruction[0])) {
+        snprintf(err, err_size, "instruction is required for agent_task");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (instruction && strlen(instruction) > CLAW_AUTOMATION_INSTRUCTION_MAX) {
+        snprintf(err, err_size, "instruction exceeds 16 KiB");
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if ((def->type == CLAW_AUTOMATION_TYPE_CAPABILITY_TASK ||
+            def->type == CLAW_AUTOMATION_TYPE_MONITORING) &&
+            !def->capability[0]) {
+        snprintf(err, err_size, "capability is required");
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* Deterministic tasks run without the LLM authorizer, so reject
+     * side-effect capabilities at definition time. */
+    if (def->capability[0]) {
+        static const char *const denied[] = {
+            "system", "restart", "reboot", "files_", "memory_store", "memory_forget",
+            "scheduler_", "router_", "lua_", "skill_", "app_", "mcp_", "wifi_",
+            "config", "automation_",
+        };
+
+        for (size_t i = 0; i < sizeof(denied) / sizeof(denied[0]); i++) {
+            if (strncmp(def->capability, denied[i], strlen(denied[i])) == 0) {
+                snprintf(err, err_size, "capability '%s' is not allowed for automation",
+                         def->capability);
+                return ESP_ERR_INVALID_ARG;
+            }
+        }
+    }
+    switch (def->schedule_kind) {
+    case CLAW_AUTOMATION_SCHEDULE_ONCE:
+        if (def->at_ms <= 0) {
+            snprintf(err, err_size, "schedule.at_ms is required for once");
+            return ESP_ERR_INVALID_ARG;
+        }
+        break;
+    case CLAW_AUTOMATION_SCHEDULE_DAILY:
+        if (!parse_hhmm(def->time, &(int){0}, &(int){0})) {
+            snprintf(err, err_size, "schedule.time must be HH:MM");
+            return ESP_ERR_INVALID_ARG;
+        }
+        break;
+    case CLAW_AUTOMATION_SCHEDULE_WEEKLY:
+        if (!parse_hhmm(def->time, &(int){0}, &(int){0}) || def->weekdays == 0 ||
+                (def->weekdays & 0x80)) {
+            snprintf(err, err_size, "weekly needs time and at least one weekday");
+            return ESP_ERR_INVALID_ARG;
+        }
+        break;
+    case CLAW_AUTOMATION_SCHEDULE_INTERVAL:
+        if (def->interval_ms < 1000) {
+            snprintf(err, err_size, "interval_ms must be >= 1000");
+            return ESP_ERR_INVALID_ARG;
+        }
+        break;
+    case CLAW_AUTOMATION_SCHEDULE_CRON:
+        if (!def->cron[0]) {
+            snprintf(err, err_size, "schedule.cron is required");
+            return ESP_ERR_INVALID_ARG;
+        }
+        break;
+    default:
+        snprintf(err, err_size, "unknown schedule kind");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (def->compare_op[0] &&
+            strcmp(def->compare_op, "gt") != 0 && strcmp(def->compare_op, "lt") != 0 &&
+            strcmp(def->compare_op, "ge") != 0 && strcmp(def->compare_op, "le") != 0 &&
+            strcmp(def->compare_op, "eq") != 0 && strcmp(def->compare_op, "ne") != 0) {
+        snprintf(err, err_size, "compare.op must be gt/lt/ge/le/eq/ne");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (def->end_at_ms > 0 && def->start_at_ms > 0 && def->end_at_ms <= def->start_at_ms) {
+        snprintf(err, err_size, "end_at_ms must be after start_at_ms");
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* Reject an invalid cron expression early (same parser as the runtime). */
+    cap_scheduler_item_t item;
+
+    if (claw_automation_build_scheduler_item(def, &item) != ESP_OK) {
+        snprintf(err, err_size, "invalid schedule");
+        return ESP_ERR_INVALID_ARG;
+    }
+    int64_t preview[1];
+
+    (void)cap_scheduler_preview_next(&item, (int64_t)time(NULL) * 1000LL, 1, preview, NULL);
+    return ESP_OK;
+}
+
+esp_err_t claw_automation_sync_scheduler(const claw_automation_def_t *def)
+{
+    cap_scheduler_item_t item;
+    esp_err_t err = claw_automation_build_scheduler_item(def, &item);
+
+    if (err != ESP_OK) {
+        return err;
+    }
+    cap_scheduler_snapshot_t snapshot;
+
+    if (cap_scheduler_get_snapshot(item.id, &snapshot) == ESP_OK) {
+        err = cap_scheduler_update(&item);
+    } else {
+        err = cap_scheduler_add(&item);
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (def->paused) {
+        (void)cap_scheduler_pause(item.id);
+    } else if (def->enabled) {
+        (void)cap_scheduler_resume(item.id);
+    }
+    return ESP_OK;
+}
+
+esp_err_t claw_automation_remove_scheduler(const char *id)
+{
+    char sched_id[CAP_SCHEDULER_ID_LEN];
+
+    snprintf(sched_id, sizeof(sched_id), "auto_%s", id);
+    return cap_scheduler_remove(sched_id);
+}

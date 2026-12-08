@@ -670,6 +670,10 @@ void cap_im_tg_registry_handle_callback(const char *chat_id,
         cap_im_tg_cmd_memory_callback(&ctx, verb, arg);
         return;
     }
+    if (strcmp(ns, "auto") == 0) {
+        cap_im_tg_cmd_automation_callback(&ctx, verb, arg);
+        return;
+    }
     if (strcmp(ns, "ntf") == 0) {
         cap_im_tg_cmd_notifications_callback(&ctx, verb, arg);
         return;

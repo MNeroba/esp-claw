@@ -56,6 +56,7 @@ static esp_err_t clone_request_item(const claw_core_request_t *request,
 
     item.view.request_id = request->request_id;
     item.view.flags = request->flags;
+    item.view.token_budget = request->token_budget;
     item.owned_session_id = claw_utils_string_dup(request->session_id);
     item.owned_user_text = claw_utils_string_dup(request->user_text);
     item.owned_source_channel = claw_utils_string_dup(request->source_channel);

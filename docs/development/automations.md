@@ -1,0 +1,270 @@
+# Autonomous Tasks and Automations
+
+The Automation Manager turns the existing scheduler into a small autonomous-task
+system. It does **not** replace the scheduler or the event router:
+
+```
+Scheduler (time)  ->  automation_run event  ->  Event Router rule
+      -> automation_dispatch capability -> Automation Manager queue
+      ->  Agent Core / capability / reminder
+      ->  result persisted -> notification policy -> Telegram / Web
+```
+
+* **Scheduler** owns time, `once`/`interval`/cron, pause/resume, persistence and
+  missed-run accounting.
+* **Event Router** owns routing: one rule (`automation_dispatch`) sends every
+  `automation_run` event to the manager.
+* **Automation Manager** owns the definition, the execution lifecycle, limits,
+  baseline state, history and delivery.
+* **Agent Core** is shared: autonomous runs use explicit `auto_<id>` sessions and
+  never join the user's Telegram or Web chat session.
+
+The code lives in `components/claw_capabilities/cap_scheduler/src/claw_automation*.c`
+and the public header is `cap_scheduler/include/claw_automation.h`. Keeping it in
+the scheduler component avoids a new component and an extra dependency cycle.
+
+## Definition model
+
+| Field | Meaning |
+| --- | --- |
+| `id` | stable `at_<epoch_ms>_<seq>` |
+| `name`, `description` | user-facing labels |
+| `type` | `reminder`, `agent_task`, `monitoring`, `capability_task` |
+| `enabled`, `paused` | independent switches (paused keeps the definition) |
+| `schedule` | `once` (`at_ms`), `daily`/`weekly` (`HH:MM`, weekday mask), `interval` (`interval_ms`), `cron` (5 fields); optional `start_at_ms`, `end_at_ms`, `max_runs` |
+| `capability`, `input` | deterministic action for `capability_task`/`monitoring` |
+| `instruction` | agent instruction, stored separately (max 16 KiB) |
+| `delivery` | `channel` (`telegram`/`web`/`none`), `chat_id`, `policy` (`always`/`on_change`/`on_error`/`never`) |
+| `limits` | `timeout_ms`, `token_budget`, `max_output_tokens`, `max_tool_calls`, `max_iterations`, `retries` |
+| `misfire` | `skip` (default) or `run_once` |
+| `compare` | deterministic monitoring: `path`, `op` (`gt/lt/ge/le/eq/ne`), `threshold` |
+| `tools` | reserved allowlist metadata (not yet enforced per task) |
+| `revision` | optimistic concurrency for updates |
+
+Defaults: timeout 300 s, token budget 16 384, retries 0, one concurrent run,
+notification policy `always` for reminders and `on_change` is recommended for
+monitoring.
+
+Secrets are never stored in a definition. Telegram uses the configured admin chat;
+the Web UI only shows the destination, never a token.
+
+## Storage layout (DATA/automations)
+
+```
+defs/<id>.json              definition (no instruction)
+instructions/<id>.txt       instruction, max 16 KiB
+state/<id>.json             last successful baseline (hash, summary, dedup key, data)
+history/<id>/<exec>.json    execution records, newest first by mtime
+drafts/<id>.json            natural-language drafts awaiting confirmation
+```
+
+Writes are atomic: a temporary file is written, flushed, `fsync`-ed, the previous
+file is removed and the temporary file is renamed. FATFS refuses to rename over an
+existing file, so the replace step is explicit. A crash between remove and rename
+leaves a missing file, never a half-written definition.
+
+History is bounded to **20 executions per automation** and **512 KiB total**; the
+oldest files are removed first. Instructions and results are never all loaded at
+once: definitions are parsed on demand and history is read page by page.
+
+## Schedule and preview
+
+`once`, `daily`, `weekly` (one or more weekdays), `interval` and the existing
+five-field cron expression are supported. Multi-day weekly is encoded as a cron
+comma list (e.g. `0 8 * * 1,3,5`); the scheduler cron parser was extended to accept
+comma lists with the same single-value/`*`/`*/N` semantics.
+
+`POST /api/automations/preview` builds the same scheduler item and calls
+`cap_scheduler_preview_next()`, i.e. the exact runtime calculation, and returns the
+next five epoch milliseconds. The Web UI renders them in the browser locale and
+shows the device timezone.
+
+Calendar tasks are not fired before the system clock is valid: the scheduler
+already refuses to publish until `time()` is plausible; the manager also rejects
+calendar creation before time sync with a localized Telegram message.
+
+**Timezone**: the device uses the configured TZ string (`EET-2EEST,M3.5.0/3,M10.5.0/4`
+on the reference board). DST transitions therefore follow the device zone. There is
+no timezone database; a fixed-offset or POSIX TZ string is required. The default TZ
+supports the reference (Europe/Riga/EET) region; other zones must be configured in
+the device settings.
+
+**Misfire**: the scheduler skips missed runs (default) and increments
+`missed_count`. No mass catch-up is performed. `run_once` is stored in the
+definition and exposed by the API, but the current scheduler tick already advances
+past the missed slot; automatic one-shot recovery is not implemented yet. This is a
+documented limitation rather than a silent behavior change.
+
+## Execution lifecycle
+
+Each firing gets an execution id `exe_<epoch_ms>_<seq>`. The record links
+automation id, scheduler event id, Agent Core request id, timestamps, counters and
+the result:
+
+```
+queued -> running -> success | no_changes | failed | timeout | cancelled |
+                     skipped | interrupted | delivery_failed
+```
+
+* A bounded queue (8) feeds **one** worker task. Only one execution per automation
+  is accepted; a manual `run` while another run is queued/running returns 409.
+* Before submitting an Agent Core request the worker waits up to 30 s while
+  interactive sessions or queued interactive requests exist, giving user traffic
+  priority.
+* A successful scheduler publication is **not** a successful execution: the worker
+  waits for the Agent Core response (or capability return) and records the real
+  outcome.
+* Timeout cancels the request and drains the response; cancellation
+  (`POST /api/automations/action` with `cancel`) cancels only that request.
+* At boot, execution records left in `running`/`queued` are rewritten to
+  `interrupted`; they are never re-run automatically.
+* The worker uses a 16 KiB stack allocated in PSRAM. No task is created per
+  automation.
+
+### Limits
+
+| Limit | Behavior |
+| --- | --- |
+| `timeout_ms` | enforced by the response wait; cancels the request |
+| `token_budget` | enforced in the Agent Core loop between LLM rounds; exceeding it fails the run |
+| `max_output_tokens` | stored and exposed; the LLM transport currently inherits the global `max_tokens`, so it is not yet applied per request |
+| `max_tool_calls`, `max_iterations` | checked after the run; exceeding them marks it failed |
+| `retries` | stored; automatic retries are intentionally not performed for side-effect operations |
+
+## Results, notifications and deduplication
+
+The execution result is persisted **before** delivery. A Telegram failure changes
+the state to `delivery_failed` and never reruns the agent.
+
+* Reminder: the instruction itself is the result (no LLM, no tokens).
+* Capability/monitoring: the capability output is the result. Monitoring uses
+  `compare` when configured, otherwise a normalized FNV-1a hash of the result.
+* Agent task: the final text is the result. If the model returns a JSON object with
+  `summary`, `changed`, `should_notify`, `deduplication_key` and `data`, those
+  fields drive the policy; otherwise the text is the summary.
+
+Notification policy: `always`, `on_change` (hash/compare changed), `on_error`
+(only failures), `never`. The previous successful baseline is only replaced on
+success; failures keep the last good baseline. A repeated `deduplication_key`
+suppresses `on_change` delivery. The baseline contains only the hash, summary,
+dedup key and optional structured data — never the whole execution history.
+
+## Security
+
+Autonomous Agent runs are restricted by a capability authorizer: when the request
+channel is `automation`, only read-only capabilities are allowed
+(`web_search`, `memory_list`, `get_system_info`, `time_now`, `inspect_image`).
+Side-effect capabilities are denied at execution time, not only in the prompt.
+Deterministic capability tasks are validated at creation time and reject
+side-effect namespaces (`system`, `files_*`, `memory_store/forget`, `scheduler_*`,
+`router_*`, `lua_*`, `skill_*`, `app_*`, `mcp_*`, `wifi_*`, `config*`,
+`automation_*`). Credentials and system configuration are therefore out of reach
+for an automation by default. An explicit per-task allowlist model is future work.
+
+## Web API
+
+All endpoints require the administrator session (`http_server_auth_require`) and
+are registered in `http_server_automation_api.c`.
+
+| Method / path | Purpose |
+| --- | --- |
+| `GET /api/automations?offset&limit&query` | list definitions enriched with `next_ms`, `run_count`, `missed_count`, scheduler status |
+| `GET /api/automations?id=` | definition + instruction |
+| `POST /api/automations` | create `{definition, instruction}` |
+| `PUT /api/automations` | update `{id, definition, instruction, revision}`; 409 on stale revision |
+| `DELETE /api/automations?id=` | delete definition and scheduler entry (history is kept until pruned) |
+| `POST /api/automations/action` | `enable`, `disable`, `pause`, `resume`, `run`, `cancel` |
+| `GET /api/automations/history?id&offset&limit` | execution page, newest first |
+| `GET /api/automations/execution?id=` | one execution with result |
+| `POST /api/automations/preview` | next five run times for a definition (or `id`) |
+| `GET /api/automations/summary` | counters, next run, queue depth, storage |
+| `GET /api/automations/settings` | scheduler state, TZ, time validity, limits, retention |
+| `GET /api/automations/legacy` | read-only scheduler entries created by CLI/LLM/Telegram |
+
+Requests are limited to 24 KiB; Run Now returns the execution id without waiting
+for the LLM; conflicting updates use the stored revision.
+
+## Web UI
+
+A new **Automations / Автоматизации** section (1240 px desktop container) has three
+tabs:
+
+* **Tasks**: KPI header, search/filter/sort, adaptive table, compact `...` actions
+  (edit, run, pause/resume, enable/disable, duplicate, delete, history) and an
+  editor with structured schedule fields, next-five preview, delivery policy,
+  limits, retry/misfire and a collapsible Advanced section (cron, window, max runs,
+  tools, capability input, monitoring comparison).
+* **Execution history**: scheduled/actual time, duration, ids, state, iterations,
+  tokens, tool calls, summary, delivery and safe error text; a detail modal shows
+  the stored result and lets the user cancel an active run.
+* **Scheduler settings**: read-only scheduler status, device timezone, time
+  validity, counts, queue, retention and storage; legacy scheduler entries are
+  shown in a separate read-only list.
+
+## Telegram
+
+`/tasks`, `/schedule`, `/task_run` and `/task_edit` now go through the Automation
+Manager, so Telegram and Web UI share definitions and execution history:
+
+* `/schedule` creates an `agent_task` automation with a Telegram destination and
+  replies with its id and next run.
+* `/tasks` lists automations; legacy scheduler entries remain visible in the Web UI
+  (`/api/automations/legacy`) and can still be managed through the Scheduler.
+* `/task_run` queues an execution immediately; `/task_edit` changes the instruction
+  or schedule through the same manager.
+* `/remind` and `/notifications` remain on the scheduler/notification path because
+  they are one-shot timers and a settings gate, not autonomous tasks.
+
+The natural-language flow uses the existing agent tool surface: the model calls the
+`automation_draft` capability, the capability validates and stores a draft, and the
+Telegram gateway sends a confirmation keyboard (`auto:ok|no:<draft_id>`). Only after
+confirmation is the automation activated. No separate LLM integration is used.
+
+## Resource usage and storage recovery
+
+* One worker task, 16 KiB stack in PSRAM, one mutex and one binary semaphore.
+* Queue 8; history 20 per task / 512 KiB; instruction 16 KiB; API body 24 KiB.
+* Definitions and history are streamed from DATA; large results are truncated in
+  the history record (2 KiB) and never kept in RAM.
+* Writes happen only on state transitions (queued/running/final) and baseline
+  changes; no progress is written to flash.
+* Creation checks DATA free space and fails with a clear error below 8 KiB.
+
+The reference device's DATA FATFS was found 100% full/corrupt (leaked clusters
+after a stack-overflow crash). A boot-time repair runs only when free space is
+≤256 KiB: it snapshots every readable file into PSRAM, formats the storage
+partition, remounts it, restores the snapshot and re-applies `.recovery` defaults.
+Unreadable/corrupt files are skipped and logged. NVS and the system partition are
+untouched. See `docs/development/automations-progress.md` for the observed result.
+
+## Verification
+
+Device (ESP32-S3 N16R8, `ota_1`):
+
+* `idf.py build` passes; firmware ≈3.25 MB (38% of the OTA slot free).
+* Boot: `claw_automation: started`, `46 commands`, `9 router rules`.
+* Web UI bundle contains the Automations page (184 322 B gzip).
+* API: create → list → preview → pause/resume → run → history → delete.
+* Reminder execution: `success`, delivery `stored`, duration ~0 ms, no LLM.
+* Agent execution: `success`, 1 iteration, prompt/completion tokens reported;
+  token budget 5 fails with `automation token budget exceeded`.
+* Monitoring `on_change`: first run `changed=true, notified=true`; unchanged second
+  run `changed=false, notified=false, delivery=skipped`.
+* Duplicate `run` while queued returns 409; cancel returns `cancelled`.
+* Scheduled `once` fires through the Event Router and completes.
+* Reboot: definitions persist, a completed task does not rerun, running records
+  become `interrupted`.
+* Legacy scheduler entries are listed read-only; Telegram `/schedule`, `/tasks`,
+  `/task_run`, `/task_edit` call the same manager (interactive Telegram checks
+  remain administrator-only).
+
+## Limitations
+
+* `max_output_tokens` is not applied per request (inherits the global LLM limit).
+* `misfire: run_once` is stored but not yet executed automatically.
+* `retries` are stored but not used for automatic retries.
+* Per-task tool allowlists are not enforced; autonomous runs use the global
+  read-only allowlist.
+* History list is capped by the 512 KiB budget; execution detail keeps a 2 KiB
+  result.
+* Timezones require a configured POSIX TZ string; no timezone database is bundled.

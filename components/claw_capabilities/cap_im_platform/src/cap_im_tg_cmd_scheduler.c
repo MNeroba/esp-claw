@@ -11,6 +11,8 @@
  */
 #include "cap_im_tg_internal.h"
 
+#include "claw_automation.h"
+
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -250,6 +252,60 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
         id = cap_im_tg_trim(cursor + len);
     }
 
+    if (id[0] && strncmp(id, "at_", 3) == 0) {
+        char text[192];
+
+        if (strcmp(action, "pause") == 0 || strcmp(action, "resume") == 0) {
+            esp_err_t err = strcmp(action, "pause") == 0 ? claw_automation_pause(id) :
+                              claw_automation_resume(id);
+
+            if (err != ESP_OK) {
+                cap_im_tg_fmt(text, sizeof(text), ctx->lang, "task_action_failed",
+                              esp_err_to_name(err));
+                return cap_im_tg_reply(ctx, text);
+            }
+            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang,
+                                                     strcmp(action, "pause") == 0 ?
+                                                     "task_paused" : "task_resumed"));
+        }
+        if (strcmp(action, "delete") == 0) {
+            if (!ctx->confirmed) {
+                char token[16];
+                char data[32];
+                char question[256];
+                char payload[96];
+                cJSON *keyboard = cap_im_tg_kb_new();
+
+                snprintf(payload, sizeof(payload), "delete %s", id);
+                if (!keyboard || cap_im_tg_confirm_create("tasks", payload, token,
+                                                          sizeof(token)) != ESP_OK) {
+                    cJSON_Delete(keyboard);
+                    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+                }
+                snprintf(data, sizeof(data), "cfm:%s", token);
+                (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_delete"), data);
+                (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_cancel"),
+                                       "dlg:cancel");
+                char *markup = cap_im_tg_kb_finish(keyboard);
+
+                cap_im_tg_fmt(question, sizeof(question), ctx->lang, "task_delete_confirm", id);
+                esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM, question, markup);
+
+                free(markup);
+                return err;
+            }
+            esp_err_t err = claw_automation_remove(id);
+
+            if (err != ESP_OK) {
+                cap_im_tg_fmt(text, sizeof(text), ctx->lang, "task_action_failed",
+                              esp_err_to_name(err));
+                return cap_im_tg_ui_close(ctx, text);
+            }
+            return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "task_deleted"));
+        }
+        return cap_im_tg_cmd_automations(ctx);
+    }
+
     if (action[0] && strcmp(action, "details") == 0) {
         cap_im_tg_sched_send_details(ctx, id, NULL);
         return ESP_OK;
@@ -310,84 +366,7 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
         return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "task_deleted"));
     }
 
-    cJSON *root = cap_im_tg_sched_list();
-    char *text;
-    size_t used = 0;
-
-    if (!root) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "tasks_failed"));
-    }
-    int total = cJSON_GetArraySize(root);
-
-    if (total == 0) {
-        cJSON_Delete(root);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "tasks_empty"));
-    }
-    text = calloc(1, CAP_IM_TG_SCHED_BUF);
-    if (!text) {
-        cJSON_Delete(root);
-        return ESP_ERR_NO_MEM;
-    }
-    cap_im_tg_fmt(text, CAP_IM_TG_SCHED_BUF, ctx->lang, "tasks_title", total);
-    used = strlen(text);
-    cJSON *item = NULL;
-    int shown = 0;
-    cJSON *keyboard = cap_im_tg_kb_new();
-
-    cJSON_ArrayForEach(item, root) {
-        const char *id_value = cJSON_GetStringValue(cJSON_GetObjectItem(item, "id"));
-        const char *status = cJSON_GetStringValue(cJSON_GetObjectItem(item, "status"));
-        const char *item_text = cJSON_GetStringValue(cJSON_GetObjectItem(item, "text"));
-        cJSON *next_json = cJSON_GetObjectItem(item, "next_fire_ms");
-        char next[32] = "-";
-        char line[256];
-
-        if (!id_value || shown >= CAP_IM_TG_SCHED_MAX_ITEMS) {
-            continue;
-        }
-        if (cJSON_IsNumber(next_json) && next_json->valuedouble > 0) {
-            cap_im_tg_format_clock((int64_t)(next_json->valuedouble / 1000.0), next, sizeof(next));
-        }
-        snprintf(line, sizeof(line), "\n• %s [%s] %s",
-                 id_value,
-                 cap_im_tg_sched_status_name(ctx->lang, status),
-                 next);
-        if (item_text && item_text[0]) {
-            size_t line_len = strlen(line);
-
-            snprintf(line + line_len, sizeof(line) - line_len, " — %s", item_text);
-        }
-        if (used + strlen(line) + 8 < CAP_IM_TG_SCHED_BUF) {
-            snprintf(text + used, CAP_IM_TG_SCHED_BUF - used, "%s", line);
-            used = strlen(text);
-        }
-        if (keyboard) {
-            char token[16];
-            char data[32];
-
-            if (cap_im_tg_cb_store("task", id_value, CAP_IM_TG_MENU_TTL_MS, false,
-                                   token, sizeof(token)) == ESP_OK) {
-                snprintf(data, sizeof(data), "sch:det:%s", token);
-                char label[72];
-
-                snprintf(label, sizeof(label), "%s %s",
-                         cap_im_tg_tr(ctx->lang, "btn_details"), id_value);
-                label[sizeof(label) - 1] = '\0';
-                (void)cap_im_tg_kb_add(keyboard, label, data);
-            }
-        }
-        shown++;
-    }
-    cJSON_Delete(root);
-    if (keyboard) {
-        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_close"), "dlg:close");
-    }
-    char *markup = keyboard ? cap_im_tg_kb_finish(keyboard) : NULL;
-    esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, markup);
-
-    free(markup);
-    free(text);
-    return err;
+    return cap_im_tg_cmd_automations(ctx);
 }
 
 esp_err_t cap_im_tg_cmd_remind(const cap_im_tg_cmd_ctx_t *ctx)

@@ -859,6 +859,7 @@ esp_err_t claw_agent_mgr_post_root_message(
     request.request_id = input->request_id ? input->request_id : claw_agent_mgr_next_request_id_locked();
     request.flags = input->flags;
     request.session_id = session_id_len > 0 ? session_id : NULL;
+    request.token_budget = input->token_budget;
     request.user_text = input->user_text;
     request.source_channel = input->source_channel;
     request.source_chat_id = input->source_chat_id;

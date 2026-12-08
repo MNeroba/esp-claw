@@ -104,6 +104,17 @@ esp_err_t cap_scheduler_list_json(char *buf, size_t size);
 /** Read the number of registered schedules without allocating or rendering JSON. */
 esp_err_t cap_scheduler_get_counts(uint32_t *out_total, uint32_t *out_enabled);
 esp_err_t cap_scheduler_get_state_json(const char *id, char *buf, size_t size);
+/**
+ * @brief Compute the next @p count fire times for an item without storing it.
+ *
+ * Uses the same cron/interval/once logic as the runtime scheduler and the
+ * device's local time (TZ), so DST transitions follow the configured zone.
+ */
+esp_err_t cap_scheduler_preview_next(const cap_scheduler_item_t *item,
+                                     int64_t anchor_ms,
+                                     size_t count,
+                                     int64_t *out_ms,
+                                     size_t *out_count);
 esp_err_t cap_scheduler_handle_time_sync(void);
 
 #ifdef __cplusplus

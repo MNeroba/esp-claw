@@ -19,6 +19,10 @@ dependencies:
   claw_utils:
     path: ../../../components/claw_modules/claw_utils
 
+  cap_scheduler:
+    path: ../../../components/claw_capabilities/cap_scheduler
+
+
   system_ui:
     rules:
     - if: $CONFIG{ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT} == True

@@ -1,0 +1,89 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "cJSON.h"
+#include "cap_scheduler.h"
+#include "claw_automation.h"
+#include "esp_err.h"
+
+#define CLAW_AUTOMATION_ROOT_MAX   160
+#define CLAW_AUTOMATION_PATH_MAX   256
+#define CLAW_AUTOMATION_DRAFT_LEN  32
+#define CLAW_AUTOMATION_RESULT_MAX 2048
+
+typedef struct {
+    bool initialized;
+    bool started;
+    char root_dir[CLAW_AUTOMATION_ROOT_MAX];
+    claw_automation_delivery_fn delivery_fn;
+    void *delivery_user_ctx;
+    claw_automation_draft_ui_fn draft_ui_fn;
+    void *draft_ui_user_ctx;
+} claw_automation_runtime_t;
+
+extern claw_automation_runtime_t s_automation;
+
+const char *claw_automation_root(void);
+
+/* ---- storage ---------------------------------------------------------- */
+esp_err_t claw_automation_store_init(const char *root_dir);
+esp_err_t claw_automation_store_load_def(const char *id,
+                                         claw_automation_def_t *out_def,
+                                         char **out_instruction);
+esp_err_t claw_automation_store_save_def(const claw_automation_def_t *def,
+                                         const char *instruction);
+esp_err_t claw_automation_store_delete_def(const char *id);
+esp_err_t claw_automation_store_write_execution(const claw_automation_execution_t *exec,
+                                                const char *result_text);
+esp_err_t claw_automation_store_write_running(const claw_automation_execution_t *exec);
+esp_err_t claw_automation_store_list_json(size_t offset,
+                                          size_t limit,
+                                          const char *query,
+                                          char **out_json);
+esp_err_t claw_automation_store_get_json(const char *id,
+                                         bool with_instruction,
+                                         char **out_json);
+esp_err_t claw_automation_store_history_json(const char *automation_id,
+                                             size_t offset,
+                                             size_t limit,
+                                             char **out_json);
+esp_err_t claw_automation_store_execution_json(const char *exec_id, char **out_json);
+esp_err_t claw_automation_store_summary_json(char **out_json);
+esp_err_t claw_automation_store_prune(void);
+esp_err_t claw_automation_store_mark_interrupted(void);
+
+esp_err_t claw_automation_store_load_state(const char *id, cJSON **out_state);
+esp_err_t claw_automation_store_save_state(const char *id, cJSON *state);
+
+esp_err_t claw_automation_store_save_draft(const char *draft_id,
+                                           const char *draft_json,
+                                           const char *instruction,
+                                           const char *chat_id);
+esp_err_t claw_automation_store_load_draft(const char *draft_id, char **out_json);
+esp_err_t claw_automation_store_delete_draft(const char *draft_id);
+
+/* ---- schedule --------------------------------------------------------- */
+esp_err_t claw_automation_build_scheduler_item(const claw_automation_def_t *def,
+                                               cap_scheduler_item_t *out_item);
+esp_err_t claw_automation_validate_def(const claw_automation_def_t *def,
+                                       const char *instruction,
+                                       char *err,
+                                       size_t err_size);
+esp_err_t claw_automation_preview_ms(const claw_automation_def_t *def,
+                                     size_t count,
+                                     int64_t *out_ms,
+                                     size_t *out_count);
+
+/* ---- core ------------------------------------------------------------- */
+esp_err_t claw_automation_sync_scheduler(const claw_automation_def_t *def);
+esp_err_t claw_automation_remove_scheduler(const char *id);
+const char *claw_automation_state_name(claw_automation_exec_state_t state);
+const char *claw_automation_type_name(claw_automation_type_t type);

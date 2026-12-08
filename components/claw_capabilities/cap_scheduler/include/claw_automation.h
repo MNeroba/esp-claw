@@ -1,0 +1,241 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Automation Manager: autonomous task definitions, execution lifecycle and
+ * delivery on top of the existing scheduler and event router.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "cJSON.h"
+#include "esp_err.h"
+#include "freertos/FreeRTOS.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CLAW_AUTOMATION_ID_LEN              40
+#define CLAW_AUTOMATION_NAME_LEN            96
+#define CLAW_AUTOMATION_DESC_LEN            192
+#define CLAW_AUTOMATION_TIME_LEN            6
+#define CLAW_AUTOMATION_CRON_LEN            64
+#define CLAW_AUTOMATION_CAP_LEN             64
+#define CLAW_AUTOMATION_INPUT_LEN           512
+#define CLAW_AUTOMATION_CHAT_LEN            96
+#define CLAW_AUTOMATION_TOOLS_LEN           256
+#define CLAW_AUTOMATION_EXEC_ID_LEN         40
+#define CLAW_AUTOMATION_INSTRUCTION_MAX     (16 * 1024)
+#define CLAW_AUTOMATION_QUEUE_LEN           8
+#define CLAW_AUTOMATION_HISTORY_PER_TASK    20
+#define CLAW_AUTOMATION_HISTORY_TOTAL_BYTES (512 * 1024)
+#define CLAW_AUTOMATION_DEFAULT_TIMEOUT_MS  300000U
+#define CLAW_AUTOMATION_DEFAULT_TOKEN_BUDGET 16384U
+
+typedef enum {
+    CLAW_AUTOMATION_TYPE_REMINDER = 0,
+    CLAW_AUTOMATION_TYPE_AGENT_TASK,
+    CLAW_AUTOMATION_TYPE_MONITORING,
+    CLAW_AUTOMATION_TYPE_CAPABILITY_TASK,
+} claw_automation_type_t;
+
+typedef enum {
+    CLAW_AUTOMATION_SCHEDULE_ONCE = 0,
+    CLAW_AUTOMATION_SCHEDULE_DAILY,
+    CLAW_AUTOMATION_SCHEDULE_WEEKLY,
+    CLAW_AUTOMATION_SCHEDULE_INTERVAL,
+    CLAW_AUTOMATION_SCHEDULE_CRON,
+} claw_automation_schedule_kind_t;
+
+typedef enum {
+    CLAW_AUTOMATION_POLICY_ALWAYS = 0,
+    CLAW_AUTOMATION_POLICY_ON_CHANGE,
+    CLAW_AUTOMATION_POLICY_ON_ERROR,
+    CLAW_AUTOMATION_POLICY_NEVER,
+} claw_automation_notify_policy_t;
+
+typedef enum {
+    CLAW_AUTOMATION_DELIVERY_TELEGRAM = 0,
+    CLAW_AUTOMATION_DELIVERY_WEB,
+    CLAW_AUTOMATION_DELIVERY_NONE,
+} claw_automation_delivery_channel_t;
+
+typedef enum {
+    CLAW_AUTOMATION_MISFIRE_SKIP = 0,
+    CLAW_AUTOMATION_MISFIRE_RUN_ONCE,
+} claw_automation_misfire_t;
+
+typedef enum {
+    CLAW_AUTOMATION_STATE_QUEUED = 0,
+    CLAW_AUTOMATION_STATE_RUNNING,
+    CLAW_AUTOMATION_STATE_SUCCESS,
+    CLAW_AUTOMATION_STATE_NO_CHANGES,
+    CLAW_AUTOMATION_STATE_FAILED,
+    CLAW_AUTOMATION_STATE_TIMEOUT,
+    CLAW_AUTOMATION_STATE_CANCELLED,
+    CLAW_AUTOMATION_STATE_SKIPPED,
+    CLAW_AUTOMATION_STATE_INTERRUPTED,
+    CLAW_AUTOMATION_STATE_DELIVERY_FAILED,
+} claw_automation_exec_state_t;
+
+typedef struct {
+    char id[CLAW_AUTOMATION_ID_LEN];
+    char name[CLAW_AUTOMATION_NAME_LEN];
+    char description[CLAW_AUTOMATION_DESC_LEN];
+    claw_automation_type_t type;
+    bool enabled;
+    bool paused;
+
+    claw_automation_schedule_kind_t schedule_kind;
+    int64_t at_ms;
+    char time[CLAW_AUTOMATION_TIME_LEN];
+    uint8_t weekdays; /* bit 0 = Sunday ... bit 6 = Saturday */
+    int64_t interval_ms;
+    char cron[CLAW_AUTOMATION_CRON_LEN];
+    int64_t start_at_ms;
+    int64_t end_at_ms;
+    int max_runs;
+
+    char capability[CLAW_AUTOMATION_CAP_LEN];
+    char cap_input[CLAW_AUTOMATION_INPUT_LEN];
+
+    claw_automation_delivery_channel_t channel;
+    char chat_id[CLAW_AUTOMATION_CHAT_LEN];
+    claw_automation_notify_policy_t policy;
+
+    uint32_t timeout_ms;
+    uint32_t token_budget;
+    uint32_t max_output_tokens;
+    uint32_t max_tool_calls;
+    uint32_t max_iterations;
+    uint32_t retries;
+
+    claw_automation_misfire_t misfire;
+    char compare_op[8];
+    double compare_threshold;
+    char compare_path[64];
+    char tools_csv[CLAW_AUTOMATION_TOOLS_LEN];
+
+    uint32_t revision;
+} claw_automation_def_t;
+
+typedef struct {
+    char id[CLAW_AUTOMATION_EXEC_ID_LEN];
+    char automation_id[CLAW_AUTOMATION_ID_LEN];
+    char automation_name[CLAW_AUTOMATION_NAME_LEN];
+    char event_id[64];
+    uint32_t request_id;
+    claw_automation_exec_state_t state;
+    int64_t scheduled_ms;
+    int64_t started_ms;
+    int64_t finished_ms;
+    uint32_t duration_ms;
+    uint32_t iterations;
+    uint32_t tool_calls;
+    uint32_t prompt_tokens;
+    uint32_t completion_tokens;
+    bool changed;
+    bool notified;
+    char delivery[16];
+    char summary[512];
+    char error[192];
+    char hash[17];
+} claw_automation_execution_t;
+
+typedef esp_err_t (*claw_automation_delivery_fn)(const char *channel,
+                                                 const char *chat_id,
+                                                 const char *text,
+                                                 void *user_ctx);
+
+/** Render a draft confirmation (Telegram keyboard); returns when sent. */
+typedef esp_err_t (*claw_automation_draft_ui_fn)(const char *chat_id,
+                                                 const char *draft_id,
+                                                 const char *summary,
+                                                 void *user_ctx);
+
+typedef struct {
+    const char *root_dir; /* DATA/automations */
+    claw_automation_delivery_fn delivery_fn;
+    void *delivery_user_ctx;
+    claw_automation_draft_ui_fn draft_ui_fn;
+    void *draft_ui_user_ctx;
+    uint32_t worker_stack_size;
+    UBaseType_t worker_priority;
+    BaseType_t worker_core;
+} claw_automation_config_t;
+
+esp_err_t claw_automation_init(const claw_automation_config_t *config);
+esp_err_t claw_automation_start(void);
+esp_err_t claw_automation_stop(void);
+/** Register the `automation_*` capability group (safe before init). */
+esp_err_t claw_automation_register_group(void);
+
+void claw_automation_set_delivery_fn(claw_automation_delivery_fn fn, void *user_ctx);
+void claw_automation_set_draft_ui_fn(claw_automation_draft_ui_fn fn, void *user_ctx);
+
+/** Render definitions (without instructions) as a JSON array. */
+esp_err_t claw_automation_list_json(size_t offset, size_t limit, const char *query,
+                                    char **out_json);
+/** Render one definition; includes the instruction when requested. */
+esp_err_t claw_automation_get_json(const char *id, bool with_instruction, char **out_json);
+esp_err_t claw_automation_create(const claw_automation_def_t *def,
+                                 const char *instruction,
+                                 char *out_id,
+                                 size_t out_id_size);
+esp_err_t claw_automation_update(const char *id,
+                                 const claw_automation_def_t *def,
+                                 const char *instruction,
+                                 uint32_t expected_revision);
+esp_err_t claw_automation_remove(const char *id);
+esp_err_t claw_automation_set_enabled(const char *id, bool enabled);
+esp_err_t claw_automation_pause(const char *id);
+esp_err_t claw_automation_resume(const char *id);
+
+/** Queue an immediate execution; returns its execution id without waiting. */
+esp_err_t claw_automation_run_now(const char *id, char *out_exec_id, size_t out_size);
+esp_err_t claw_automation_cancel(const char *exec_id);
+
+esp_err_t claw_automation_history_json(const char *automation_id,
+                                       size_t offset,
+                                       size_t limit,
+                                       char **out_json);
+esp_err_t claw_automation_execution_json(const char *exec_id, char **out_json);
+
+/** Preview the next @p count fire times for a definition (no storage change). */
+esp_err_t claw_automation_preview_json(const claw_automation_def_t *def,
+                                       size_t count,
+                                       char **out_json);
+
+/** Aggregated counters for the Automations page header and settings tab. */
+esp_err_t claw_automation_summary_json(char **out_json);
+size_t claw_automation_queue_depth(void);
+
+/** Called by the `automation_dispatch` capability (event router action). */
+esp_err_t claw_automation_dispatch(const char *automation_id, const char *event_id);
+
+/* Natural-language draft flow (used by the `automation_draft` capability). */
+esp_err_t claw_automation_create_draft(const char *draft_json,
+                                       const char *instruction,
+                                       const char *chat_id,
+                                       char *out_draft_id,
+                                       size_t out_draft_id_size,
+                                       char *out_summary,
+                                       size_t out_summary_size);
+esp_err_t claw_automation_confirm_draft(const char *draft_id,
+                                        char *out_id,
+                                        size_t out_id_size);
+esp_err_t claw_automation_discard_draft(const char *draft_id);
+esp_err_t claw_automation_get_draft(const char *draft_id, char **out_json);
+
+/** Convert a definition to/from JSON (used by the HTTP API and drafts). */
+esp_err_t claw_automation_def_from_json(cJSON *root, claw_automation_def_t *out);
+cJSON *claw_automation_def_to_json(const claw_automation_def_t *def);
+
+#ifdef __cplusplus
+}
+#endif

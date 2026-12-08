@@ -31,6 +31,7 @@ typedef struct {
     char router_recovery_path[APP_CLAW_FILE_PATH_LEN];/**< Read-only router recovery file */
     char scheduler_rules_path[APP_CLAW_FILE_PATH_LEN];/**< Scheduler rules file */
     char scheduler_recovery_path[APP_CLAW_FILE_PATH_LEN];/**< Read-only scheduler recovery file */
+    char automation_root[APP_CLAW_PATH_LEN];          /**< Autonomous automation definitions/history */
     char im_attachment_root[APP_CLAW_PATH_LEN];       /**< IM attachment inbox */
 } app_claw_storage_paths_t;
 

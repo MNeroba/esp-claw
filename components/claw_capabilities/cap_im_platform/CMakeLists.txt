@@ -24,6 +24,7 @@ set(srcs
     "src/cap_im_tg_cmd_knowledge.c"
     "src/cap_im_tg_cmd_context.c"
     "src/cap_im_tg_cmd_health.c"
+    "src/cap_im_tg_cmd_automation.c"
 )
 
 idf_component_register(
@@ -37,6 +38,7 @@ idf_component_register(
         claw_manager
         claw_skill
         claw_memory
+        cap_scheduler
         cap_skill_mgr
         claw_utils
         claw_event_router

@@ -27,6 +27,10 @@
 #include "cap_session_mgr.h"
 #endif
 #include "claw_paths.h"
+#include "claw_automation.h"
+#if CONFIG_APP_CLAW_CAP_IM_TG
+#include "cap_im_tg.h"
+#endif
 #if CONFIG_APP_CLAW_CAP_CORE
 #include "claw_cap.h"
 #include "claw_core.h"
@@ -820,6 +824,8 @@ static esp_err_t build_storage_paths(app_claw_storage_paths_t *paths)
                         TAG, "scheduler recovery path too long");
     ESP_RETURN_ON_ERROR(claw_paths_join(CLAW_PATH_DATA, "inbox", paths->im_attachment_root, sizeof(paths->im_attachment_root)),
                         TAG, "inbox path too long");
+    ESP_RETURN_ON_ERROR(claw_paths_join(CLAW_PATH_DATA, "automations", paths->automation_root, sizeof(paths->automation_root)),
+                        TAG, "automation root path too long");
 
     ESP_RETURN_ON_ERROR(claw_paths_join(CLAW_PATH_SYSTEM, "skills", paths->system_skills_root_dir, sizeof(paths->system_skills_root_dir)),
                         TAG, "system skills root path too long");
@@ -828,6 +834,29 @@ static esp_err_t build_storage_paths(app_claw_storage_paths_t *paths)
 
     return ESP_OK;
 }
+
+#if CONFIG_APP_CLAW_CAP_IM_TG
+static esp_err_t app_automation_delivery(const char *channel,
+                                         const char *chat_id,
+                                         const char *text,
+                                         void *user_ctx)
+{
+    (void)user_ctx;
+    if (!channel || strcmp(channel, "telegram") != 0) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    return cap_im_tg_send_text(chat_id, text);
+}
+
+static esp_err_t app_automation_draft_ui(const char *chat_id,
+                                         const char *draft_id,
+                                         const char *summary,
+                                         void *user_ctx)
+{
+    (void)user_ctx;
+    return cap_im_tg_send_automation_draft(chat_id, draft_id, summary);
+}
+#endif
 
 esp_err_t app_claw_start(const app_claw_config_t *config, claw_hw_registry_handle_t registry)
 {
@@ -946,6 +975,18 @@ esp_err_t app_claw_start(const app_claw_config_t *config, claw_hw_registry_handl
                             TAG, "Failed to create root agent");
         ESP_LOGI(TAG, "Root agent ready id=%s", root_agent_id ? root_agent_id : "?");
     }
+#endif
+
+#if CONFIG_APP_CLAW_CAP_SCHEDULER
+    ESP_RETURN_ON_ERROR(claw_automation_init(&(claw_automation_config_t) {
+                            .root_dir = paths.automation_root,
+#if CONFIG_APP_CLAW_CAP_IM_TG
+                            .delivery_fn = app_automation_delivery,
+                            .draft_ui_fn = app_automation_draft_ui,
+#endif
+                        }),
+                        TAG, "Failed to init automation manager");
+    ESP_RETURN_ON_ERROR(claw_automation_start(), TAG, "Failed to start automation manager");
 #endif
 
 #if CONFIG_APP_CLAW_CAP_EVENT_ROUTER

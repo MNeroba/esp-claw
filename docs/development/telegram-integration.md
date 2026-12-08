@@ -87,11 +87,11 @@ operation needs an explicit confirmation.
 | `/skill_show [id]` | skills | skills | Document for large drafts |
 | `/skill_approve [id]` | skills | skills | Confirmation, then admin-approved publication |
 | `/skill_discard [id]` | skills | skills | Confirmation, then removal |
-| `/tasks` | scheduler | scheduler caps | Details/pause/resume/delete actions |
+| `/tasks` | scheduler | automation | Automation definitions; legacy Scheduler entries remain in the Web UI |
 | `/remind [delay] text` | scheduler | scheduler caps | 30s/10m/2h/1d; works before clock sync |
-| `/schedule [kind] details` | scheduler | scheduler caps | `once`, `daily`, `weekly`, `every`; runs the instruction through the agent |
-| `/task_run [id]` | scheduler | scheduler caps | Immediate run, or a button list of runnable tasks |
-| `/task_edit ID [text\|schedule …]` | scheduler | scheduler caps | Edits the instruction or the schedule in place |
+| `/schedule [kind] details` | scheduler | automation | Creates an agent-task automation via the Automation Manager |
+| `/task_run [id]` | scheduler | automation | Immediate run through the Automation Manager |
+| `/task_edit ID [text\|schedule …]` | scheduler | automation | Edits the automation instruction or schedule in place |
 | `/notifications` | scheduler | scheduler caps | Notification gate, reminder/task counters, toggles |
 | `/search query` | system | `web_search` | Configured search provider, no model round trip |
 | `/recall text` | memory | memory | Case-insensitive search over stored memory items |

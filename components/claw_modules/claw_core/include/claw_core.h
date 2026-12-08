@@ -79,6 +79,8 @@ typedef struct {
     const char *source_cap;
     const char *target_channel;
     const char *target_chat_id;
+    /* 0 disables the budget. Enforced between LLM rounds. */
+    uint32_t token_budget;
 } claw_core_request_t;
 
 typedef enum {
@@ -207,6 +209,11 @@ struct claw_core_response {
     char *target_chat_id;
     char *text;
     char *error_message;
+    /* Run accounting for background/automation clients. */
+    uint32_t iterations;
+    uint32_t tool_calls;
+    uint32_t prompt_tokens;
+    uint32_t completion_tokens;
 };
 
 typedef struct {

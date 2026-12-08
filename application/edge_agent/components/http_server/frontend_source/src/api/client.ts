@@ -1118,3 +1118,325 @@ export function sendWebimMessage(session: string, messageId: string, text: strin
     signal: AbortSignal.timeout(15000),
   }, 'Could not send message');
 }
+
+/* ── /api/automations ─────────────────────────────────────────────────────── */
+
+export type AutomationType = 'reminder' | 'agent_task' | 'monitoring' | 'capability_task';
+export type AutomationScheduleKind = 'once' | 'daily' | 'weekly' | 'interval' | 'cron';
+export type AutomationDeliveryChannel = 'telegram' | 'web' | 'none';
+export type AutomationNotifyPolicy = 'always' | 'on_change' | 'on_error' | 'never';
+export type AutomationMisfirePolicy = 'skip' | 'run_once';
+export type AutomationCompareOp = 'gt' | 'lt' | 'ge' | 'le' | 'eq' | 'ne';
+export type AutomationExecutionState =
+  | 'queued'
+  | 'running'
+  | 'success'
+  | 'no_changes'
+  | 'failed'
+  | 'timeout'
+  | 'cancelled'
+  | 'skipped'
+  | 'interrupted'
+  | 'delivery_failed';
+
+export type AutomationSchedule = {
+  kind: AutomationScheduleKind;
+  at_ms: number;
+  time: string;
+  /** 0 = Sunday … 6 = Saturday. */
+  weekdays: number[];
+  interval_ms: number;
+  cron: string;
+  start_at_ms: number;
+  end_at_ms: number;
+  max_runs: number;
+};
+
+export type AutomationDelivery = {
+  channel: AutomationDeliveryChannel;
+  chat_id: string;
+  policy: AutomationNotifyPolicy;
+};
+
+export type AutomationLimits = {
+  timeout_ms: number;
+  token_budget: number;
+  max_output_tokens: number;
+  max_tool_calls: number;
+  max_iterations: number;
+  retries: number;
+};
+
+export type AutomationCompare = {
+  op: AutomationCompareOp | '';
+  threshold: number;
+  path: string;
+};
+
+export type AutomationDefinition = {
+  id: string;
+  name: string;
+  description: string;
+  type: AutomationType;
+  enabled: boolean;
+  paused: boolean;
+  revision: number;
+  schedule: AutomationSchedule;
+  capability: string;
+  input: Record<string, unknown>;
+  delivery: AutomationDelivery;
+  limits: AutomationLimits;
+  misfire: AutomationMisfirePolicy;
+  compare: AutomationCompare;
+  tools: string[];
+};
+
+/** Runtime counters added by the list endpoint. */
+export type AutomationRuntime = {
+  /** The list endpoint omits some counters when the scheduler has no snapshot
+   *  for the task, so callers must treat them as possibly absent. */
+  next_ms?: number;
+  last_fire_ms?: number;
+  run_count?: number;
+  missed_count?: number;
+  /** cap_scheduler_status_t: -1 unknown, 0 scheduled, 1 paused, 2 running,
+   *  3 completed, 4 error, 5 disabled. */
+  scheduler_status: number;
+};
+
+export type AutomationItem = AutomationDefinition & AutomationRuntime;
+export type AutomationDetail = AutomationDefinition & { instruction?: string };
+
+export type AutomationListResponse = {
+  items: AutomationItem[];
+  offset: number;
+  limit: number;
+};
+
+export type AutomationHistoryResponse = {
+  items: AutomationExecution[];
+  offset: number;
+  limit: number;
+};
+
+export type AutomationExecution = {
+  id: string;
+  automation_id: string;
+  automation_name: string;
+  event_id: string;
+  request_id: number;
+  state: AutomationExecutionState;
+  scheduled_ms: number;
+  started_ms: number;
+  finished_ms: number;
+  duration_ms: number;
+  iterations: number;
+  tool_calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  changed: boolean;
+  notified: boolean;
+  delivery: string;
+  summary: string;
+  error: string;
+  hash: string;
+  result?: string;
+};
+
+export type AutomationSummary = {
+  total: number;
+  enabled: number;
+  paused: number;
+  running: number;
+  failed: number;
+  next_ms: number;
+  history_bytes: number;
+  defs_bytes: number;
+  history_limit_bytes: number;
+  queue_depth: number;
+  now_ms: number;
+};
+
+export type AutomationSettings = {
+  time_valid: boolean;
+  now_ms: number;
+  timezone: string;
+  scheduler_total: number;
+  scheduler_enabled: number;
+  queue_depth: number;
+  max_items: number;
+  history_per_task: number;
+  history_limit_bytes: number;
+  next_ms: number;
+  history_bytes: number;
+  defs_bytes: number;
+};
+
+export type LegacySchedulerEntry = {
+  id: string;
+  event_type: string;
+  text: string;
+  kind: string;
+  cron_expr: string;
+  interval_ms: number;
+  start_at_ms: number;
+  enabled: boolean;
+  status: string;
+  next_fire_ms: number;
+  last_fire_ms: number;
+  run_count: number;
+  legacy: true;
+  missed_count?: number;
+  last_error_code?: number;
+  event_key?: string;
+  source_channel?: string;
+  chat_id?: string;
+};
+
+export type AutomationAction = 'enable' | 'disable' | 'pause' | 'resume' | 'run' | 'cancel';
+
+type AutomationOk = { ok: boolean; error?: string };
+
+function automationFailure(response: AutomationOk, fallback: string): Error {
+  return new Error(response.error || fallback);
+}
+
+export function fetchAutomations(
+  options: { offset?: number; limit?: number; query?: string } = {},
+) {
+  const offset = options.offset ?? 0;
+  const limit = options.limit ?? 100;
+  const query = options.query?.trim() ?? '';
+  const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (query) params.set('query', query);
+  return request<AutomationListResponse>(
+    `/api/automations?${params.toString()}`,
+    undefined,
+    'Could not load automations',
+  );
+}
+
+export function fetchAutomation(id: string) {
+  return request<AutomationDetail>(
+    `/api/automations?id=${encodeURIComponent(id)}`,
+    undefined,
+    'Could not load automation',
+  );
+}
+
+export async function createAutomation(definition: Partial<AutomationDefinition>, instruction: string) {
+  const response = await request<AutomationOk & { id?: string }>(
+    '/api/automations',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ definition, instruction }),
+    },
+    'Could not create automation',
+  );
+  if (!response.ok) throw automationFailure(response, 'Could not create automation');
+  return response;
+}
+
+export async function updateAutomation(
+  id: string,
+  definition: Partial<AutomationDefinition>,
+  instruction: string,
+  revision: number,
+) {
+  const response = await request<AutomationOk>(
+    '/api/automations',
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, definition, instruction, revision }),
+    },
+    'Could not save automation',
+  );
+  if (!response.ok) throw automationFailure(response, 'Could not save automation');
+  return response;
+}
+
+export async function deleteAutomation(id: string) {
+  const response = await request<AutomationOk>(
+    `/api/automations?id=${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+    'Could not delete automation',
+  );
+  if (!response.ok) throw automationFailure(response, 'Could not delete automation');
+  return response;
+}
+
+export async function runAutomationAction(
+  action: AutomationAction,
+  target: { id?: string; execution_id?: string } = {},
+) {
+  const body: { action: AutomationAction; id?: string; execution_id?: string } = { action };
+  if (target.id) body.id = target.id;
+  if (target.execution_id) body.execution_id = target.execution_id;
+  const response = await request<AutomationOk & { execution_id?: string }>(
+    '/api/automations/action',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    'Could not run the automation action',
+  );
+  if (!response.ok) throw automationFailure(response, 'Could not run the automation action');
+  return response;
+}
+
+export function fetchAutomationHistory(id?: string, offset = 0, limit = 20) {
+  const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (id) params.set('id', id);
+  return request<AutomationHistoryResponse>(
+    `/api/automations/history?${params.toString()}`,
+    undefined,
+    'Could not load execution history',
+  );
+}
+
+export function fetchAutomationExecution(id: string) {
+  return request<AutomationExecution>(
+    `/api/automations/execution?id=${encodeURIComponent(id)}`,
+    undefined,
+    'Could not load execution',
+  );
+}
+
+export function previewAutomationSchedule(definition: Partial<AutomationDefinition>, count = 5) {
+  return request<{ next: number[] }>(
+    '/api/automations/preview',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ definition, count }),
+    },
+    'Could not preview the schedule',
+  );
+}
+
+export function fetchAutomationSummary() {
+  return request<AutomationSummary>(
+    '/api/automations/summary',
+    undefined,
+    'Could not load automation summary',
+  );
+}
+
+export function fetchAutomationSettings() {
+  return request<AutomationSettings>(
+    '/api/automations/settings',
+    undefined,
+    'Could not load scheduler settings',
+  );
+}
+
+export function fetchAutomationLegacy() {
+  return request<{ items: LegacySchedulerEntry[] }>(
+    '/api/automations/legacy',
+    undefined,
+    'Could not load legacy scheduler entries',
+  );
+}

@@ -17,9 +17,34 @@ static bool cap_scheduler_parse_cron_field(const char *token,
 {
     int value;
     int step;
+    const char *comma = NULL;
 
     if (!token || !token[0] || !allowed) {
         return false;
+    }
+
+    /* Comma-separated lists keep the existing single-value semantics per item
+     * and enable multi-day weekly schedules without a second format. */
+    comma = strchr(token, ',');
+    if (comma) {
+        char part[CAP_SCHEDULER_EXPR_LEN];
+        const char *cursor = token;
+
+        while (cursor && *cursor) {
+            const char *next = strchr(cursor, ',');
+            size_t len = next ? (size_t)(next - cursor) : strlen(cursor);
+
+            if (len == 0 || len >= sizeof(part)) {
+                return false;
+            }
+            memcpy(part, cursor, len);
+            part[len] = '\0';
+            if (!cap_scheduler_parse_cron_field(part, min_value, max_value, allowed)) {
+                return false;
+            }
+            cursor = next ? next + 1 : NULL;
+        }
+        return true;
     }
 
     if (strcmp(token, "*") == 0) {

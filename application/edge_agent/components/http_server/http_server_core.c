@@ -78,7 +78,8 @@ esp_err_t http_server_start(void)
     config.server_port = 80;
     config.ctrl_port = HTTP_SERVER_CTRL_PORT;
     config.max_uri_handlers = 56;
-    config.stack_size = 8192;
+    /* Automation create/update parses definitions and JSON; keep headroom. */
+    config.stack_size = 12288;
     config.max_open_sockets = 12;
     config.lru_purge_enable = true;
     /* The HTTP server is single-task: a half-open client must not be able to
@@ -111,6 +112,7 @@ esp_err_t http_server_start(void)
 #endif
     ESP_RETURN_ON_ERROR(http_server_register_webim_routes(s_ctx.server), TAG, "Failed to register Web IM routes");
     ESP_RETURN_ON_ERROR(http_server_register_tg_routes(s_ctx.server), TAG, "Failed to register Telegram routes");
+    ESP_RETURN_ON_ERROR(http_server_register_automation_routes(s_ctx.server), TAG, "Failed to register automation routes");
     ESP_RETURN_ON_ERROR(http_server_register_webim_session_routes(s_ctx.server), TAG, "Failed to register session routes");
     ESP_RETURN_ON_ERROR(httpd_register_err_handler(s_ctx.server, HTTPD_404_NOT_FOUND, http_server_captive_404_handler),
                         TAG, "Failed to register captive 404 handler");

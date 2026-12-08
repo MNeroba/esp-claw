@@ -40,6 +40,7 @@
 #endif
 #if CONFIG_APP_CLAW_CAP_SCHEDULER
 #include "cap_scheduler.h"
+#include "claw_automation.h"
 #endif
 #if CONFIG_APP_CLAW_CAP_SESSION_MGR
 #include "cap_session_mgr.h"
@@ -561,7 +562,8 @@ static esp_err_t app_cap_register_scheduler(const app_claw_config_t *config,
 {
     (void)config;
     (void)paths;
-    return cap_scheduler_register_group();
+    ESP_RETURN_ON_ERROR(cap_scheduler_register_group(), TAG, "scheduler group");
+    return claw_automation_register_group();
 }
 #endif
 

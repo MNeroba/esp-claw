@@ -21,6 +21,7 @@
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "claw_automation.h"
 
 static const char *TAG = "cap_im_tg_sched2";
 
@@ -43,6 +44,9 @@ typedef struct {
     int64_t interval_ms;
     char cron[CAP_IM_TG_SCHED2_CRON_MAX];
     char text[CAP_IM_TG_SCHED2_TEXT_MAX];
+    int hour;
+    int minute;
+    int weekday;
 } tg_sched_spec_t;
 
 static tg_sched_kind_t s_pending_kind;
@@ -185,6 +189,8 @@ static bool cap_im_tg_sched_parse_daily(const char **cursor, tg_sched_spec_t *sp
         return false;
     }
     snprintf(spec->cron, sizeof(spec->cron), "%d %d * * *", minute, hour);
+    spec->hour = hour;
+    spec->minute = minute;
     spec->kind = TG_SCHED_DAILY;
     *cursor = text;
     return true;
@@ -216,6 +222,9 @@ static bool cap_im_tg_sched_parse_weekly(const char **cursor, tg_sched_spec_t *s
         return false;
     }
     snprintf(spec->cron, sizeof(spec->cron), "%d %d * * %d", minute, hour, day);
+    spec->hour = hour;
+    spec->minute = minute;
+    spec->weekday = day;
     spec->kind = TG_SCHED_WEEKLY;
     *cursor = text;
     return true;
@@ -400,7 +409,6 @@ static esp_err_t cap_im_tg_sched_create(const cap_im_tg_cmd_ctx_t *ctx,
     tg_sched_spec_t spec;
     char err[160];
     char id[CAP_IM_TG_SCHED2_ID_MAX] = {0};
-    char next[40] = "-";
     char reply[384];
     time_t now = time(NULL);
 
@@ -410,16 +418,61 @@ static esp_err_t cap_im_tg_sched_create(const cap_im_tg_cmd_ctx_t *ctx,
     if (kind != TG_SCHED_EVERY && now < 1735689600) {
         return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "schedule_no_clock"));
     }
-    (void)cap_im_tg_scheduler_setup();
-    esp_err_t err_code = cap_im_tg_sched_add(&spec, id, sizeof(id));
+
+    claw_automation_def_t def;
+
+    memset(&def, 0, sizeof(def));
+    strlcpy(def.name, spec.text, sizeof(def.name));
+    strlcpy(def.description, "Created from Telegram", sizeof(def.description));
+    def.type = CLAW_AUTOMATION_TYPE_AGENT_TASK;
+    def.enabled = true;
+    def.timeout_ms = CLAW_AUTOMATION_DEFAULT_TIMEOUT_MS;
+    def.token_budget = CLAW_AUTOMATION_DEFAULT_TOKEN_BUDGET;
+    def.misfire = CLAW_AUTOMATION_MISFIRE_SKIP;
+    def.channel = CLAW_AUTOMATION_DELIVERY_TELEGRAM;
+    strlcpy(def.chat_id, cap_im_tg_admin_id(), sizeof(def.chat_id));
+    def.policy = CLAW_AUTOMATION_POLICY_ALWAYS;
+    switch (kind) {
+    case TG_SCHED_ONCE:
+        def.schedule_kind = CLAW_AUTOMATION_SCHEDULE_ONCE;
+        def.at_ms = spec.start_ms;
+        break;
+    case TG_SCHED_DAILY:
+        def.schedule_kind = CLAW_AUTOMATION_SCHEDULE_DAILY;
+        snprintf(def.time, sizeof(def.time), "%02d:%02d", spec.hour, spec.minute);
+        break;
+    case TG_SCHED_WEEKLY:
+        def.schedule_kind = CLAW_AUTOMATION_SCHEDULE_WEEKLY;
+        snprintf(def.time, sizeof(def.time), "%02d:%02d", spec.hour, spec.minute);
+        def.weekdays = (uint8_t)(1U << spec.weekday);
+        break;
+    case TG_SCHED_EVERY:
+    default:
+        def.schedule_kind = CLAW_AUTOMATION_SCHEDULE_INTERVAL;
+        def.interval_ms = spec.interval_ms;
+        break;
+    }
+
+    esp_err_t err_code = claw_automation_create(&def, spec.text, id, sizeof(id));
 
     if (err_code != ESP_OK) {
         cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "schedule_failed",
                       esp_err_to_name(err_code));
         return cap_im_tg_ui_close(ctx, reply);
     }
-    if (!cap_im_tg_sched_next_run(id, next, sizeof(next))) {
-        strlcpy(next, "-", sizeof(next));
+    char *preview = NULL;
+    char next[40] = "-";
+
+    if (claw_automation_preview_json(&def, 1, &preview) == ESP_OK && preview) {
+        cJSON *root = cJSON_Parse(preview);
+        cJSON *array = root ? cJSON_GetObjectItem(root, "next") : NULL;
+        cJSON *first = cJSON_IsArray(array) ? cJSON_GetArrayItem(array, 0) : NULL;
+
+        if (cJSON_IsNumber(first)) {
+            cap_im_tg_format_clock((int64_t)(first->valuedouble / 1000.0), next, sizeof(next));
+        }
+        cJSON_Delete(root);
+        free(preview);
     }
     cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "schedule_created", id, next);
     size_t used = strlen(reply);
@@ -490,72 +543,21 @@ static esp_err_t cap_im_tg_sched_trigger(const cap_im_tg_cmd_ctx_t *ctx, const c
 esp_err_t cap_im_tg_cmd_task_run(const cap_im_tg_cmd_ctx_t *ctx)
 {
     const char *id = cap_im_tg_trim(ctx->args);
+    char exec_id[CLAW_AUTOMATION_EXEC_ID_LEN] = {0};
+    char reply[192];
 
-    if (id[0]) {
-        return cap_im_tg_sched_trigger(ctx, id);
+    if (!id[0]) {
+        return cap_im_tg_cmd_automations(ctx);
     }
+    esp_err_t err = claw_automation_run_now(id, exec_id, sizeof(exec_id));
 
-    /* No id: show the runnable tasks as buttons. */
-    char *output = calloc(1, CAP_IM_TG_SCHED2_JSON_MAX * 2);
-    char *text = calloc(1, CAP_IM_TG_SCHED2_JSON_MAX);
-    cJSON *keyboard = cap_im_tg_kb_new();
-
-    if (!output || !text || !keyboard) {
-        free(output);
-        free(text);
-        cJSON_Delete(keyboard);
-        return ESP_ERR_NO_MEM;
+    if (err != ESP_OK) {
+        cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "task_run_failed",
+                      esp_err_to_name(err));
+        return cap_im_tg_reply(ctx, reply);
     }
-    if (cap_im_tg_call_cap("scheduler_list", "{}", output, CAP_IM_TG_SCHED2_JSON_MAX * 2) != ESP_OK) {
-        free(output);
-        free(text);
-        cJSON_Delete(keyboard);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "tasks_failed"));
-    }
-    const char *json = strchr(output, '[');
-    cJSON *root = json ? cJSON_Parse(json) : NULL;
-
-    free(output);
-    if (!cJSON_IsArray(root) || cJSON_GetArraySize(root) == 0) {
-        cJSON_Delete(root);
-        free(text);
-        cJSON_Delete(keyboard);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "tasks_empty"));
-    }
-    snprintf(text, CAP_IM_TG_SCHED2_JSON_MAX, "%s", cap_im_tg_tr(ctx->lang, "task_run_choose"));
-    size_t used = strlen(text);
-    cJSON *item = NULL;
-    int shown = 0;
-
-    cJSON_ArrayForEach(item, root) {
-        const char *id_value = cJSON_GetStringValue(cJSON_GetObjectItem(item, "id"));
-        const char *item_text = cJSON_GetStringValue(cJSON_GetObjectItem(item, "text"));
-        char token[16];
-        char data[32];
-
-        if (!id_value || shown >= CAP_IM_TG_SCHED2_MAX_LIST) {
-            continue;
-        }
-        if (used + 80 < CAP_IM_TG_SCHED2_JSON_MAX) {
-            snprintf(text + used, CAP_IM_TG_SCHED2_JSON_MAX - used, "\n• %s — %.60s",
-                     id_value, item_text ? item_text : "");
-            used = strlen(text);
-        }
-        if (cap_im_tg_cb_store("task", id_value, CAP_IM_TG_MENU_TTL_MS, false,
-                               token, sizeof(token)) == ESP_OK) {
-            snprintf(data, sizeof(data), "sch:run:%s", token);
-            (void)cap_im_tg_kb_add(keyboard, id_value, data);
-        }
-        shown++;
-    }
-    cJSON_Delete(root);
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_close"), "dlg:close");
-    char *markup = cap_im_tg_kb_finish(keyboard);
-    esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, markup);
-
-    free(markup);
-    free(text);
-    return err;
+    cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "task_run_started", exec_id);
+    return cap_im_tg_reply(ctx, reply);
 }
 
 static esp_err_t cap_im_tg_sched_update(const cap_im_tg_cmd_ctx_t *ctx,
@@ -563,82 +565,58 @@ static esp_err_t cap_im_tg_sched_update(const cap_im_tg_cmd_ctx_t *ctx,
                                         const tg_sched_spec_t *spec,
                                         const char *new_text)
 {
-    char input[96];
-    char *output = calloc(1, CAP_IM_TG_SCHED2_JSON_MAX);
-    char *item_json = NULL;
-    char *request_json = NULL;
-    char reply[192];
-    cJSON *root = NULL;
-    cJSON *request = NULL;
-    esp_err_t err;
+    char *json = NULL;
+    esp_err_t err = claw_automation_get_json(id, true, &json);
 
-    if (!output) {
-        return ESP_ERR_NO_MEM;
-    }
-    snprintf(input, sizeof(input), "{\"id\":\"%s\"}", id);
-    err = cap_im_tg_call_cap("scheduler_get", input, output, CAP_IM_TG_SCHED2_JSON_MAX);
-    if (err != ESP_OK) {
-        free(output);
+    if (err != ESP_OK || !json) {
+        free(json);
         return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "task_edit_missing"));
     }
-    const char *json = strchr(output, '{');
-    root = json ? cJSON_Parse(json) : NULL;
+    cJSON *root = cJSON_Parse(json);
+
+    free(json);
     if (!cJSON_IsObject(root)) {
         cJSON_Delete(root);
-        free(output);
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "task_edit_missing"));
+    }
+    claw_automation_def_t def;
+    esp_err_t def_err = claw_automation_def_from_json(root, &def);
+    const char *instruction = cJSON_GetStringValue(cJSON_GetObjectItem(root, "instruction"));
+    char instruction_buf[CLAW_AUTOMATION_INSTRUCTION_MAX];
+
+    strlcpy(instruction_buf, instruction ? instruction : "", sizeof(instruction_buf));
+    cJSON_Delete(root);
+    if (def_err != ESP_OK) {
         return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "task_edit_missing"));
     }
     if (new_text) {
-        cJSON_DeleteItemFromObjectCaseSensitive(root, "text");
-        cJSON_AddStringToObject(root, "text", new_text);
+        strlcpy(instruction_buf, new_text, sizeof(instruction_buf));
     }
     if (spec) {
-        cJSON_DeleteItemFromObjectCaseSensitive(root, "kind");
-        cJSON_DeleteItemFromObjectCaseSensitive(root, "cron_expr");
-        cJSON_DeleteItemFromObjectCaseSensitive(root, "interval_ms");
-        cJSON_DeleteItemFromObjectCaseSensitive(root, "start_at_ms");
-        cJSON_DeleteItemFromObjectCaseSensitive(root, "end_at_ms");
         switch (spec->kind) {
+        case TG_SCHED_ONCE:
+            def.schedule_kind = CLAW_AUTOMATION_SCHEDULE_ONCE;
+            def.at_ms = spec->start_ms;
+            break;
         case TG_SCHED_DAILY:
+            def.schedule_kind = CLAW_AUTOMATION_SCHEDULE_DAILY;
+            snprintf(def.time, sizeof(def.time), "%02d:%02d", spec->hour, spec->minute);
+            break;
         case TG_SCHED_WEEKLY:
-            cJSON_AddStringToObject(root, "kind", "cron");
-            cJSON_AddStringToObject(root, "cron_expr", spec->cron);
-            cJSON_AddNumberToObject(root, "max_runs", 0);
+            def.schedule_kind = CLAW_AUTOMATION_SCHEDULE_WEEKLY;
+            snprintf(def.time, sizeof(def.time), "%02d:%02d", spec->hour, spec->minute);
+            def.weekdays = (uint8_t)(1U << spec->weekday);
             break;
         case TG_SCHED_EVERY:
-            cJSON_AddStringToObject(root, "kind", "interval");
-            cJSON_AddNumberToObject(root, "interval_ms", (double)spec->interval_ms);
-            cJSON_AddNumberToObject(root, "max_runs", 0);
-            break;
-        case TG_SCHED_ONCE:
         default:
-            cJSON_AddStringToObject(root, "kind", "once");
-            cJSON_AddNumberToObject(root, "start_at_ms", (double)spec->start_ms);
-            cJSON_AddNumberToObject(root, "max_runs", 1);
+            def.schedule_kind = CLAW_AUTOMATION_SCHEDULE_INTERVAL;
+            def.interval_ms = spec->interval_ms;
             break;
         }
     }
-    item_json = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    if (!item_json) {
-        return ESP_ERR_NO_MEM;
-    }
-    request = cJSON_CreateObject();
-    if (!request) {
-        free(item_json);
-        return ESP_ERR_NO_MEM;
-    }
-    cJSON_AddStringToObject(request, "schedule_json", item_json);
-    free(item_json);
-    request_json = cJSON_PrintUnformatted(request);
-    cJSON_Delete(request);
-    if (!request_json) {
-        return ESP_ERR_NO_MEM;
-    }
-    output[0] = '\0';
-    err = cap_im_tg_call_cap("scheduler_update", request_json, output, CAP_IM_TG_SCHED2_JSON_MAX);
-    free(output);
-    free(request_json);
+    char reply[192];
+
+    err = claw_automation_update(id, &def, instruction_buf, def.revision);
     if (err != ESP_OK) {
         cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "task_edit_failed", esp_err_to_name(err));
         return cap_im_tg_ui_close(ctx, reply);

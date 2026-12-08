@@ -2,6 +2,10 @@ set(srcs
     "src/cap_scheduler.c"
     "src/cap_scheduler_parser.c"
     "src/cap_scheduler_store.c"
+    "src/claw_automation.c"
+    "src/claw_automation_cap.c"
+    "src/claw_automation_schedule.c"
+    "src/claw_automation_store.c"
 )
 if(CONFIG_APP_CLAW_ENABLE_CLI)
     list(APPEND srcs "src/cmd_cap_scheduler.c")
@@ -13,7 +17,9 @@ idf_component_register(
         "include"
     REQUIRES
         claw_cap
+        claw_core
         claw_event_router
+        claw_manager
         console
         nvs_flash
 )

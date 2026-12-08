@@ -111,6 +111,7 @@ dependencies:
       - if: $CONFIG{APP_CLAW_CAP_MEMORY} == True
     path: ../../claw_modules/claw_memory
 
+
   claw_skill:
     path: ../../claw_modules/claw_skill
 

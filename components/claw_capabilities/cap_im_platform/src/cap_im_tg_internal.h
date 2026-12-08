@@ -409,6 +409,15 @@ void cap_im_tg_cmd_pin_callback(const cap_im_tg_cmd_ctx_t *ctx,
                                 const char *verb,
                                 const char *arg);
 
+/* automations (cap_im_tg_cmd_automation.c) */
+esp_err_t cap_im_tg_send_automation_draft(const char *chat_id,
+                                          const char *draft_id,
+                                          const char *summary);
+void cap_im_tg_cmd_automation_callback(const cap_im_tg_cmd_ctx_t *ctx,
+                                       const char *verb,
+                                       const char *arg);
+esp_err_t cap_im_tg_cmd_automations(const cap_im_tg_cmd_ctx_t *ctx);
+
 /* health (cap_im_tg_cmd_health.c) */
 esp_err_t cap_im_tg_cmd_health(const cap_im_tg_cmd_ctx_t *ctx);
 

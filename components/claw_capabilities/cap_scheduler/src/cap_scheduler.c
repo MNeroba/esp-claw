@@ -1191,6 +1191,39 @@ esp_err_t cap_scheduler_get_counts(uint32_t *out_total, uint32_t *out_enabled)
     return ESP_OK;
 }
 
+esp_err_t cap_scheduler_preview_next(const cap_scheduler_item_t *item,
+                                     int64_t anchor_ms,
+                                     size_t count,
+                                     int64_t *out_ms,
+                                     size_t *out_count)
+{
+    int64_t cursor = anchor_ms;
+    int run_count = 0;
+    size_t produced = 0;
+
+    if (out_count) {
+        *out_count = 0;
+    }
+    if (!item || !out_ms || count == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    for (size_t i = 0; i < count; i++) {
+        int64_t next = -1;
+
+        if (cap_scheduler_compute_next_fire(item, cursor, run_count, &next) != ESP_OK ||
+                next <= 0) {
+            break;
+        }
+        out_ms[produced++] = next;
+        cursor = next;
+        run_count++;
+    }
+    if (out_count) {
+        *out_count = produced;
+    }
+    return produced > 0 ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
 esp_err_t cap_scheduler_get_state_json(const char *id, char *buf, size_t size)
 {
     cap_scheduler_snapshot_t *snapshot = NULL;
