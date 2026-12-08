@@ -855,18 +855,28 @@ esp_err_t claw_automation_store_save_def(const claw_automation_def_t *def,
     return err;
 }
 
+static bool remove_optional_file(const char *path)
+{
+    if (remove(path) == 0 || errno == ENOENT) {
+        return true;
+    }
+    ESP_LOGE(TAG, "remove %s failed: errno=%d", path, errno);
+    return false;
+}
+
 esp_err_t claw_automation_store_delete_def(const char *id)
 {
     char path[CLAW_AUTOMATION_PATH_MAX];
+    bool ok = true;
 
     def_path(path, sizeof(path), id);
-    remove(path);
+    ok = remove_optional_file(path) && ok;
     instruction_path(path, sizeof(path), id);
-    remove(path);
+    ok = remove_optional_file(path) && ok;
     path_join3(path, sizeof(path), s_automation.root_dir, "state", id);
     strlcat(path, ".json", sizeof(path));
-    remove(path);
-    return ESP_OK;
+    ok = remove_optional_file(path) && ok;
+    return ok ? ESP_OK : ESP_FAIL;
 }
 
 /* ---------------------------------------------------------------------- */

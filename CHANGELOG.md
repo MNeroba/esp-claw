@@ -2,6 +2,18 @@
 
 ## 2026-12-08
 
+### Final microfix (Automation Manager)
+
+* Drain confirmation now accepts only `ESP_OK`; other receive errors (not just
+  timeout) keep the slot blocked and the exact request id active.
+* Transaction reconciliation handles equal revisions explicitly (definition,
+  instruction and scheduler consistency), preserves scheduler runtime state when
+  it already matches, removes the journal before deleting a definition, checks
+  every `remove()` and serializes delete/enable/pause/resume with CRUD.
+* Fault-injected equal-revision partial update and deleted-with-journal cases
+  verified on device; firmware rebuilt.
+* Documentation and firmware size updated.
+
 ### Final stabilization (Automation Manager)
 
 * Queue pop is blocked while an execution slot awaits confirmation; the worker

@@ -108,7 +108,7 @@ Implemented:
 - Web UI: draft confirmation in Web Chat, capability select, storage/scheduler
   warnings, real delivery status, timezone notes.
 
-Verified on device: build/flash (3 268 608 B), no format on boot, reminder/agent
+Verified on device: build/flash (3 269 712 B), no format on boot, reminder/agent
 success, output cap, duplicate 409, cancel, draft confirm/single-use, cron/time
 validation, capability allowlist, Web UI embedded.
 
@@ -163,8 +163,26 @@ Actual checks:
 | Long context, budget 300 | failed before LLM: `automation context exceeds remaining token budget` |
 | Injected unfinished txn, reboot | definition+instruction rolled forward (rev 2), journal removed |
 | Create/update/run after reconciliation | pass (txn journal committed each time) |
-| Firmware | 3 268 608 B |
+| Firmware | 3 269 712 B |
 
 Unverified by design/limitation: an unconfirmed drain blocks the single automation
 worker until the request returns; there is no hard timeout that would safely release
 the slot. Misfire `run_once` stays experimental.
+
+## Final microfix (e0bfb059)
+
+- Drain completion now requires `drain_err == ESP_OK`; any other result keeps
+  `slot_blocked` and `active_request_id`, and the worker polls the exact request.
+- Reconciliation distinguishes `current.revision >`, `==` and `<` transaction
+  revision. Equal revision checks definition/instruction/scheduler consistency,
+  repairs missing pieces and preserves runtime state when the scheduler already
+  matches. Delete removes the journal first; `delete_def` checks every remove.
+- Reconciliation, delete/enable/pause/resume are under the same automation lock.
+- Equal-revision fault injection (new def revision written, old instruction and
+  scheduler left) was recovered after reboot; instruction updated and journal
+  removed.
+- A deleted automation with a leftover journal stayed deleted after reboot (404)
+  and the journal directory was empty.
+- Drain error other than timeout was not fault-injected (no safe hook in the
+  running Agent Core); the branch is reviewed in source.
+- Firmware 3 269 712 B.

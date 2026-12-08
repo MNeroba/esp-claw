@@ -287,17 +287,23 @@ Device (ESP32-S3 N16R8, `ota_1`):
 ## Final stabilization (ccd5096f)
 
 * The queue cannot pop while `slot_blocked`; the worker waits on the exact Agent
-  Core request id and clears the slot only after a real response. Drain usage is
-  merged into the execution record. Unconfirmed drains do not spin the CPU.
+  Core request id and clears the slot only after a real response. **Any** drain
+  result other than `ESP_OK` (including errors other than timeout) leaves the slot
+  blocked and the request id active. Drain usage is merged into the execution
+  record. Unconfirmed drains do not spin the CPU.
 * Cancellation before request-id assignment, before retries and after backoff is
   honored. Cancellation is not reset until the request is confirmed finished.
 * Token budget subtracts a content-based estimate of system prompt, messages,
   tool schemas/arguments/results before choosing the output cap. Estimates are
   bounded and allocation-free; total usage/iterations/tool calls accumulate over
   attempts and drain. This is an estimate, not a tokenizer-accurate reservation.
-* Transaction reconciliation is dirty-driven and locked: stale revisions are
-  discarded, unreadable journals are kept for diagnostics, journal deletion is
-  checked, and the scheduler is re-synced after roll-forward.
+* Transaction reconciliation is dirty-driven and locked: `current.revision >
+  journal.revision` discards a stale journal; equality verifies definition,
+  instruction and the scheduler entry as one transaction (repairing only what is
+  inconsistent, without resetting runtime state of an already matching schedule);
+  lower revision rolls forward. Unreadable journals are kept for diagnostics,
+  journal deletion is checked, and delete removes the journal before the
+  definition so a leftover journal cannot resurrect a deleted automation.
 
 ## Corrective audit changes (a0753454)
 
