@@ -2097,6 +2097,49 @@ static esp_err_t claw_memory_session_history_collect(const claw_core_request_t *
         return ESP_ERR_NOT_FOUND;
     }
 
+    /* An explicit /compact marker folds the oldest records into one summary
+     * message without touching the stored history file. */
+    size_t skip = 0;
+    char summary[CLAW_MEMORY_COMPACT_SUMMARY_MAX];
+
+    if (claw_memory_get_compaction(request->session_id, &skip, summary, sizeof(summary)) == ESP_OK &&
+            skip > 0) {
+        cJSON *array = cJSON_Parse(content);
+        size_t total = cJSON_IsArray(array) ? (size_t)cJSON_GetArraySize(array) : 0;
+
+        if (total > skip) {
+            cJSON *filtered = cJSON_CreateArray();
+            cJSON *note = cJSON_CreateObject();
+
+            if (filtered && note) {
+                char note_text[CLAW_MEMORY_COMPACT_SUMMARY_MAX + 64];
+
+                snprintf(note_text, sizeof(note_text),
+                         "[Compacted earlier conversation]\n%s", summary);
+                cJSON_AddStringToObject(note, "role", "user");
+                cJSON_AddStringToObject(note, "content", note_text);
+                cJSON_AddItemToArray(filtered, note);
+                note = NULL;
+                for (size_t i = skip; i < total; i++) {
+                    cJSON *copy = cJSON_Duplicate(cJSON_GetArrayItem(array, (int)i), true);
+
+                    if (copy) {
+                        cJSON_AddItemToArray(filtered, copy);
+                    }
+                }
+                char *rendered = cJSON_PrintUnformatted(filtered);
+
+                if (rendered) {
+                    free(content);
+                    content = rendered;
+                }
+            }
+            cJSON_Delete(note);
+            cJSON_Delete(filtered);
+        }
+        cJSON_Delete(array);
+    }
+
     out_context->kind = CLAW_CORE_CONTEXT_KIND_MESSAGES;
     out_context->content = content;
     return ESP_OK;
@@ -2231,4 +2274,304 @@ esp_err_t claw_memory_read_session_messages(const char *session_id, size_t befor
 bool claw_memory_is_ready(void)
 {
     return s_memory.initialized && s_memory.memory_root_dir[0] != '\0';
+}
+
+/* ------------------------------------------------------------------------ */
+/* Context compaction marker                                                */
+/*                                                                          */
+/* Compaction keeps the original history file untouched: it stores a short  */
+/* summary plus the number of leading raw records the context provider      */
+/* should skip. Clearing the marker restores the full context.              */
+/* ------------------------------------------------------------------------ */
+
+#define CLAW_MEMORY_COMPACT_FILE_MAX    4096
+
+static char *session_compact_path_dup(const char *session_id)
+{
+    char *data_path = claw_memory_session_path_dup(session_id);
+    size_t len;
+    char *path;
+
+    if (!data_path) {
+        return NULL;
+    }
+    len = strlen(data_path);
+    if (len < 4 || strcmp(data_path + len - 4, ".log") != 0) {
+        free(data_path);
+        return NULL;
+    }
+    path = malloc(len + 12);
+    if (!path) {
+        free(data_path);
+        return NULL;
+    }
+    memcpy(path, data_path, len - 4);
+    strcpy(path + len - 4, ".compact.json");
+    free(data_path);
+    return path;
+}
+
+static esp_err_t compact_state_load(const char *path,
+                                    size_t *out_skip,
+                                    char *summary,
+                                    size_t summary_size)
+{
+    FILE *file = fopen(path, "rb");
+    long size = 0;
+    char *text = NULL;
+    cJSON *root = NULL;
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+
+    if (!file) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (fseek(file, 0, SEEK_END) == 0) {
+        size = ftell(file);
+    }
+    if (size <= 0 || size > CLAW_MEMORY_COMPACT_FILE_MAX || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    text = calloc(1, (size_t)size + 1);
+    if (!text) {
+        fclose(file);
+        return ESP_ERR_NO_MEM;
+    }
+    if (fread(text, 1, (size_t)size, file) != (size_t)size) {
+        free(text);
+        fclose(file);
+        return ESP_FAIL;
+    }
+    fclose(file);
+    root = cJSON_Parse(text);
+    free(text);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    cJSON *skip_json = cJSON_GetObjectItem(root, "skip");
+    cJSON *summary_json = cJSON_GetObjectItem(root, "summary");
+
+    if (!cJSON_IsNumber(skip_json) || skip_json->valuedouble < 0) {
+        cJSON_Delete(root);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    if (out_skip) {
+        *out_skip = (size_t)skip_json->valuedouble;
+    }
+    if (summary && summary_size > 0) {
+        summary[0] = '\0';
+        if (cJSON_IsString(summary_json) && summary_json->valuestring) {
+            strlcpy(summary, summary_json->valuestring, summary_size);
+        }
+    }
+    err = ESP_OK;
+    cJSON_Delete(root);
+    return err;
+}
+
+static esp_err_t compact_state_save(const char *path, size_t skip, const char *summary)
+{
+    cJSON *root = cJSON_CreateObject();
+    char *json;
+    char temporary[320];
+    FILE *file;
+    bool ok;
+
+    if (!root) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddNumberToObject(root, "skip", (double)skip);
+    cJSON_AddStringToObject(root, "summary", summary ? summary : "");
+    json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!json) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (snprintf(temporary, sizeof(temporary), "%s.tmp", path) >= (int)sizeof(temporary)) {
+        free(json);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    file = fopen(temporary, "wb");
+    if (!file) {
+        free(json);
+        return ESP_FAIL;
+    }
+    ok = fputs(json, file) >= 0;
+    if (fclose(file) != 0) {
+        ok = false;
+    }
+    free(json);
+    if (!ok) {
+        remove(temporary);
+        return ESP_FAIL;
+    }
+    if (rename(temporary, path) != 0) {
+        remove(temporary);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+static void compact_append_fragment(char *buf,
+                                    size_t size,
+                                    size_t *used,
+                                    const char *role,
+                                    const char *text)
+{
+    char snippet[200];
+    size_t i = 0;
+    int written;
+
+    if (!buf || !used || !text || !text[0] || *used >= size - 1) {
+        return;
+    }
+    while (text[i] && i < sizeof(snippet) - 4 && text[i] != '\n') {
+        i++;
+    }
+    memcpy(snippet, text, i);
+    snippet[i] = '\0';
+    if (text[i]) {
+        strlcpy(snippet + i, "...", sizeof(snippet) - i);
+    }
+    written = snprintf(buf + *used, size - *used, "\n- %s: %s",
+                       role ? role : "message", snippet);
+    if (written > 0) {
+        *used += (size_t)written < size - *used ? (size_t)written : size - *used - 1;
+    }
+}
+
+esp_err_t claw_memory_compact_session(const char *session_id,
+                                      size_t keep_recent,
+                                      size_t *out_skipped,
+                                      char *out_summary,
+                                      size_t summary_size)
+{
+    char *compact_path = NULL;
+    char *json = NULL;
+    cJSON *array = NULL;
+    char summary[CLAW_MEMORY_COMPACT_SUMMARY_MAX];
+    size_t used = 0;
+    size_t total;
+    size_t skip;
+    int fragments = 0;
+    esp_err_t err;
+
+    if (out_skipped) {
+        *out_skipped = 0;
+    }
+    if (out_summary && summary_size > 0) {
+        out_summary[0] = '\0';
+    }
+    if (!session_id || !session_id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (keep_recent == 0) {
+        keep_recent = 1;
+    }
+    if (keep_recent > 48) {
+        keep_recent = 48;
+    }
+    if (!s_memory.initialized || !s_memory.history_lock) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    compact_path = session_compact_path_dup(session_id);
+    if (!compact_path) {
+        return ESP_ERR_NO_MEM;
+    }
+    err = claw_memory_session_load_json_alloc(session_id, &json);
+    if (err != ESP_OK) {
+        free(compact_path);
+        return err;
+    }
+    array = cJSON_Parse(json);
+    free(json);
+    if (!cJSON_IsArray(array)) {
+        cJSON_Delete(array);
+        free(compact_path);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    total = (size_t)cJSON_GetArraySize(array);
+    if (total <= keep_recent) {
+        cJSON_Delete(array);
+        free(compact_path);
+        return ESP_ERR_INVALID_STATE;
+    }
+    skip = total - keep_recent;
+
+    snprintf(summary, sizeof(summary), "Earlier conversation (%u messages) was compacted on request.",
+             (unsigned)skip);
+    used = strlen(summary);
+    for (size_t i = 0; i < skip && fragments < 4; i++) {
+        cJSON *item = cJSON_GetArrayItem(array, (int)i);
+        const char *role = cJSON_GetStringValue(cJSON_GetObjectItem(item, "role"));
+        char *text = NULL;
+        size_t text_used = 0;
+
+        if (!role || (strcmp(role, "user") != 0 && strcmp(role, "assistant") != 0)) {
+            continue;
+        }
+        if (history_content_text(cJSON_GetObjectItem(item, "content"), &text, &text_used) != ESP_OK ||
+                !text || !text[0]) {
+            free(text);
+            continue;
+        }
+        compact_append_fragment(summary, sizeof(summary), &used, role, text);
+        free(text);
+        fragments++;
+    }
+    cJSON_Delete(array);
+
+    err = compact_state_save(compact_path, skip, summary);
+    free(compact_path);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (out_skipped) {
+        *out_skipped = skip;
+    }
+    if (out_summary && summary_size > 0) {
+        strlcpy(out_summary, summary, summary_size);
+    }
+    return ESP_OK;
+}
+
+esp_err_t claw_memory_clear_compaction(const char *session_id)
+{
+    char *path;
+    esp_err_t err = ESP_OK;
+
+    if (!session_id || !session_id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    path = session_compact_path_dup(session_id);
+    if (!path) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (remove(path) != 0 && errno != ENOENT) {
+        err = ESP_FAIL;
+    }
+    free(path);
+    return err;
+}
+
+esp_err_t claw_memory_get_compaction(const char *session_id,
+                                     size_t *out_skipped,
+                                     char *out_summary,
+                                     size_t summary_size)
+{
+    char *path;
+    esp_err_t err;
+
+    if (!session_id || !session_id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    path = session_compact_path_dup(session_id);
+    if (!path) {
+        return ESP_ERR_NO_MEM;
+    }
+    err = compact_state_load(path, out_skipped, out_summary, summary_size);
+    free(path);
+    return err;
 }

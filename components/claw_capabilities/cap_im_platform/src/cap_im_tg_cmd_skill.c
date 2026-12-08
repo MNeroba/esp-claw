@@ -412,7 +412,7 @@ esp_err_t cap_im_tg_cmd_skill_approve(const cap_im_tg_cmd_ctx_t *ctx)
         char question[256];
 
         cap_im_tg_fmt(question, sizeof(question), ctx->lang, "skill_approve_confirm", skill_id);
-        err = cap_im_tg_reply_kb(ctx, question, markup);
+        err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM, question, markup);
         free(markup);
         return err;
     }
@@ -445,10 +445,10 @@ esp_err_t cap_im_tg_cmd_skill_approve(const cap_im_tg_cmd_ctx_t *ctx)
             ESP_LOGE(TAG, "Skill draft rollback failed: id=%s", skill_id);
         }
         (void)claw_skill_reload_registry();
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_approve_failed"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "skill_approve_failed"));
     }
     cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "skill_approve_ok", skill_id);
-    return cap_im_tg_reply(ctx, reply);
+    return cap_im_tg_ui_close(ctx, reply);
 }
 
 esp_err_t cap_im_tg_cmd_skill_discard(const cap_im_tg_cmd_ctx_t *ctx)
@@ -484,7 +484,7 @@ esp_err_t cap_im_tg_cmd_skill_discard(const cap_im_tg_cmd_ctx_t *ctx)
         char question[256];
 
         cap_im_tg_fmt(question, sizeof(question), ctx->lang, "skill_discard_confirm", skill_id);
-        err = cap_im_tg_reply_kb(ctx, question, markup);
+        err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM, question, markup);
         free(markup);
         return err;
     }
@@ -497,10 +497,10 @@ esp_err_t cap_im_tg_cmd_skill_discard(const cap_im_tg_cmd_ctx_t *ctx)
               unlink(path) == 0 && rmdir(draft_dir) == 0 ? ESP_OK : ESP_FAIL;
     }
     if (err != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_discard_failed"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "skill_discard_failed"));
     }
     cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "skill_discard_ok", skill_id);
-    return cap_im_tg_reply(ctx, reply);
+    return cap_im_tg_ui_close(ctx, reply);
 }
 
 static esp_err_t cap_im_tg_skill_route(const cap_im_tg_cmd_ctx_t *ctx, const char *subcommand)

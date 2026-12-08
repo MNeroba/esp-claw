@@ -32,6 +32,7 @@ extern "C" {
 #define CAP_IM_TG_MAX_TOKENS_MAX     32768
 #define CAP_IM_TG_LAST_TEXT_MAX      512
 #define CAP_IM_TG_LAST_TOOLS_MAX     128
+#define CAP_IM_TG_REMIND_MAX_MS      (30LL * 24 * 60 * 60 * 1000)
 #define CAP_IM_TG_PENDING_TTL_MS     (5 * 60 * 1000)
 #define CAP_IM_TG_CONFIRM_TTL_MS     (5 * 60 * 1000)
 #define CAP_IM_TG_MENU_TTL_MS        (10 * 60 * 1000)
@@ -47,6 +48,8 @@ typedef enum {
     CAP_IM_TG_PENDING_MODEL,
     CAP_IM_TG_PENDING_REMEMBER,
     CAP_IM_TG_PENDING_FORGET,
+    CAP_IM_TG_PENDING_SCHEDULE,
+    CAP_IM_TG_PENDING_TASK_EDIT,
 } cap_im_tg_pending_t;
 
 /** Context handed to every command handler. */
@@ -88,6 +91,7 @@ typedef enum {
     CAP_IM_TG_REQ_FILES = 1U << 5,
     CAP_IM_TG_REQ_SYSTEM = 1U << 6,
     CAP_IM_TG_REQ_TOOLS = 1U << 7,
+    CAP_IM_TG_REQ_SEARCH = 1U << 8,
 } cap_im_tg_requirement_t;
 
 #define CAP_IM_TG_ARG_OPTIONAL 0U
@@ -178,6 +182,14 @@ esp_err_t cap_im_tg_api_send_text_document(const char *chat_id,
                                            const char *filename,
                                            const char *text,
                                            const char *caption);
+/** Send one message with an inline keyboard and report its id. */
+esp_err_t cap_im_tg_api_send_menu(const char *chat_id,
+                                  const char *text,
+                                  const char *reply_markup_json,
+                                  char *out_message_id,
+                                  size_t out_size);
+/** Remove the inline keyboard from a message without changing its text. */
+esp_err_t cap_im_tg_api_clear_markup(const char *chat_id, const char *message_id);
 esp_err_t cap_im_tg_api_answer_callback(const char *callback_id,
                                         const char *text,
                                         bool show_alert);
@@ -239,6 +251,34 @@ esp_err_t cap_im_tg_confirm_create(const char *action,
                                    size_t token_size);
 int cap_im_tg_confirm_take(const char *token, char *out_action, size_t action_size,
                            char *out_arg, size_t arg_size);
+
+/* ------------------------------------------------------------------------ */
+/* Interactive Message Manager (cap_im_tg_ui.c)                             */
+/* ------------------------------------------------------------------------ */
+
+typedef enum {
+    CAP_IM_TG_UI_MENU = 0,
+    CAP_IM_TG_UI_CONFIRM,
+} cap_im_tg_ui_kind_t;
+
+/** Open or replace the single interactive message of this chat. */
+esp_err_t cap_im_tg_ui_open(const cap_im_tg_cmd_ctx_t *ctx,
+                            cap_im_tg_ui_kind_t kind,
+                            const char *text,
+                            const char *reply_markup_json);
+/** Edit the current interactive message, creating one if needed. */
+esp_err_t cap_im_tg_ui_update(const cap_im_tg_cmd_ctx_t *ctx,
+                              const char *text,
+                              const char *reply_markup_json);
+/** Finish the interaction: keep @p final_text as status, or delete when NULL. */
+esp_err_t cap_im_tg_ui_close(const cap_im_tg_cmd_ctx_t *ctx, const char *final_text);
+/** Remove the keyboard from a content message (quick actions). */
+esp_err_t cap_im_tg_ui_strip(const cap_im_tg_cmd_ctx_t *ctx);
+bool cap_im_tg_ui_callback_expired(const cap_im_tg_cmd_ctx_t *ctx);
+void cap_im_tg_ui_reset(void);
+void cap_im_tg_ui_init(void);
+/** Deactivate an expired menu; called from the existing menu worker. */
+void cap_im_tg_ui_expire(void);
 
 /* ------------------------------------------------------------------------ */
 /* Command registry (cap_im_tg_registry.c)                                  */
@@ -341,6 +381,37 @@ esp_err_t cap_im_tg_cmd_remind(const cap_im_tg_cmd_ctx_t *ctx);
 esp_err_t cap_im_tg_cmd_files(const cap_im_tg_cmd_ctx_t *ctx);
 esp_err_t cap_im_tg_cmd_download(const cap_im_tg_cmd_ctx_t *ctx);
 
+/* scheduling (cap_im_tg_cmd_schedule.c) */
+esp_err_t cap_im_tg_cmd_schedule(const cap_im_tg_cmd_ctx_t *ctx);
+esp_err_t cap_im_tg_cmd_task_run(const cap_im_tg_cmd_ctx_t *ctx);
+esp_err_t cap_im_tg_cmd_task_edit(const cap_im_tg_cmd_ctx_t *ctx);
+esp_err_t cap_im_tg_cmd_notifications(const cap_im_tg_cmd_ctx_t *ctx);
+void cap_im_tg_cmd_notifications_callback(const cap_im_tg_cmd_ctx_t *ctx,
+                                          const char *verb,
+                                          const char *arg);
+void cap_im_tg_schedule_callback(const cap_im_tg_cmd_ctx_t *ctx,
+                                 const char *verb,
+                                 const char *arg);
+
+/* knowledge (cap_im_tg_cmd_knowledge.c) */
+esp_err_t cap_im_tg_cmd_search(const cap_im_tg_cmd_ctx_t *ctx);
+esp_err_t cap_im_tg_cmd_recall(const cap_im_tg_cmd_ctx_t *ctx);
+
+/* context tools (cap_im_tg_cmd_context.c) */
+esp_err_t cap_im_tg_cmd_summarize(const cap_im_tg_cmd_ctx_t *ctx);
+esp_err_t cap_im_tg_cmd_export(const cap_im_tg_cmd_ctx_t *ctx);
+esp_err_t cap_im_tg_cmd_pin(const cap_im_tg_cmd_ctx_t *ctx);
+esp_err_t cap_im_tg_cmd_compact(const cap_im_tg_cmd_ctx_t *ctx);
+void cap_im_tg_cmd_context_callback(const cap_im_tg_cmd_ctx_t *ctx,
+                                    const char *verb,
+                                    const char *arg);
+void cap_im_tg_cmd_pin_callback(const cap_im_tg_cmd_ctx_t *ctx,
+                                const char *verb,
+                                const char *arg);
+
+/* health (cap_im_tg_cmd_health.c) */
+esp_err_t cap_im_tg_cmd_health(const cap_im_tg_cmd_ctx_t *ctx);
+
 /* system (cap_im_tg_cmd_system.c) */
 esp_err_t cap_im_tg_cmd_tools(const cap_im_tg_cmd_ctx_t *ctx);
 esp_err_t cap_im_tg_cmd_system(const cap_im_tg_cmd_ctx_t *ctx);
@@ -354,6 +425,7 @@ void cap_im_tg_format_bytes(uint64_t bytes, char *buf, size_t size);
 void cap_im_tg_format_duration(int64_t total_seconds, char *buf, size_t size);
 void cap_im_tg_format_clock(int64_t unix_seconds, char *buf, size_t size);
 bool cap_im_tg_parse_u32(const char *text, uint32_t min, uint32_t max, uint32_t *out);
+bool cap_im_tg_parse_delay(const char **cursor, int64_t *out_ms);
 /** Latest administrator request, kept for /retry. */
 void cap_im_tg_note_last_request(const char *text, const char *tool_calls_csv);
 /** Update the tool list of the most recent request (from the core observer). */

@@ -13,10 +13,56 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <ctype.h>
 
 static char s_last_text[CAP_IM_TG_LAST_TEXT_MAX];
 static char s_last_tools[CAP_IM_TG_LAST_TOOLS_MAX];
 static bool s_last_valid;
+
+bool cap_im_tg_parse_delay(const char **cursor, int64_t *out_ms)
+{
+    const char *text = cap_im_tg_trim(*cursor);
+    char *end = NULL;
+    long value;
+
+    if (!isdigit((unsigned char)text[0])) {
+        return false;
+    }
+    value = strtol(text, &end, 10);
+    if (!end || value <= 0) {
+        return false;
+    }
+    int64_t multiplier;
+    const char *unit = end;
+
+    if (*unit == 's' || *unit == 'S') {
+        multiplier = 1000;
+        unit++;
+    } else if (*unit == 'm' || *unit == 'M') {
+        multiplier = 60 * 1000;
+        unit++;
+    } else if (*unit == 'h' || *unit == 'H') {
+        multiplier = 60 * 60 * 1000;
+        unit++;
+    } else if (*unit == 'd' || *unit == 'D') {
+        multiplier = 24 * 60 * 60 * 1000;
+        unit++;
+    } else {
+        return false;
+    }
+    if (*unit != ' ' && *unit != '\t' && *unit != '\0') {
+        return false;
+    }
+    int64_t ms = (int64_t)value * multiplier;
+
+    if (ms <= 0 || ms > CAP_IM_TG_REMIND_MAX_MS) {
+        return false;
+    }
+    *out_ms = ms;
+    *cursor = unit;
+    return true;
+}
+
 
 const char *cap_im_tg_trim(const char *text)
 {

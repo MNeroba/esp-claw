@@ -10,6 +10,7 @@ set(srcs
     "src/cap_im_tg_progress.c"
     "src/cap_im_tg_registry.c"
     "src/cap_im_tg_settings.c"
+    "src/cap_im_tg_ui.c"
     "src/cap_im_tg_util.c"
     "src/cap_im_tg_cmd_core.c"
     "src/cap_im_tg_cmd_dialog.c"
@@ -19,6 +20,10 @@ set(srcs
     "src/cap_im_tg_cmd_scheduler.c"
     "src/cap_im_tg_cmd_files.c"
     "src/cap_im_tg_cmd_system.c"
+    "src/cap_im_tg_cmd_schedule.c"
+    "src/cap_im_tg_cmd_knowledge.c"
+    "src/cap_im_tg_cmd_context.c"
+    "src/cap_im_tg_cmd_health.c"
 )
 
 idf_component_register(

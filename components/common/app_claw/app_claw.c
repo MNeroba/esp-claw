@@ -916,6 +916,7 @@ esp_err_t app_claw_start(const app_claw_config_t *config, claw_hw_registry_handl
     {
         claw_core_context_provider_t base_providers[] = {
             claw_memory_profile_provider,
+            claw_memory_pinned_provider,
 #if CONFIG_APP_CLAW_MEMORY_MODE_FULL
             claw_memory_long_term_provider,
 #else

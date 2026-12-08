@@ -27,8 +27,8 @@ static const char *TAG = "cap_im_tg_sched";
 #define CAP_IM_TG_SCHED_BUF          2048
 #define CAP_IM_TG_SCHED_MAX_ITEMS    10
 #define CAP_IM_TG_REMIND_RULE_ID     "telegram_reminder_delivery"
+#define CAP_IM_TG_TASK_RULE_ID       "telegram_scheduled_task"
 #define CAP_IM_TG_REMIND_DEFAULT_MS  (10 * 60 * 1000LL)
-#define CAP_IM_TG_REMIND_MAX_MS      (30 * 24 * 60 * 60 * 1000LL)
 #define CAP_IM_TG_REMIND_ID_PREFIX   "tgrem_"
 
 static const char *cap_im_tg_sched_status_name(cap_im_tg_lang_t lang, const char *status)
@@ -80,6 +80,29 @@ esp_err_t cap_im_tg_scheduler_setup(void)
         ESP_LOGI(TAG, "Registered Telegram reminder delivery rule");
     } else {
         ESP_LOGW(TAG, "Could not register reminder rule: %s", esp_err_to_name(err));
+    }
+
+    /* Scheduled tasks run the instruction through the agent and deliver the
+     * answer to the same chat. */
+    if (claw_event_router_get_rule(CAP_IM_TG_TASK_RULE_ID, &existing) == ESP_OK) {
+        claw_event_router_free_rule(&existing);
+    } else {
+        static const char task_rule_json[] =
+            "{\"id\":\"" CAP_IM_TG_TASK_RULE_ID "\","
+            "\"description\":\"Run tasks created with /schedule through the agent.\","
+            "\"enabled\":true,\"consume_on_match\":true,"
+            "\"ack\":\"telegram scheduled task started\","
+            "\"match\":{\"event_type\":\"telegram_task\"},"
+            "\"actions\":[{\"type\":\"run_agent\",\"input\":{"
+            "\"target_channel\":\"telegram\",\"session_policy\":\"trigger\"}}]}";
+        esp_err_t task_err = claw_event_router_add_rule_json(task_rule_json);
+
+        if (task_err == ESP_OK) {
+            ESP_LOGI(TAG, "Registered Telegram scheduled-task rule");
+        } else {
+            ESP_LOGW(TAG, "Could not register scheduled-task rule: %s",
+                     esp_err_to_name(task_err));
+        }
     }
     return err;
 }
@@ -186,10 +209,12 @@ static void cap_im_tg_sched_send_details(const cap_im_tg_cmd_ctx_t *ctx, const c
             snprintf(data, sizeof(data), "sch:%s:%s", actions[i].verb, token);
             (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, actions[i].label), data);
         }
+        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_back"), "sch:list");
+        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_close"), "dlg:close");
     }
     char *markup = keyboard ? cap_im_tg_kb_finish(keyboard) : NULL;
 
-    (void)cap_im_tg_reply_kb(ctx, text, markup);
+    (void)cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, markup);
     free(markup);
 }
 
@@ -232,11 +257,11 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
 
         if (!ok) {
             cap_im_tg_fmt(text, sizeof(text), ctx->lang, "task_action_failed", output);
-            return cap_im_tg_reply(ctx, text);
+            return cap_im_tg_ui_close(ctx, text);
         }
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang,
-                                                 strcmp(action, "pause") == 0 ?
-                                                 "task_paused" : "task_resumed"));
+        /* The details menu shows the new state immediately. */
+        cap_im_tg_sched_send_details(ctx, id);
+        return ESP_OK;
     }
     if (action[0] && strcmp(action, "delete") == 0) {
         if (!id[0]) {
@@ -261,7 +286,8 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
             char *markup = cap_im_tg_kb_finish(keyboard);
 
             cap_im_tg_fmt(question, sizeof(question), ctx->lang, "task_delete_confirm", id);
-            esp_err_t err = cap_im_tg_reply_kb(ctx, question, markup);
+            esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM,
+                                              question, markup);
 
             free(markup);
             return err;
@@ -271,9 +297,9 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
 
         if (!cap_im_tg_sched_call("scheduler_remove", id, output, sizeof(output))) {
             cap_im_tg_fmt(text, sizeof(text), ctx->lang, "task_action_failed", output);
-            return cap_im_tg_reply(ctx, text);
+            return cap_im_tg_ui_close(ctx, text);
         }
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "task_deleted"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "task_deleted"));
     }
 
     cJSON *root = cap_im_tg_sched_list();
@@ -345,56 +371,15 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
         shown++;
     }
     cJSON_Delete(root);
+    if (keyboard) {
+        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_close"), "dlg:close");
+    }
     char *markup = keyboard ? cap_im_tg_kb_finish(keyboard) : NULL;
-    esp_err_t err = cap_im_tg_reply_kb(ctx, text, markup);
+    esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, markup);
 
     free(markup);
     free(text);
     return err;
-}
-
-static bool cap_im_tg_parse_delay(const char **cursor, int64_t *out_ms)
-{
-    const char *text = cap_im_tg_trim(*cursor);
-    char *end = NULL;
-    long value;
-
-    if (!isdigit((unsigned char)text[0])) {
-        return false;
-    }
-    value = strtol(text, &end, 10);
-    if (!end || value <= 0) {
-        return false;
-    }
-    int64_t multiplier;
-    const char *unit = end;
-
-    if (*unit == 's' || *unit == 'S') {
-        multiplier = 1000;
-        unit++;
-    } else if (*unit == 'm' || *unit == 'M') {
-        multiplier = 60 * 1000;
-        unit++;
-    } else if (*unit == 'h' || *unit == 'H') {
-        multiplier = 60 * 60 * 1000;
-        unit++;
-    } else if (*unit == 'd' || *unit == 'D') {
-        multiplier = 24 * 60 * 60 * 1000;
-        unit++;
-    } else {
-        return false;
-    }
-    if (*unit != ' ' && *unit != '\t' && *unit != '\0') {
-        return false;
-    }
-    int64_t ms = (int64_t)value * multiplier;
-
-    if (ms <= 0 || ms > CAP_IM_TG_REMIND_MAX_MS) {
-        return false;
-    }
-    *out_ms = ms;
-    *cursor = unit;
-    return true;
 }
 
 esp_err_t cap_im_tg_cmd_remind(const cap_im_tg_cmd_ctx_t *ctx)
@@ -526,5 +511,5 @@ void cap_im_tg_cmd_sched_callback(const cap_im_tg_cmd_ctx_t *ctx,
         (void)cap_im_tg_cmd_tasks(&sub);
         return;
     }
-    ESP_LOGW(TAG, "unknown scheduler callback '%s'", verb);
+    cap_im_tg_schedule_callback(ctx, verb, arg);
 }

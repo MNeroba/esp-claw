@@ -366,6 +366,11 @@ esp_err_t claw_memory_init(const claw_memory_config_t *config)
     return ESP_OK;
 }
 
+uint32_t claw_memory_items_generation(void)
+{
+    return s_memory.items_generation;
+}
+
 esp_err_t claw_memory_store(const claw_memory_item_t *item)
 {
     claw_memory_item_t *prepared = NULL;
@@ -381,6 +386,9 @@ esp_err_t claw_memory_store(const claw_memory_item_t *item)
     *prepared = *item;
     err = claw_memory_store_prepared_item(prepared, "store", NULL, NULL);
     free(prepared);
+    if (err == ESP_OK) {
+        s_memory.items_generation++;
+    }
     return err;
 }
 
@@ -390,7 +398,12 @@ esp_err_t claw_memory_store_with_result(claw_memory_item_t *item, bool *out_chan
         return ESP_ERR_INVALID_STATE;
     }
 
-    return claw_memory_store_prepared_item(item, "store", NULL, out_changed);
+    esp_err_t err = claw_memory_store_prepared_item(item, "store", NULL, out_changed);
+
+    if (err == ESP_OK) {
+        s_memory.items_generation++;
+    }
+    return err;
 }
 
 esp_err_t claw_memory_recall(const claw_memory_query_t *query, char **out_json)
@@ -570,6 +583,7 @@ esp_err_t claw_memory_update_with_result(claw_memory_item_t *item, bool *out_cha
     if (out_changed) {
         *out_changed = stored_changed || forgotten_changed;
     }
+    s_memory.items_generation++;
 
     err = claw_memory_maybe_compact();
     free(replacement);
@@ -675,6 +689,7 @@ esp_err_t claw_memory_forget_with_result(const char *memory_id,
     cJSON_Delete(index_root);
     claw_memory_item_list_free(&items);
     if (err == ESP_OK) {
+        s_memory.items_generation++;
         err = claw_memory_maybe_compact();
     }
     free(forgotten);

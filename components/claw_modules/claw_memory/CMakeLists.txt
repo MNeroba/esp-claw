@@ -4,6 +4,7 @@ idf_component_register(
         "src/claw_memory_cap.c"
         "src/claw_memory_extract.c"
         "src/claw_memory_lightweight.c"
+        "src/claw_memory_pinned.c"
         "src/claw_memory_profile.c"
         "src/claw_memory_session.c"
         "src/claw_memory_storage.c"

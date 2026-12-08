@@ -48,17 +48,13 @@ static cJSON *cap_im_tg_llm_status(void)
     return root;
 }
 
-static esp_err_t cap_im_tg_llm_apply(const cap_im_tg_cmd_ctx_t *ctx,
-                                     const char *command_format,
-                                     const char *value,
-                                     const char *success_message)
+static esp_err_t cap_im_tg_llm_apply(const char *command_format, const char *value)
 {
     char command[192];
     char input[256];
     char output[512];
     cJSON *body;
     char *input_json;
-    char text[256];
     esp_err_t err;
 
     snprintf(command, sizeof(command), command_format, value);
@@ -74,12 +70,7 @@ static esp_err_t cap_im_tg_llm_apply(const cap_im_tg_cmd_ctx_t *ctx,
     }
     err = cap_im_tg_call_cap("llm_config_command", input_json, output, sizeof(output));
     free(input_json);
-    if (err != ESP_OK) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "model_failed", esp_err_to_name(err));
-        (void)cap_im_tg_reply(ctx, text);
-        return err;
-    }
-    return cap_im_tg_reply(ctx, success_message);
+    return err;
 }
 
 static const char *cap_im_tg_llm_field(cJSON *root, const char *name)
@@ -96,32 +87,23 @@ static bool cap_im_tg_llm_supports(cJSON *root, const char *name)
     return cJSON_IsTrue(item);
 }
 
-esp_err_t cap_im_tg_cmd_model(const cap_im_tg_cmd_ctx_t *ctx)
+static void cap_im_tg_llm_close_button(cJSON *keyboard)
 {
-    const char *requested = cap_im_tg_trim(ctx->args);
-    cJSON *status = cap_im_tg_llm_status();
-    char text[512];
-    esp_err_t err = ESP_OK;
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_close"),
+                           "dlg:close");
+}
 
-    if (!status) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_llm_unavailable"));
-    }
-
-    if (requested[0]) {
-        char model[CAP_IM_TG_MODEL_ID_MAX];
-        char success[256];
-
-        strlcpy(model, requested, sizeof(model));
-        cap_im_tg_fmt(success, sizeof(success), ctx->lang, "model_set_ok", model);
-        err = cap_im_tg_llm_apply(ctx, "model %s", model, success);
-        cJSON_Delete(status);
-        return err;
-    }
-
+static esp_err_t cap_im_tg_model_menu(const cap_im_tg_cmd_ctx_t *ctx,
+                                      cJSON *status,
+                                      const char *note)
+{
     const char *model = cap_im_tg_llm_field(status, "model");
     const char *backend = cap_im_tg_llm_field(status, "backend_type");
+    char text[640];
     size_t used = 0;
     char line[160];
+    cJSON *keyboard = NULL;
+    int options = 0;
 
     cap_im_tg_fmt(text, sizeof(text), ctx->lang, "model_title",
                   model[0] ? model : cap_im_tg_tr(ctx->lang, "model_unknown"));
@@ -131,47 +113,86 @@ esp_err_t cap_im_tg_cmd_model(const cap_im_tg_cmd_ctx_t *ctx)
         snprintf(text + used, sizeof(text) - used, "\n%s", line);
         used = strlen(text);
     }
-
-    cJSON *options = cJSON_GetObjectItem(status, "model_options");
+    if (note && note[0]) {
+        snprintf(text + used, sizeof(text) - used, "\n\n%s", note);
+        used = strlen(text);
+    }
+    cJSON *opts = cJSON_GetObjectItem(status, "model_options");
     cJSON *item = NULL;
-    cJSON *keyboard = NULL;
-    int option_count = 0;
 
-    if (cJSON_IsArray(options)) {
-        cJSON_ArrayForEach(item, options) {
-            if (!cJSON_IsString(item) || !item->valuestring || !item->valuestring[0]) {
+    if (cJSON_IsArray(opts)) {
+        cJSON_ArrayForEach(item, opts) {
+            const char *value = cJSON_GetStringValue(item);
+            char token[16];
+            char data[32];
+
+            if (!value || !value[0]) {
                 continue;
             }
             if (!keyboard) {
                 keyboard = cap_im_tg_kb_new();
             }
-            char token[16];
-            char data[32];
-
             if (!keyboard ||
-                    cap_im_tg_cb_store("model", item->valuestring, CAP_IM_TG_MENU_TTL_MS,
+                    cap_im_tg_cb_store("model", value, CAP_IM_TG_MENU_TTL_MS,
                                        false, token, sizeof(token)) != ESP_OK) {
                 continue;
             }
             snprintf(data, sizeof(data), "llm:m:%s", token);
-            if (cap_im_tg_kb_add(keyboard, item->valuestring, data) == ESP_OK) {
-                option_count++;
+            if (cap_im_tg_kb_add(keyboard, value, data) == ESP_OK) {
+                options++;
             }
         }
     }
-    if (option_count > 0) {
-        snprintf(text + used, sizeof(text) - used, "\n\n%s",
-                 cap_im_tg_tr(ctx->lang, "model_choose"));
+    if (options > 0) {
+        cap_im_tg_llm_close_button(keyboard);
         char *markup = cap_im_tg_kb_finish(keyboard);
 
-        err = cap_im_tg_reply_kb(ctx, text, markup);
-        free(markup);
-    } else {
-        /* No on-device catalog: never present made-up model buttons. */
-        snprintf(text + used, sizeof(text) - used, "\n\n%s",
-                 cap_im_tg_tr(ctx->lang, "model_usage"));
-        err = cap_im_tg_reply(ctx, text);
+        return cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, markup);
     }
+    cJSON_Delete(keyboard);
+    snprintf(text + used, sizeof(text) - used, "\n\n%s",
+             cap_im_tg_tr(ctx->lang, "model_usage"));
+    return cap_im_tg_ui_update(ctx, text, NULL);
+}
+
+esp_err_t cap_im_tg_cmd_model(const cap_im_tg_cmd_ctx_t *ctx)
+{
+    const char *requested = cap_im_tg_trim(ctx->args);
+    cJSON *status = cap_im_tg_llm_status();
+
+    if (!status) {
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_llm_unavailable"));
+    }
+    if (!requested[0]) {
+        esp_err_t err = cap_im_tg_model_menu(ctx, status, NULL);
+
+        cJSON_Delete(status);
+        return err;
+    }
+
+    char model[CAP_IM_TG_MODEL_ID_MAX];
+    char note[256];
+    esp_err_t err = cap_im_tg_llm_apply("model %s", requested);
+
+    if (err != ESP_OK) {
+        cap_im_tg_fmt(note, sizeof(note), ctx->lang, "model_failed", esp_err_to_name(err));
+        /* Keep the menu: the administrator can pick another model. */
+        if (status) {
+            esp_err_t render_err = cap_im_tg_model_menu(ctx, status, note);
+
+            cJSON_Delete(status);
+            return render_err;
+        }
+        return cap_im_tg_ui_close(ctx, note);
+    }
+    cJSON_Delete(status);
+    strlcpy(model, requested, sizeof(model));
+    cap_im_tg_fmt(note, sizeof(note), ctx->lang, "model_set_ok", model);
+    status = cap_im_tg_llm_status();
+    if (!status) {
+        return cap_im_tg_ui_close(ctx, note);
+    }
+    err = cap_im_tg_model_menu(ctx, status, note);
     cJSON_Delete(status);
     return err;
 }
@@ -179,6 +200,7 @@ esp_err_t cap_im_tg_cmd_model(const cap_im_tg_cmd_ctx_t *ctx)
 static void cap_im_tg_llm_option_keyboard(cJSON *status,
                                           const char *field,
                                           const char *verb,
+                                          const char *current,
                                           char **out_markup,
                                           int *out_count)
 {
@@ -194,6 +216,7 @@ static void cap_im_tg_llm_option_keyboard(cJSON *status,
     cJSON_ArrayForEach(item, options) {
         const char *value = cJSON_GetStringValue(item);
         char data[32];
+        char label[48];
 
         if (!value || !value[0]) {
             continue;
@@ -201,12 +224,18 @@ static void cap_im_tg_llm_option_keyboard(cJSON *status,
         if (!keyboard) {
             keyboard = cap_im_tg_kb_new();
         }
+        if (current && strcmp(current, value) == 0) {
+            snprintf(label, sizeof(label), "◆ %s", value);
+        } else {
+            snprintf(label, sizeof(label), "%s", value);
+        }
         snprintf(data, sizeof(data), "llm:%s:%s", verb, value);
-        if (cap_im_tg_kb_add(keyboard, value, data) == ESP_OK) {
+        if (cap_im_tg_kb_add(keyboard, label, data) == ESP_OK) {
             (*out_count)++;
         }
     }
     if (keyboard) {
+        cap_im_tg_llm_close_button(keyboard);
         *out_markup = cap_im_tg_kb_finish(keyboard);
     }
 }
@@ -215,7 +244,7 @@ esp_err_t cap_im_tg_cmd_reasoning(const cap_im_tg_cmd_ctx_t *ctx)
 {
     const char *requested = cap_im_tg_trim(ctx->args);
     cJSON *status = cap_im_tg_llm_status();
-    char text[512];
+    char text[640];
     char *markup = NULL;
     int count = 0;
     esp_err_t err;
@@ -224,6 +253,7 @@ esp_err_t cap_im_tg_cmd_reasoning(const cap_im_tg_cmd_ctx_t *ctx)
         return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_llm_unavailable"));
     }
     const char *current = cap_im_tg_llm_field(status, "reasoning_effort");
+    char note[256] = {0};
 
     if (requested[0]) {
         cJSON *options = cJSON_GetObjectItem(status, "reasoning_options");
@@ -240,51 +270,60 @@ esp_err_t cap_im_tg_cmd_reasoning(const cap_im_tg_cmd_ctx_t *ctx)
         }
         if (!supported) {
             char allowed[256] = {0};
-            size_t used = 0;
+            size_t used_allowed = 0;
 
             cJSON_ArrayForEach(item, options) {
                 const char *value = cJSON_GetStringValue(item);
+                int written;
 
                 if (!value) {
                     continue;
                 }
-                int written = snprintf(allowed + used, sizeof(allowed) - used,
-                                       "%s%s", used ? "|" : "", value);
-                if (written <= 0 || (size_t)written >= sizeof(allowed) - used) {
+                written = snprintf(allowed + used_allowed, sizeof(allowed) - used_allowed,
+                                   "%s%s", used_allowed ? "|" : "", value);
+                if (written <= 0 || (size_t)written >= sizeof(allowed) - used_allowed) {
                     break;
                 }
-                used += (size_t)written;
+                used_allowed += (size_t)written;
             }
-            cap_im_tg_fmt(text, sizeof(text), ctx->lang, "reasoning_invalid",
+            /* Keep the menu: the administrator can pick another level. */
+            cap_im_tg_fmt(note, sizeof(note), ctx->lang, "reasoning_invalid",
                           allowed[0] ? allowed : "none|low|medium|high");
+        } else {
+            err = cap_im_tg_llm_apply("reasoning %s", requested);
             cJSON_Delete(status);
-            return cap_im_tg_reply(ctx, text);
+            if (err != ESP_OK) {
+                cap_im_tg_fmt(text, sizeof(text), ctx->lang, "model_failed",
+                              esp_err_to_name(err));
+                return cap_im_tg_ui_close(ctx, text);
+            }
+            status = cap_im_tg_llm_status();
+            if (!status) {
+                return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "reasoning_ok"));
+            }
+            cap_im_tg_fmt(note, sizeof(note), ctx->lang, "reasoning_ok", requested);
+            current = cap_im_tg_llm_field(status, "reasoning_effort");
         }
-        char success[160];
-
-        cap_im_tg_fmt(success, sizeof(success), ctx->lang, "reasoning_ok", requested);
-        err = cap_im_tg_llm_apply(ctx, "reasoning %s", requested, success);
-        cJSON_Delete(status);
-        return err;
     }
 
     cap_im_tg_fmt(text, sizeof(text), ctx->lang, "reasoning_title",
                   current[0] ? current : "-");
     size_t used = strlen(text);
 
-    snprintf(text + used, sizeof(text) - used, "\n%s\n%s",
-             cap_im_tg_tr(ctx->lang, "reasoning_choose"),
+    snprintf(text + used, sizeof(text) - used, "\n%s",
              cap_im_tg_tr(ctx->lang, "reasoning_note"));
-    cap_im_tg_llm_option_keyboard(status, "reasoning_options", "r", &markup, &count);
-    if (count > 0 && markup) {
-        err = cap_im_tg_reply_kb(ctx, text, markup);
-    } else {
-        err = cap_im_tg_reply(ctx, text);
+    used = strlen(text);
+    if (note[0]) {
+        snprintf(text + used, sizeof(text) - used, "\n\n%s", note);
     }
+    cap_im_tg_llm_option_keyboard(status, "reasoning_options", "r", current, &markup, &count);
+    err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, count > 0 ? markup : NULL);
     free(markup);
     cJSON_Delete(status);
     return err;
 }
+
+esp_err_t cap_im_tg_cmd_tokens(const cap_im_tg_cmd_ctx_t *ctx);
 
 static esp_err_t cap_im_tg_llm_set_tokens(const cap_im_tg_cmd_ctx_t *ctx, uint32_t tokens)
 {
@@ -294,11 +333,20 @@ static esp_err_t cap_im_tg_llm_set_tokens(const cap_im_tg_cmd_ctx_t *ctx, uint32
     if (tokens < CAP_IM_TG_MAX_TOKENS_MIN || tokens > CAP_IM_TG_MAX_TOKENS_MAX) {
         cap_im_tg_fmt(text, sizeof(text), ctx->lang, "tokens_invalid",
                       CAP_IM_TG_MAX_TOKENS_MIN, CAP_IM_TG_MAX_TOKENS_MAX);
-        return cap_im_tg_reply(ctx, text);
+        return cap_im_tg_ui_update(ctx, text, NULL);
     }
     snprintf(value, sizeof(value), "%u", (unsigned)tokens);
-    cap_im_tg_fmt(text, sizeof(text), ctx->lang, "tokens_ok", (int)tokens);
-    return cap_im_tg_llm_apply(ctx, "max-tokens %s", value, text);
+    esp_err_t err = cap_im_tg_llm_apply("max-tokens %s", value);
+
+    if (err != ESP_OK) {
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "model_failed", esp_err_to_name(err));
+        return cap_im_tg_ui_close(ctx, text);
+    }
+    /* Re-render the tokens menu with the new current value. */
+    cap_im_tg_cmd_ctx_t next = *ctx;
+
+    next.args = "";
+    return cap_im_tg_cmd_tokens(&next);
 }
 
 esp_err_t cap_im_tg_cmd_tokens(const cap_im_tg_cmd_ctx_t *ctx)
@@ -324,11 +372,10 @@ esp_err_t cap_im_tg_cmd_tokens(const cap_im_tg_cmd_ctx_t *ctx)
             cap_im_tg_fmt(text, sizeof(text), ctx->lang, "tokens_invalid",
                           CAP_IM_TG_MAX_TOKENS_MIN, CAP_IM_TG_MAX_TOKENS_MAX);
             cJSON_Delete(status);
-            return cap_im_tg_reply(ctx, text);
+            return cap_im_tg_ui_update(ctx, text, NULL);
         }
-        err = cap_im_tg_llm_set_tokens(ctx, tokens);
         cJSON_Delete(status);
-        return err;
+        return cap_im_tg_llm_set_tokens(ctx, tokens);
     }
 
     cJSON *current_json = cJSON_GetObjectItem(status, "max_tokens");
@@ -340,20 +387,21 @@ esp_err_t cap_im_tg_cmd_tokens(const cap_im_tg_cmd_ctx_t *ctx)
                   current > 0 ? current_text : "-");
     size_t used = strlen(text);
 
-    char choose[160];
-
-    cap_im_tg_fmt(choose, sizeof(choose), ctx->lang, "tokens_choose",
-                  CAP_IM_TG_MAX_TOKENS_MIN, CAP_IM_TG_MAX_TOKENS_MAX);
-    snprintf(text + used, sizeof(text) - used, "\n\n%s", choose);
+    snprintf(text + used, sizeof(text) - used, "\n\n%s",
+             cap_im_tg_tr(ctx->lang, "tokens_choose"));
     keyboard = cap_im_tg_kb_new();
     if (keyboard) {
         static const uint32_t s_choices[] = { 8192, 16384, 32768 };
 
         for (size_t i = 0; i < sizeof(s_choices) / sizeof(s_choices[0]); i++) {
             char data[24];
-            char label[16];
+            char label[32];
 
-            snprintf(label, sizeof(label), "%u", (unsigned)s_choices[i]);
+            if ((uint32_t)current == s_choices[i]) {
+                snprintf(label, sizeof(label), "◆ %u", (unsigned)s_choices[i]);
+            } else {
+                snprintf(label, sizeof(label), "%u", (unsigned)s_choices[i]);
+            }
             snprintf(data, sizeof(data), "llm:t:%u", (unsigned)s_choices[i]);
             if (cap_im_tg_kb_add(keyboard, label, data) == ESP_OK) {
                 count++;
@@ -364,13 +412,14 @@ esp_err_t cap_im_tg_cmd_tokens(const cap_im_tg_cmd_ctx_t *ctx)
                              "llm:t:m") == ESP_OK) {
             count++;
         }
+        cap_im_tg_llm_close_button(keyboard);
         if (count > 0) {
             markup = cap_im_tg_kb_finish(keyboard);
         } else {
             cJSON_Delete(keyboard);
         }
     }
-    err = cap_im_tg_reply_kb(ctx, text, markup);
+    err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, markup);
     free(markup);
     cJSON_Delete(status);
     return err;
@@ -490,7 +539,7 @@ void cap_im_tg_cmd_llm_callback(const cap_im_tg_cmd_ctx_t *ctx,
             cap_im_tg_fmt(prompt, sizeof(prompt), ctx->lang, "tokens_usage",
                           CAP_IM_TG_MAX_TOKENS_MIN, CAP_IM_TG_MAX_TOKENS_MAX);
             cap_im_tg_pending_set(CAP_IM_TG_PENDING_TOKENS);
-            (void)cap_im_tg_reply(ctx, prompt);
+            (void)cap_im_tg_ui_update(ctx, prompt, NULL);
             return;
         }
         uint32_t tokens = 0;

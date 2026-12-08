@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/timers.h"
+#include "freertos/semphr.h"
 
 #define TAG "ui_vibration"
 #define SYSTEM_UI_VIBRATION_DEVICE_NAME "vibration_motor"
@@ -23,6 +24,7 @@
 #define APP_CLAW_VIBRATION_MIN_INTERVAL_MS 80
 
 static TimerHandle_t s_vibration_timer;
+static SemaphoreHandle_t s_vibration_lock;
 static TickType_t s_last_pulse_tick;
 static bool s_vibration_ready;
 static uint32_t s_vibration_active_duty;
@@ -78,6 +80,12 @@ esp_err_t system_ui_vibration_init(void)
     if (s_vibration_timer != NULL) {
         return ESP_OK;
     }
+    if (s_vibration_lock == NULL) {
+        s_vibration_lock = xSemaphoreCreateRecursiveMutex();
+        if (s_vibration_lock == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
     if (!esp_board_manager_check_name(SYSTEM_UI_VIBRATION_DEVICE_NAME)) {
         ESP_LOGI(TAG, "board manager device '%s' not found, skip vibration", SYSTEM_UI_VIBRATION_DEVICE_NAME);
         return ESP_OK;
@@ -117,10 +125,18 @@ fail:
 
 void system_ui_vibration_deinit(void)
 {
+    /* A click callback may be running on the LVGL task: take the same lock so
+     * it can never touch the timer handle after it is deleted. */
+    if (s_vibration_lock != NULL) {
+        xSemaphoreTakeRecursive(s_vibration_lock, portMAX_DELAY);
+    }
     if (s_vibration_timer != NULL) {
         (void)xTimerStop(s_vibration_timer, portMAX_DELAY);
         (void)xTimerDelete(s_vibration_timer, portMAX_DELAY);
         s_vibration_timer = NULL;
+    }
+    if (s_vibration_lock != NULL) {
+        xSemaphoreGiveRecursive(s_vibration_lock);
     }
 
     if (s_vibration_ready) {
@@ -139,10 +155,19 @@ void system_ui_click_feedback(void)
     TickType_t now = xTaskGetTickCount();
     TickType_t min_interval = system_ui_vibration_ms_to_ticks(APP_CLAW_VIBRATION_MIN_INTERVAL_MS);
 
+    if (s_vibration_lock != NULL) {
+        xSemaphoreTakeRecursive(s_vibration_lock, portMAX_DELAY);
+    }
     if (s_vibration_timer == NULL) {
+        if (s_vibration_lock != NULL) {
+            xSemaphoreGiveRecursive(s_vibration_lock);
+        }
         return;
     }
     if (s_last_pulse_tick != 0 && now - s_last_pulse_tick < min_interval) {
+        if (s_vibration_lock != NULL) {
+            xSemaphoreGiveRecursive(s_vibration_lock);
+        }
         return;
     }
     s_last_pulse_tick = now;
@@ -151,12 +176,18 @@ void system_ui_click_feedback(void)
     esp_err_t err = system_ui_vibration_set_enabled(true);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "start vibration motor failed: %s", esp_err_to_name(err));
+        if (s_vibration_lock != NULL) {
+            xSemaphoreGiveRecursive(s_vibration_lock);
+        }
         return;
     }
     (void)xTimerStop(s_vibration_timer, 0);
     if (xTimerChangePeriod(s_vibration_timer, system_ui_vibration_ms_to_ticks(APP_CLAW_VIBRATION_PULSE_MS), 0) != pdPASS) {
         ESP_LOGE(TAG, "start vibration timer failed");
         (void)system_ui_vibration_set_enabled(false);
+    }
+    if (s_vibration_lock != NULL) {
+        xSemaphoreGiveRecursive(s_vibration_lock);
     }
 }
 

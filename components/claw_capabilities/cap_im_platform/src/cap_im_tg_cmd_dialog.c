@@ -111,7 +111,14 @@ esp_err_t cap_im_tg_cmd_stop(const cap_im_tg_cmd_ctx_t *ctx)
     if (err == ESP_OK) {
         cap_im_tg_progress_finish(ctx->chat_id, true, false);
         cap_im_tg_stop_typing();
+        if (ctx->from_callback) {
+            /* The progress message is removed; no extra chat message. */
+            return ESP_OK;
+        }
         return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "stop_sent"));
+    }
+    if (ctx->from_callback) {
+        return ESP_OK;
     }
     if (err == ESP_ERR_NOT_FOUND) {
         return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "stop_none"));
@@ -152,7 +159,7 @@ esp_err_t cap_im_tg_cmd_retry(const cap_im_tg_cmd_ctx_t *ctx)
                  cap_im_tg_tr(ctx->lang, "retry_confirm"),
                  warning,
                  text);
-        esp_err_t err = cap_im_tg_reply_kb(ctx, message, keyboard);
+        esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM, message, keyboard);
 
         free(keyboard);
         return err;
@@ -164,7 +171,13 @@ esp_err_t cap_im_tg_cmd_retry(const cap_im_tg_cmd_ctx_t *ctx)
     cap_im_tg_progress_begin(ctx->chat_id);
     if (cap_im_tg_publish_text(ctx->chat_id, ctx->user_id, ctx->message_id, text) != ESP_OK) {
         cap_im_tg_progress_finish(ctx->chat_id, true, true);
+        if (ctx->from_callback) {
+            return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+        }
         return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+    }
+    if (ctx->from_callback) {
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "retry_sent"));
     }
     return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "retry_sent"));
 }
@@ -214,10 +227,14 @@ static void cap_im_tg_dialog_sessions_keyboard(const claw_session_mgr_alias_map_
                                    cap_im_tg_tr(cap_im_tg_lang_current(), "btn_next"), data);
         }
     }
+    (void)cap_im_tg_kb_add(keyboard,
+                           cap_im_tg_tr(cap_im_tg_lang_current(), "btn_close"), "dlg:close");
     *out = cap_im_tg_kb_finish(keyboard);
 }
 
-static void cap_im_tg_dialog_send_sessions(const cap_im_tg_cmd_ctx_t *ctx, size_t page)
+static void cap_im_tg_dialog_sessions_render(const cap_im_tg_cmd_ctx_t *ctx,
+                                             size_t page,
+                                             const char *note)
 {
     claw_session_mgr_alias_map_t map;
     esp_err_t err = cap_im_tg_dialog_map(&map);
@@ -227,12 +244,14 @@ static void cap_im_tg_dialog_send_sessions(const cap_im_tg_cmd_ctx_t *ctx, size_
     size_t pages;
 
     if (err != ESP_OK) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, err == ESP_ERR_INVALID_STATE ?
-                                                "err_no_session" : "err_generic"));
+        (void)cap_im_tg_ui_update(ctx,
+                                  cap_im_tg_tr(ctx->lang, err == ESP_ERR_INVALID_STATE ?
+                                               "err_no_session" : "err_generic"),
+                                  NULL);
         return;
     }
     if (map.session_count == 0) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "sessions_empty"));
+        (void)cap_im_tg_ui_update(ctx, cap_im_tg_tr(ctx->lang, "sessions_empty"), NULL);
         return;
     }
     pages = (map.session_count + CAP_IM_TG_SESSION_PAGE_SIZE - 1) / CAP_IM_TG_SESSION_PAGE_SIZE;
@@ -249,6 +268,10 @@ static void cap_im_tg_dialog_send_sessions(const cap_im_tg_cmd_ctx_t *ctx, size_
                   (int)map.session_count);
     snprintf(text, CAP_IM_TG_DIALOG_BUF, "%s", header);
     used = strlen(text);
+    if (note && note[0]) {
+        snprintf(text + used, CAP_IM_TG_DIALOG_BUF - used, "\n\n%s", note);
+        used = strlen(text);
+    }
 
     size_t start = page * CAP_IM_TG_SESSION_PAGE_SIZE;
     size_t end = start + CAP_IM_TG_SESSION_PAGE_SIZE;
@@ -284,9 +307,14 @@ static void cap_im_tg_dialog_send_sessions(const cap_im_tg_cmd_ctx_t *ctx, size_
         }
     }
     cap_im_tg_dialog_sessions_keyboard(&map, page, pages, &keyboard);
-    (void)cap_im_tg_reply_kb(ctx, text, keyboard);
+    (void)cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, keyboard);
     free(keyboard);
     free(text);
+}
+
+static void cap_im_tg_dialog_send_sessions(const cap_im_tg_cmd_ctx_t *ctx, size_t page)
+{
+    cap_im_tg_dialog_sessions_render(ctx, page, NULL);
 }
 
 esp_err_t cap_im_tg_cmd_sessions(const cap_im_tg_cmd_ctx_t *ctx)
@@ -298,15 +326,17 @@ esp_err_t cap_im_tg_cmd_sessions(const cap_im_tg_cmd_ctx_t *ctx)
 static esp_err_t cap_im_tg_dialog_switch(const cap_im_tg_cmd_ctx_t *ctx, const char *alias)
 {
     char out_alias[CLAW_SESSION_MGR_ALIAS_MAX + 1] = {0};
-    char text[192];
+    char note[192];
     esp_err_t err;
 
     if (!alias || !alias[0]) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "switch_usage"));
+        cap_im_tg_dialog_send_sessions(ctx, 0);
+        return ESP_OK;
     }
     if (!claw_session_mgr_alias_is_valid(alias)) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "switch_missing", alias);
-        return cap_im_tg_reply(ctx, text);
+        cap_im_tg_fmt(note, sizeof(note), ctx->lang, "switch_missing", alias);
+        cap_im_tg_dialog_sessions_render(ctx, 0, note);
+        return ESP_OK;
     }
     err = claw_session_mgr_switch_chat_session(0,
                                                "telegram",
@@ -315,14 +345,15 @@ static esp_err_t cap_im_tg_dialog_switch(const cap_im_tg_cmd_ctx_t *ctx, const c
                                                out_alias,
                                                sizeof(out_alias));
     if (err == ESP_OK) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "switch_ok", out_alias);
-        return cap_im_tg_reply(ctx, text);
+        cap_im_tg_fmt(note, sizeof(note), ctx->lang, "switch_ok", out_alias);
+    } else if (err == ESP_ERR_NOT_FOUND) {
+        cap_im_tg_fmt(note, sizeof(note), ctx->lang, "switch_missing", alias);
+    } else {
+        cap_im_tg_fmt(note, sizeof(note), ctx->lang, "err_generic");
     }
-    if (err == ESP_ERR_NOT_FOUND) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "switch_missing", alias);
-        return cap_im_tg_reply(ctx, text);
-    }
-    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+    /* The menu reflects the active session immediately. */
+    cap_im_tg_dialog_sessions_render(ctx, 0, note);
+    return ESP_OK;
 }
 
 esp_err_t cap_im_tg_cmd_switch(const cap_im_tg_cmd_ctx_t *ctx)
@@ -471,12 +502,20 @@ void cap_im_tg_cmd_dialog_callback(const cap_im_tg_cmd_ctx_t *ctx,
         return;
     }
     if (strcmp(verb, "retry") == 0) {
-        (void)cap_im_tg_cmd_retry(ctx);
+        cap_im_tg_cmd_ctx_t next = *ctx;
+
+        (void)cap_im_tg_ui_strip(ctx);
+        /* The quick-action keyboard lives on a content message: never turn
+         * that answer into a menu. */
+        next.from_callback = false;
+        next.message_id = "";
+        (void)cap_im_tg_cmd_retry(&next);
         return;
     }
     if (strcmp(verb, "cont") == 0) {
         char session_text[] = "Continue";
 
+        (void)cap_im_tg_ui_strip(ctx);
         cap_im_tg_progress_begin(ctx->chat_id);
         if (cap_im_tg_publish_text(ctx->chat_id, ctx->user_id, ctx->message_id,
                                    session_text) != ESP_OK) {
@@ -485,12 +524,17 @@ void cap_im_tg_cmd_dialog_callback(const cap_im_tg_cmd_ctx_t *ctx,
         return;
     }
     if (strcmp(verb, "skill") == 0) {
+        (void)cap_im_tg_ui_strip(ctx);
         (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_save_usage"));
         return;
     }
     if (strcmp(verb, "cancel") == 0) {
         cap_im_tg_pending_clear();
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pending_cancelled"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "pending_cancelled"));
+        return;
+    }
+    if (strcmp(verb, "close") == 0) {
+        (void)cap_im_tg_ui_close(ctx, NULL);
         return;
     }
     ESP_LOGW(TAG, "unknown dialog callback '%s'", verb);

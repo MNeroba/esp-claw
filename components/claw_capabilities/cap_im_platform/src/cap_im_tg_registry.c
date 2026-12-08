@@ -103,6 +103,42 @@ static const cap_im_tg_command_t s_commands[] = {
     CMD("download", "path", "путь", "Send a file to Telegram", "Отправить файл в Telegram",
         CAP_IM_TG_CMD_CAT_FILES, cap_im_tg_cmd_download, CAP_IM_TG_REQ_FILES, CAP_IM_TG_ARG_OPTIONAL),
 
+    CMD("schedule", "[once|daily|weekly|every] details", "[once|daily|weekly|every] детали",
+        "Create a one-time or recurring task", "Создать разовую или повторяющуюся задачу",
+        CAP_IM_TG_CMD_CAT_SCHEDULER, cap_im_tg_cmd_schedule,
+        CAP_IM_TG_REQ_SCHEDULER, CAP_IM_TG_ARG_OPTIONAL),
+    CMD("task_run", "[id]", "[id]", "Run a scheduled task now", "Выполнить задачу сейчас",
+        CAP_IM_TG_CMD_CAT_SCHEDULER, cap_im_tg_cmd_task_run,
+        CAP_IM_TG_REQ_SCHEDULER, CAP_IM_TG_ARG_OPTIONAL),
+    CMD("task_edit", "ID [text|schedule ...]", "ID [текст|schedule ...]",
+        "Edit a task instruction or schedule", "Изменить инструкцию или расписание задачи",
+        CAP_IM_TG_CMD_CAT_SCHEDULER, cap_im_tg_cmd_task_edit,
+        CAP_IM_TG_REQ_SCHEDULER, CAP_IM_TG_ARG_OPTIONAL),
+    CMD("notifications", "", "", "Notification settings and reminders", "Уведомления и напоминания",
+        CAP_IM_TG_CMD_CAT_SCHEDULER, cap_im_tg_cmd_notifications,
+        CAP_IM_TG_REQ_SCHEDULER, CAP_IM_TG_ARG_OPTIONAL),
+
+    CMD("search", "query", "запрос", "Search the internet", "Поиск в интернете",
+        CAP_IM_TG_CMD_CAT_SYSTEM, cap_im_tg_cmd_search, CAP_IM_TG_REQ_SEARCH,
+        CAP_IM_TG_ARG_OPTIONAL),
+    CMD("recall", "text", "текст", "Search long-term memory", "Поиск в долговременной памяти",
+        CAP_IM_TG_CMD_CAT_MEMORY, cap_im_tg_cmd_recall, CAP_IM_TG_REQ_MEMORY,
+        CAP_IM_TG_ARG_OPTIONAL),
+    CMD("summarize", "", "", "Summarize this dialog", "Суммировать диалог",
+        CAP_IM_TG_CMD_CAT_DIALOG, cap_im_tg_cmd_summarize, CAP_IM_TG_REQ_SESSION,
+        CAP_IM_TG_ARG_OPTIONAL),
+    CMD("export", "[md|json]", "[md|json]", "Export the dialog history", "Экспорт истории диалога",
+        CAP_IM_TG_CMD_CAT_DIALOG, cap_im_tg_cmd_export,
+        CAP_IM_TG_REQ_SESSION | CAP_IM_TG_REQ_MEMORY, CAP_IM_TG_ARG_OPTIONAL),
+    CMD("pin", "[text|last]", "[текст|last]", "Pin important context", "Закрепить важный контекст",
+        CAP_IM_TG_CMD_CAT_MEMORY, cap_im_tg_cmd_pin, CAP_IM_TG_REQ_MEMORY,
+        CAP_IM_TG_ARG_OPTIONAL),
+    CMD("compact", "[count|clear]", "[число|clear]", "Compact the dialog context",
+        "Сжать контекст диалога", CAP_IM_TG_CMD_CAT_DIALOG, cap_im_tg_cmd_compact,
+        CAP_IM_TG_REQ_MEMORY, CAP_IM_TG_ARG_OPTIONAL),
+    CMD("health", "", "", "Compact health report", "Краткий отчёт о состоянии",
+        CAP_IM_TG_CMD_CAT_SYSTEM, cap_im_tg_cmd_health, 0, CAP_IM_TG_ARG_OPTIONAL),
+
     CMD("tools", "", "", "Available agent tools", "Доступные инструменты агента",
         CAP_IM_TG_CMD_CAT_SYSTEM, cap_im_tg_cmd_tools, CAP_IM_TG_REQ_TOOLS, CAP_IM_TG_ARG_OPTIONAL),
     CMD("system", "", "", "CPU, RAM, flash and network", "CPU, RAM, Flash и сеть",
@@ -162,6 +198,10 @@ static const char *cap_im_tg_pending_command(cap_im_tg_pending_t kind)
         return "remember";
     case CAP_IM_TG_PENDING_FORGET:
         return "forget";
+    case CAP_IM_TG_PENDING_SCHEDULE:
+        return "schedule";
+    case CAP_IM_TG_PENDING_TASK_EDIT:
+        return "task_edit";
     default:
         return NULL;
     }
@@ -269,6 +309,11 @@ bool cap_im_tg_command_available(const cap_im_tg_command_t *cmd)
     }
     if (cmd->requirements & CAP_IM_TG_REQ_SYSTEM) {
         if (!cap_im_tg_command_has_capability("cap_system")) {
+            return false;
+        }
+    }
+    if (cmd->requirements & CAP_IM_TG_REQ_SEARCH) {
+        if (!cap_im_tg_command_has_capability("web_search")) {
             return false;
         }
     }
@@ -490,15 +535,11 @@ static void cap_im_tg_cb_settings(const cap_im_tg_cmd_ctx_t *ctx,
         if (strcmp(arg, "refresh") == 0) {
             esp_err_t err = cap_im_tg_request_command_sync(true);
 
-            if (err == ESP_OK) {
-                cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "settings_menu_refreshed"));
-            } else {
-                char message[192];
-
-                cap_im_tg_fmt(message, sizeof(message), ctx->lang, "settings_menu_failed",
-                              esp_err_to_name(err));
-                cap_im_tg_reply(ctx, message);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "command sync request failed: %s", esp_err_to_name(err));
             }
+            /* Re-render the same menu; registration status appears in it. */
+            cap_im_tg_cmd_settings(ctx);
             return;
         }
         cap_im_tg_cmd_settings(ctx);
@@ -516,11 +557,11 @@ static void cap_im_tg_cb_confirm(const cap_im_tg_cmd_ctx_t *ctx,
     int result = cap_im_tg_confirm_take(arg, action, sizeof(action), args, sizeof(args));
 
     if (result == CAP_IM_TG_CB_EXPIRED) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pending_expired"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "pending_expired"));
         return;
     }
     if (result != CAP_IM_TG_CB_OK || !action[0]) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
         return;
     }
     const cap_im_tg_command_t *cmd = cap_im_tg_command_find(action);
@@ -535,7 +576,7 @@ static void cap_im_tg_cb_confirm(const cap_im_tg_cmd_ctx_t *ctx,
                                 cmd,
                                 args,
                                 ctx->lang,
-                                false,
+                                true,
                                 false,
                                 true);
 }
@@ -584,6 +625,15 @@ void cap_im_tg_registry_handle_callback(const char *chat_id,
     }
     (void)cap_im_tg_api_answer_callback(callback_id, NULL, false);
 
+    if (cap_im_tg_ui_callback_expired(&ctx)) {
+        (void)cap_im_tg_ui_close(&ctx, cap_im_tg_tr(lang, "pending_expired"));
+        return;
+    }
+    if (strcmp(ns, "prg") == 0) {
+        (void)cap_im_tg_ui_strip(&ctx);
+        (void)cap_im_tg_cmd_stop(&ctx);
+        return;
+    }
     if (strcmp(ns, "cfg") == 0) {
         cap_im_tg_cb_settings(&ctx, verb, arg);
         return;
@@ -618,6 +668,18 @@ void cap_im_tg_registry_handle_callback(const char *chat_id,
     }
     if (strcmp(ns, "mem") == 0) {
         cap_im_tg_cmd_memory_callback(&ctx, verb, arg);
+        return;
+    }
+    if (strcmp(ns, "ntf") == 0) {
+        cap_im_tg_cmd_notifications_callback(&ctx, verb, arg);
+        return;
+    }
+    if (strcmp(ns, "pin") == 0) {
+        cap_im_tg_cmd_pin_callback(&ctx, verb, arg);
+        return;
+    }
+    if (strcmp(ns, "exp") == 0) {
+        cap_im_tg_cmd_context_callback(&ctx, verb, arg);
         return;
     }
     ESP_LOGW(TAG, "unknown callback namespace '%s'", ns);

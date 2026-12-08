@@ -1481,6 +1481,7 @@ static esp_err_t cap_im_tg_gateway_start(void)
         return ESP_FAIL;
     }
 
+    cap_im_tg_ui_init();
     cap_im_tg_refresh_bot_identity();
     claw_core_handle_t core = claw_agent_mgr_get_root_core();
 

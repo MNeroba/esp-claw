@@ -373,9 +373,10 @@ esp_err_t cap_im_tg_cmd_reboot(const cap_im_tg_cmd_ctx_t *ctx)
         (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_confirm"), data);
         (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_cancel"), "dlg:cancel");
         char *markup = cap_im_tg_kb_finish(keyboard);
-        esp_err_t err = cap_im_tg_reply_kb(ctx,
-                                           cap_im_tg_tr(ctx->lang, "reboot_confirm"),
-                                           markup);
+        esp_err_t err = cap_im_tg_ui_open(ctx,
+                                          CAP_IM_TG_UI_CONFIRM,
+                                          cap_im_tg_tr(ctx->lang, "reboot_confirm"),
+                                          markup);
 
         free(markup);
         return err;
@@ -386,9 +387,9 @@ esp_err_t cap_im_tg_cmd_reboot(const cap_im_tg_cmd_ctx_t *ctx)
     if (cap_im_tg_call_cap("restart_device", "{\"delay_ms\":1500}",
                            output, sizeof(output)) != ESP_OK) {
         cap_im_tg_fmt(text, sizeof(text), ctx->lang, "reboot_failed", "restart_device");
-        return cap_im_tg_reply(ctx, text);
+        return cap_im_tg_ui_close(ctx, text);
     }
-    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "reboot_done"));
+    return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "reboot_done"));
 }
 
 void cap_im_tg_cmd_system_callback(const cap_im_tg_cmd_ctx_t *ctx,

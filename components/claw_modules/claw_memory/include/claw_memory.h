@@ -109,6 +109,28 @@ esp_err_t claw_memory_stage_note_callback(const claw_core_request_t *request,
 /** Cheap readiness probe for product UIs; no allocation, no I/O. */
 bool claw_memory_is_ready(void);
 
+/**
+ * @brief Fold the oldest messages of a session into a stored summary.
+ *
+ * The history file is never modified: the marker only tells the context
+ * provider how many leading raw records to replace with @p out_summary.
+ */
+esp_err_t claw_memory_compact_session(const char *session_id,
+                                      size_t keep_recent,
+                                      size_t *out_skipped,
+                                      char *out_summary,
+                                      size_t summary_size);
+esp_err_t claw_memory_clear_compaction(const char *session_id);
+esp_err_t claw_memory_get_compaction(const char *session_id,
+                                     size_t *out_skipped,
+                                     char *out_summary,
+                                     size_t summary_size);
+/** Monotonic counter of stored-item changes, used by context providers. */
+uint32_t claw_memory_items_generation(void);
+
+/** Always injects administrator-pinned memory items into the system context. */
+extern const claw_core_context_provider_t claw_memory_pinned_provider;
+
 extern const claw_core_context_provider_t claw_memory_profile_provider;
 extern const claw_core_context_provider_t claw_memory_long_term_provider;
 extern const claw_core_context_provider_t claw_memory_long_term_lightweight_provider;

@@ -199,18 +199,18 @@ static void cap_im_tg_files_send_page(const cap_im_tg_cmd_ctx_t *ctx,
     cJSON *keyboard = NULL;
 
     if (err != ESP_OK) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang,
-                                                err == ESP_ERR_INVALID_ARG ?
-                                                "files_denied" : "err_generic"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang,
+                                                   err == ESP_ERR_INVALID_ARG ?
+                                                   "files_denied" : "err_generic"));
         return;
     }
     err = cap_im_tg_files_collect(dir, &entries, &count);
     if (err == ESP_ERR_NOT_FOUND) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "download_missing"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "download_missing"));
         return;
     }
     if (err != ESP_OK) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "files_failed"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "files_failed"));
         return;
     }
     size_t pages = count ? (count + CAP_IM_TG_FILES_PAGE - 1) / CAP_IM_TG_FILES_PAGE : 1;
@@ -294,12 +294,40 @@ static void cap_im_tg_files_send_page(const cap_im_tg_cmd_ctx_t *ctx,
         }
     }
     if (keyboard) {
+        char parent[CAP_IM_TG_FILES_PATH_MAX];
+        char token[16];
+
+        /* Parent directory for Back, when not at the root. */
+        strlcpy(parent, relative ? relative : "", sizeof(parent));
+        char *slash = strrchr(parent, '/');
+
+        if (slash) {
+            *slash = '\0';
+        } else {
+            parent[0] = '\0';
+        }
+        if (relative && relative[0] &&
+                cap_im_tg_cb_store("path", parent, CAP_IM_TG_MENU_TTL_MS, false,
+                                   token, sizeof(token)) == ESP_OK) {
+            char data[32];
+
+            snprintf(data, sizeof(data), "fil:up:%s", token);
+            (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_back"), data);
+        }
+        if (cap_im_tg_cb_store("path", relative ? relative : "", CAP_IM_TG_MENU_TTL_MS,
+                               false, token, sizeof(token)) == ESP_OK) {
+            char data[32];
+
+            snprintf(data, sizeof(data), "fil:ref:%s", token);
+            (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_refresh"), data);
+        }
+        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_close"), "dlg:close");
         char *markup = cap_im_tg_kb_finish(keyboard);
 
-        (void)cap_im_tg_reply_kb(ctx, text, markup);
+        (void)cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, markup);
         free(markup);
     } else {
-        (void)cap_im_tg_reply(ctx, text);
+        (void)cap_im_tg_ui_update(ctx, text, NULL);
     }
     free(entries);
 }
@@ -391,7 +419,11 @@ void cap_im_tg_cmd_files_callback(const cap_im_tg_cmd_ctx_t *ctx,
         (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pending_expired"));
         return;
     }
-    if (strcmp(verb, "o") == 0) {
+    if (strcmp(verb, "o") == 0 || strcmp(verb, "ref") == 0) {
+        cap_im_tg_files_send_page(ctx, relative, 0);
+        return;
+    }
+    if (strcmp(verb, "up") == 0) {
         cap_im_tg_files_send_page(ctx, relative, 0);
         return;
     }

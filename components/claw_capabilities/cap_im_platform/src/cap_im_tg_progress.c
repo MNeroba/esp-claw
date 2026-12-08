@@ -378,6 +378,8 @@ void cap_im_tg_progress_begin(const char *chat_id)
 
 void cap_im_tg_progress_finish(const char *chat_id, bool cancelled, bool failed)
 {
+    (void)cancelled;
+    (void)failed;
     if (!s_progress.task) {
         return;
     }
@@ -386,7 +388,6 @@ void cap_im_tg_progress_finish(const char *chat_id, bool cancelled, bool failed)
                   (!chat_id || strcmp(s_progress.run.chat_id, chat_id) == 0);
     char message_id[CAP_IM_TG_PROGRESS_ID_MAX];
     char run_chat[32];
-    int64_t started = s_progress.run.started_ms;
 
     strlcpy(message_id, s_progress.run.message_id, sizeof(message_id));
     strlcpy(run_chat, s_progress.run.chat_id, sizeof(run_chat));
@@ -398,19 +399,7 @@ void cap_im_tg_progress_finish(const char *chat_id, bool cancelled, bool failed)
     if (!active || !message_id[0]) {
         return;
     }
-    if (cancelled || failed) {
-        cap_im_tg_lang_t lang = cap_im_tg_lang_current();
-        char elapsed[24];
-        char text[192];
-
-        cap_im_tg_progress_format_elapsed(elapsed, sizeof(elapsed),
-                                          cap_im_tg_progress_now_ms() - started);
-        snprintf(text, sizeof(text), "%s\n%s: %s",
-                 cap_im_tg_tr(lang, cancelled ? "progress_cancelled" : "progress_error"),
-                 cap_im_tg_tr(lang, "progress_elapsed"), elapsed);
-        (void)cap_im_tg_api_edit_text(run_chat, message_id, text, NULL);
-        return;
-    }
+    /* The temporary progress message must never outlive the run. */
     (void)cap_im_tg_api_delete_message(run_chat, message_id);
 }
 

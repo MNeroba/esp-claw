@@ -18,6 +18,7 @@
 
 #define CLAW_MEMORY_DEFAULT_MAX_MESSAGE_CHARS    4096
 #define CLAW_MEMORY_DEFAULT_MAX_TOOL_ITERATIONS  10
+#define CLAW_MEMORY_COMPACT_SUMMARY_MAX 900
 #define CLAW_MEMORY_MAX_PATH                     192
 #define CLAW_MEMORY_MAX_SUMMARIES                3
 #define CLAW_MEMORY_MAX_LABEL_CHARS              8
@@ -59,6 +60,8 @@ typedef struct {
     claw_memory_backend_format_t backend_format;
     uint32_t write_changes_since_compact;
     uint32_t next_memory_seq;
+    /* Bumped whenever stored items change, so context providers can cache. */
+    uint32_t items_generation;
 } claw_memory_state_t;
 
 typedef struct {

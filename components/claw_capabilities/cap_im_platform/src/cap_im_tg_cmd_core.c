@@ -304,17 +304,16 @@ esp_err_t cap_im_tg_cmd_status(const cap_im_tg_cmd_ctx_t *ctx)
 static void cap_im_tg_language_keyboard(char **out)
 {
     cJSON *keyboard = cap_im_tg_kb_new();
+    cap_im_tg_lang_t lang = cap_im_tg_lang_current();
 
     *out = NULL;
     if (!keyboard) {
         return;
     }
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(CAP_IM_TG_LANG_EN, "language_auto"),
-                           "cfg:lang:auto");
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(CAP_IM_TG_LANG_EN, "language_ru"),
-                           "cfg:lang:ru");
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(CAP_IM_TG_LANG_EN, "language_en"),
-                           "cfg:lang:en");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, "language_auto"), "cfg:lang:auto");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, "language_ru"), "cfg:lang:ru");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, "language_en"), "cfg:lang:en");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, "btn_close"), "dlg:close");
     *out = cap_im_tg_kb_finish(keyboard);
 }
 
@@ -331,49 +330,50 @@ static const char *cap_im_tg_language_label(cap_im_tg_language_t language,
     }
 }
 
+static esp_err_t cap_im_tg_language_menu(const cap_im_tg_cmd_ctx_t *ctx,
+                                         cap_im_tg_lang_t lang)
+{
+    cap_im_tg_ui_config_t config = cap_im_tg_ui_config();
+    char text[512];
+    char *keyboard = NULL;
+    size_t used;
+
+    cap_im_tg_fmt(text, sizeof(text), lang, "language_title",
+                  cap_im_tg_language_label(config.language, lang));
+    used = strlen(text);
+    snprintf(text + used, sizeof(text) - used, "\n%s",
+             cap_im_tg_tr(lang, "language_note"));
+    cap_im_tg_language_keyboard(&keyboard);
+    esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, keyboard);
+
+    free(keyboard);
+    return err;
+}
+
 esp_err_t cap_im_tg_cmd_language(const cap_im_tg_cmd_ctx_t *ctx)
 {
     cap_im_tg_ui_config_t config = cap_im_tg_ui_config();
     const char *arg = cap_im_tg_trim(ctx->args);
-    char text[512];
-    char *keyboard = NULL;
-    esp_err_t err;
-    cap_im_tg_lang_t lang = ctx->lang;
 
-    if (arg[0]) {
-        if (strcmp(arg, "auto") == 0) {
-            config.language = CAP_IM_TG_LANGUAGE_AUTO;
-        } else if (strcmp(arg, "ru") == 0) {
-            config.language = CAP_IM_TG_LANGUAGE_RU;
-        } else if (strcmp(arg, "en") == 0) {
-            config.language = CAP_IM_TG_LANGUAGE_EN;
-        } else {
-            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "language_usage"));
-        }
-        err = cap_im_tg_ui_config_save(&config);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "language persist failed: %s", esp_err_to_name(err));
-        }
-        lang = cap_im_tg_lang_resolve(NULL);
-        char saved[96];
-
-        cap_im_tg_fmt(saved, sizeof(saved), lang, "language_title",
-                      cap_im_tg_language_label(config.language, lang));
-        snprintf(text, sizeof(text), "%s\n%s", saved,
-                 cap_im_tg_tr(lang, "language_note"));
-        return cap_im_tg_reply(ctx, text);
+    if (!arg[0]) {
+        return cap_im_tg_language_menu(ctx, ctx->lang);
     }
+    if (strcmp(arg, "auto") == 0) {
+        config.language = CAP_IM_TG_LANGUAGE_AUTO;
+    } else if (strcmp(arg, "ru") == 0) {
+        config.language = CAP_IM_TG_LANGUAGE_RU;
+    } else if (strcmp(arg, "en") == 0) {
+        config.language = CAP_IM_TG_LANGUAGE_EN;
+    } else {
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "language_usage"));
+    }
+    esp_err_t err = cap_im_tg_ui_config_save(&config);
 
-    cap_im_tg_fmt(text, sizeof(text), ctx->lang, "language_title",
-                  cap_im_tg_language_label(config.language, ctx->lang));
-    size_t used = strlen(text);
-
-    snprintf(text + used, sizeof(text) - used, "\n%s",
-             cap_im_tg_tr(ctx->lang, "language_note"));
-    cap_im_tg_language_keyboard(&keyboard);
-    err = cap_im_tg_reply_kb(ctx, text, keyboard);
-    free(keyboard);
-    return err;
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "language persist failed: %s", esp_err_to_name(err));
+    }
+    /* The menu is re-rendered in the newly selected language immediately. */
+    return cap_im_tg_language_menu(ctx, cap_im_tg_lang_resolve(NULL));
 }
 
 static void cap_im_tg_settings_keyboard(bool live_progress,
@@ -415,6 +415,9 @@ static void cap_im_tg_settings_keyboard(bool live_progress,
     (void)cap_im_tg_kb_add(keyboard,
                            cap_im_tg_tr(cap_im_tg_lang_current(), "btn_sessions"),
                            "dlg:list");
+    (void)cap_im_tg_kb_add(keyboard,
+                           cap_im_tg_tr(cap_im_tg_lang_current(), "btn_close"),
+                           "dlg:close");
     *out = cap_im_tg_kb_finish(keyboard);
 }
 
@@ -488,7 +491,7 @@ esp_err_t cap_im_tg_cmd_settings(const cap_im_tg_cmd_ctx_t *ctx)
     cJSON_Delete(status);
 
     cap_im_tg_settings_keyboard(config.live_progress, config.notifications, &keyboard);
-    esp_err_t err = cap_im_tg_reply_kb(ctx, text, keyboard);
+    esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, keyboard);
 
     free(keyboard);
     return err;

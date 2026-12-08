@@ -156,9 +156,9 @@ esp_err_t cap_im_tg_cmd_forget(const cap_im_tg_cmd_ctx_t *ctx)
 
         if (err != ESP_OK) {
             cap_im_tg_fmt(text, sizeof(text), ctx->lang, "forget_failed", esp_err_to_name(err));
-            return cap_im_tg_reply(ctx, text);
+            return cap_im_tg_ui_close(ctx, text);
         }
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "forget_done"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "forget_done"));
     }
 
     if (!needle[0]) {
@@ -214,7 +214,7 @@ esp_err_t cap_im_tg_cmd_forget(const cap_im_tg_cmd_ctx_t *ctx)
 
     cap_im_tg_fmt(text, sizeof(text), ctx->lang, "forget_found",
                   content ? content : "");
-    esp_err_t err = cap_im_tg_reply_kb(ctx, text, markup);
+    esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM, text, markup);
 
     free(markup);
     cJSON_Delete(root);

@@ -4,6 +4,13 @@
 
 ### Feature:
 
+* Telegram gained eleven workflow commands: `/schedule`, `/task_run`, `/task_edit`, `/notifications`, `/search`, `/recall`, `/summarize`, `/export`, `/pin`, `/compact` and `/health`. Scheduled tasks run through the agent via the `telegram_scheduled_task` router rule; the rest use existing capabilities or local state.
+* Long-term memory can be pinned (`/pin`); pinned items are injected into every request context from a cached block that is rebuilt only when stored items change.
+* `/compact` folds the oldest messages into a summary marker without rewriting the stored history; `/compact clear` restores the full context.
+* All Telegram keyboards now go through an Interactive Message Manager: one message per interactive process, edited in place, replaced by a final status or deleted on completion. Menus reflect live state (session, model, reasoning, token limit, language, scheduler, skills, files), stale menus are removed, and expiry is enforced by the existing menu worker without a new task.
+* Quick-action keyboards are stripped after use; confirmations no longer post extra messages; live progress is deleted on every outcome.
+* Fixed a potential use-after-free in the system UI vibration timer: click callbacks and teardown now share a recursive mutex, so the timer handle can no longer be used after deletion.
+
 * Telegram is now a full control surface: a declarative command registry drives dispatch, `/help`, and the native Bot API menu, so commands cannot drift between implementations.
 * Added 35 commands covering sessions, LLM settings, memory, skills, scheduler, files and system diagnostics. Destructive operations ask for an expiring inline confirmation.
 * Added RU/EN localization with `User.language_code` detection, `/language` (auto/RU/EN) and application-config persistence without per-message flash writes.

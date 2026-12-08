@@ -23,6 +23,8 @@
 
 static const char *TAG = "cap_im_tg_http";
 
+static bool cap_im_tg_response_is_not_modified(const char *response);
+
 #define CAP_IM_TG_API_BASE           "https://api.telegram.org"
 #define CAP_IM_TG_HTTP_RESP_INIT     2048
 #define CAP_IM_TG_HTTP_RESP_MAX      (512 * 1024)
@@ -294,6 +296,82 @@ esp_err_t cap_im_tg_api_send_markup(const char *chat_id,
         offset += chunk_len;
     }
     return last_err;
+}
+
+esp_err_t cap_im_tg_api_send_menu(const char *chat_id,
+                                  const char *text,
+                                  const char *reply_markup_json,
+                                  char *out_message_id,
+                                  size_t out_size)
+{
+    cJSON *body;
+    char *response = NULL;
+    esp_err_t err;
+
+    if (out_message_id && out_size > 0) {
+        out_message_id[0] = '\0';
+    }
+    if (!chat_id || !text) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!cap_im_tg_chat_is_admin(chat_id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    body = cJSON_CreateObject();
+    if (!body) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(body, "chat_id", chat_id);
+    cJSON_AddStringToObject(body, "text", text);
+    cJSON_AddBoolToObject(body, "disable_web_page_preview", true);
+    cap_im_tg_add_markup(body, reply_markup_json);
+    err = cap_im_tg_send_json("sendMessage", body, &response);
+    if (err == ESP_OK && response && out_message_id && out_size > 0) {
+        cJSON *root = cJSON_Parse(response);
+        cJSON *result = cJSON_GetObjectItem(root, "result");
+        cJSON *id = cJSON_IsObject(result) ? cJSON_GetObjectItem(result, "message_id") : NULL;
+
+        if (cJSON_IsNumber(id)) {
+            snprintf(out_message_id, out_size, "%lld", (long long)id->valuedouble);
+        }
+        cJSON_Delete(root);
+    }
+    free(response);
+    return err;
+}
+
+esp_err_t cap_im_tg_api_clear_markup(const char *chat_id, const char *message_id)
+{
+    cJSON *body;
+    char *response = NULL;
+    esp_err_t err;
+
+    if (!chat_id || !message_id) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    body = cJSON_CreateObject();
+    if (!body) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(body, "chat_id", chat_id);
+    cJSON_AddStringToObject(body, "message_id", message_id);
+    cJSON *markup = cJSON_CreateObject();
+    cJSON *empty = cJSON_CreateArray();
+
+    if (!markup || !empty) {
+        cJSON_Delete(markup);
+        cJSON_Delete(empty);
+        cJSON_Delete(body);
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddItemToObject(markup, "inline_keyboard", empty);
+    cJSON_AddItemToObject(body, "reply_markup", markup);
+    err = cap_im_tg_send_json("editMessageReplyMarkup", body, &response);
+    if (err != ESP_OK && cap_im_tg_response_is_not_modified(response)) {
+        err = ESP_OK;
+    }
+    free(response);
+    return err;
 }
 
 static bool cap_im_tg_response_is_not_modified(const char *response)

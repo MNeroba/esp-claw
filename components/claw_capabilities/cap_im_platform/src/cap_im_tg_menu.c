@@ -287,6 +287,8 @@ static void cap_im_tg_menu_task(void *arg)
         if (s_menu.stop) {
             break;
         }
+        /* Expired interactive menus lose their buttons without a new task. */
+        cap_im_tg_ui_expire();
 
         bool forced = s_menu.force;
         bool requested = s_menu.request || forced;

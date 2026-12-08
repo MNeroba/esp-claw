@@ -89,6 +89,17 @@ operation needs an explicit confirmation.
 | `/skill_discard [id]` | skills | skills | Confirmation, then removal |
 | `/tasks` | scheduler | scheduler caps | Details/pause/resume/delete actions |
 | `/remind [delay] text` | scheduler | scheduler caps | 30s/10m/2h/1d; works before clock sync |
+| `/schedule [kind] details` | scheduler | scheduler caps | `once`, `daily`, `weekly`, `every`; runs the instruction through the agent |
+| `/task_run [id]` | scheduler | scheduler caps | Immediate run, or a button list of runnable tasks |
+| `/task_edit ID [text\|schedule …]` | scheduler | scheduler caps | Edits the instruction or the schedule in place |
+| `/notifications` | scheduler | scheduler caps | Notification gate, reminder/task counters, toggles |
+| `/search query` | system | `web_search` | Configured search provider, no model round trip |
+| `/recall text` | memory | memory | Case-insensitive search over stored memory items |
+| `/summarize` | dialog | session | Asks the agent for a compact summary |
+| `/export [md\|json]` | dialog | session, memory | Sends the current session as a document |
+| `/pin [text\|last]` | memory | memory | Pinned items are injected into every request context |
+| `/compact [count\|clear]` | dialog | memory | Summary marker; the stored history is never rewritten |
+| `/health` | system | – | Uptime, RAM/PSRAM, Wi-Fi, agent phase, LLM, scheduler, skills, menu |
 | `/files [path]` | files | data root | Allowlisted DATA tree, paginated |
 | `/download [path]` | files | data root | Sends a file through the existing uploader |
 | `/tools` | system | capability list | Capabilities registered in this build |
@@ -131,7 +142,7 @@ localized notice if invoked directly.
 
 * `callback_data` stays under 64 bytes: `<namespace>:<verb>[:<token>]`.
   Namespaces: `dlg`, `llm`, `skl`, `sch`, `fil`, `sys`, `mem`, `cfg`, `cfm`,
-  `prg`.
+  `prg`, `ntf`, `pin`, `exp`.
 * Values that do not fit (paths, long model ids, task ids) go into a bounded
   store (16 slots) referenced by a random 8-hex token with a 10-minute TTL.
 * Confirmation tokens are separate (8 slots, 5 minutes, single use) and carry
@@ -139,6 +150,33 @@ localized notice if invoked directly.
 * Every message and callback is authorized against the configured administrator
   and a private chat before any work happens. `BotCommandScopeChat` is not used
   as an authorization mechanism.
+
+## Interactive Message Manager
+
+All keyboards go through one small manager (`cap_im_tg_ui.c`):
+
+* **One interactive process — one message.** Menus and confirmations are
+  edited in place with `editMessageText`/`editMessageReplyMarkup`. Opening a
+  new menu replaces the tracked message instead of posting another one, and a
+  button clicked on an older menu deletes that stale message and updates the
+  current one.
+* **Finish cleanly.** A confirmation is replaced by its final status
+  (`editMessageText` without a keyboard) or deleted when it carries no useful
+  history. Export and file menus are deleted after the document is sent.
+  Content answers, documents and task results are never deleted.
+* **No extra messages for simple acknowledgements.** Callbacks are answered
+  with `answerCallbackQuery`; state changes re-render the existing menu
+  (session, model, reasoning, token limit, language, scheduler state, skill
+  status, directory listing).
+* **Single-use callbacks.** Confirmation tokens are consumed once, and
+  quick-action keyboards (Retry/Continue/Save as skill) are stripped from the
+  answer message on first use.
+* **Expiry without a new task.** The manager keeps the chat/message id and an
+  open timestamp. The existing menu worker calls `cap_im_tg_ui_expire()` on
+  its normal tick, so an expired menu loses its buttons; callbacks that still
+  arrive are answered and the message is closed.
+* **Navigation.** Menus expose only the applicable localized buttons:
+  Back, Close, Cancel, Confirm, Refresh, Previous, Next.
 
 ## Live progress
 
@@ -151,9 +189,9 @@ localized notice if invoked directly.
 * The message also shows the elapsed time, the active model, and the number of
   tool calls; the iteration number is not exposed by the core, so it is not
   fabricated.
-* A **Stop** button cancels the session run; failures leave an "error" edit,
-  cancellations an "cancelled" edit.
-* The message is dropped after ten minutes if no result arrives.
+* A **Stop** button cancels the session run. The temporary message is deleted
+  on every outcome (success, error, cancellation) and after ten minutes if no
+  result arrives.
 * Live progress can be disabled in `/settings`; when disabled no extra message
   is created.
 
@@ -204,7 +242,12 @@ localized notice if invoked directly.
   start, in addition to the existing poll/attachment/typing tasks.
 * Buffers are bounded; large outputs allocate on the heap and are freed after
   sending.
-* Callback state is a fixed 16-slot table, not one object per button.
+* Callback state is a fixed 16-slot table, not one object per button; the
+  Interactive Message Manager keeps one chat/message pair and a timestamp.
+* `/compact` stores a small sidecar marker next to the session; the original
+  history file is never rewritten, and `/compact clear` restores full context.
+* Pinned context is cached and rebuilt only when stored items change, so a
+  request without pins performs no extra allocation.
 * The progress message is rate limited well below Telegram's edit limits.
 
 ## Verification performed
@@ -212,9 +255,12 @@ localized notice if invoked directly.
 Device (ESP32-S3 N16R8, firmware in `ota_1`):
 
 * Boot reaches Telegram start, `getMe` resolves `@mneroba_esp32_bot`.
-* `setMyCommands` succeeds: 35 commands, scopes default/ru/en/chat, one attempt.
+* `setMyCommands` succeeds: 46 commands, scopes default/ru/en/chat, one attempt.
 * `GET /api/im/telegram` returns the registry with `registration.state = ok`,
-  `last_success_ms`, all scopes true, and 35 available commands.
+  `last_success_ms`, all scopes true, and 46 available commands (all 11 new
+  commands report `available = true`).
+* The scheduler holds 9 router rules: the 7 defaults plus
+  `telegram_reminder_delivery` and `telegram_scheduled_task`.
 * `GET /api/config?group=im` exposes `tg_language`, `tg_live_progress`,
   `tg_notifications`, `tg_auto_register` with defaults `auto/true/true/true`.
 * Existing settings survived: bot token, administrator id, LLM key/model/
@@ -228,9 +274,10 @@ Host:
 
 Interactive checks are still pending because only the administrator can
 originate a Telegram message: `/start`, `/help`, `/status`, `/sessions`,
-`/tasks`, `/files`, a photo, and a plain agent request with the progress
-message and quick actions. The device-side prerequisites for all of them
-(gateway, authorization, registry availability, menu scopes) are verified.
+`/tasks`, `/schedule`, `/files`, a photo, and a plain agent request with the
+progress message and quick actions. The device-side prerequisites for all of
+them (gateway, authorization, registry availability, menu scopes, router
+rules) are verified.
 
 ## Known limitations
 
