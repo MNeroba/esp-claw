@@ -2128,25 +2128,30 @@ static bool automation_scheduler_matches(const char *id,
 
 static void automation_reconcile_transactions(void)
 {
-    if (s_run.txn_checked && !s_run.txn_dirty) {
-        return;
-    }
     char *json = NULL;
-
-    if (claw_automation_store_txn_list_json(&json) != ESP_OK || !json) {
-        return;
-    }
-    cJSON *array = cJSON_Parse(json);
-
-    free(json);
-    if (!cJSON_IsArray(array)) {
-        cJSON_Delete(array);
-        return;
-    }
+    cJSON *array = NULL;
     bool retry = false;
     cJSON *item = NULL;
 
+    /* Hold the same recursive mutex as CRUD for the whole decision and repair:
+     * otherwise a concurrent delete/update can change txn_dirty or definitions
+     * after the journal snapshot was read, resurrecting stale state. */
     automation_lock();
+    if (s_run.txn_checked && !s_run.txn_dirty) {
+        automation_unlock();
+        return;
+    }
+    if (claw_automation_store_txn_list_json(&json) != ESP_OK || !json) {
+        automation_unlock();
+        return;
+    }
+    array = cJSON_Parse(json);
+    free(json);
+    if (!cJSON_IsArray(array)) {
+        cJSON_Delete(array);
+        automation_unlock();
+        return;
+    }
     cJSON_ArrayForEach(item, array) {
         const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(item, "id"));
         cJSON *def_json = cJSON_GetObjectItem(item, "def");

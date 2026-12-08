@@ -2,6 +2,15 @@
 
 ## 2026-12-08
 
+### Reconciliation lock microfix
+
+* Acquire the automation recursive mutex before the `txn_checked`/`txn_dirty`
+  check and the journal read, hold it through repair and dirty-flag updates, and
+  unlock on every early return. This prevents a concurrent delete/update from
+  racing a stale journal snapshot or losing `txn_dirty`.
+* Verified on device: journal injected then task deleted → 404 after reconciliation,
+  txn directory empty; following create/run succeeded (lock released).
+
 ### Final microfix (Automation Manager)
 
 * Drain confirmation now accepts only `ESP_OK`; other receive errors (not just

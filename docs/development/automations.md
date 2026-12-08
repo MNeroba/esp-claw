@@ -297,7 +297,9 @@ Device (ESP32-S3 N16R8, `ota_1`):
   tool schemas/arguments/results before choosing the output cap. Estimates are
   bounded and allocation-free; total usage/iterations/tool calls accumulate over
   attempts and drain. This is an estimate, not a tokenizer-accurate reservation.
-* Transaction reconciliation is dirty-driven and locked: `current.revision >
+* Transaction reconciliation takes the shared recursive mutex **before** checking
+  `txn_checked`/`txn_dirty` and before reading journal files, and holds it through
+  repair and dirty-flag update. Early returns unlock explicitly. `current.revision >
   journal.revision` discards a stale journal; equality verifies definition,
   instruction and the scheduler entry as one transaction (repairing only what is
   inconsistent, without resetting runtime state of an already matching schedule);
