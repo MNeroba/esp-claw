@@ -77,3 +77,79 @@ memory deletion was performed.
 ## Size
 
 Firmware 3 336 544 B; frontend 214 697 B gzip.
+
+---
+
+# 2.1 stabilization and retrieval increment
+
+## Auxiliary request priority
+
+- Extraction is no longer queued at request start. It is scheduled only from
+  `claw_memory_persist_context_callback()` after the turn is persisted, so it
+  cannot take the LLM reservation before the interactive request.
+- The memory worker priority was lowered from 5 to 2. Title generation remains a
+  bounded one-shot low-priority task (priority 2).
+- Automatic extraction is skipped when the request performed an explicit memory
+  write. Manual-write state is peeked by the stage-note path and consumed after
+  persistence.
+- Each extraction job captures a memory generation. A manual forget/update
+  increments the generation; older jobs discard their LLM result instead of
+  re-saving a deleted fact.
+- The stage-note path no longer waits for extraction; completed results are
+  applied by the existing worker.
+
+Limitations: there is no hard cancellation of an in-flight auxiliary HTTPS
+request if a new interactive request arrives while it already owns the LLM
+reservation. FreeRTOS priority and post-turn scheduling reduce, but do not
+mathematically eliminate, that contention window.
+
+## Smart filter
+
+`claw_memory_async_extract_ensure_started()` now applies a local pre-filter:
+
+- skips Telegram-style commands and service markers (`/`, `[`);
+- skips short messages (<16 bytes) unless they contain explicit memory words;
+- skips greetings/acknowledgements in RU/EN/LV;
+- skips questions unless an explicit remember/update/forget instruction exists;
+- skips automation/scheduler-originated requests.
+
+Explicit memory words bypass the filter. This uses no extra LLM call.
+
+## Title generation
+
+The one-shot title task retries at most once with a 1 s delay. Manual titles
+remain protected by the catalog claim check. The title request uses
+`session_title:<session id>` and a 128-token output budget. The catalog currently
+models pending/completed through the claim + generated flag; an explicit
+pending/running/failed state machine and backoff schedule are not yet exposed.
+
+## Retrieval
+
+The long-term context provider still emits summary labels for `memory_recall`,
+and now additionally ranks current, non-deleted memory records against the
+current user text:
+
+- tags/keywords/content substring matches;
+- manual source and recency bonuses;
+- maximum 8 records;
+- maximum 1536 estimated tokens (4 chars ≈ 1 token);
+- no match means no automatically injected records.
+
+Pinned records, category weighting, recent-session-context expansion and a
+dedicated selected-fact counter are not yet implemented. `memory_recall` remains
+the authoritative detailed search.
+
+## Verification
+
+- `idf.py build` passes.
+- Frontend typecheck/build passes.
+- The earlier real extraction test remains the only successful live auxiliary
+  LLM check; test records were removed afterwards.
+- Cross-session automatic retrieval was not executed end-to-end in this
+  increment, so it is not claimed as proven.
+- Main-response latency and provider token usage were not instrumented.
+- Memory Mode default `smart` is persisted; no automatic compaction was added.
+
+## Build
+
+Firmware 3 338 240 B; frontend 214 697 B gzip.

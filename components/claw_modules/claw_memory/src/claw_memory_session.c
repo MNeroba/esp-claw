@@ -24,7 +24,7 @@ static const char *TAG = "claw_memory";
 
 #define CLAW_MEMORY_ASYNC_EXTRACT_QUEUE_LEN 4
 #define CLAW_MEMORY_ASYNC_EXTRACT_STACK_SIZE (6 * 1024)
-#define CLAW_MEMORY_ASYNC_EXTRACT_PRIORITY 5
+#define CLAW_MEMORY_ASYNC_EXTRACT_PRIORITY 2
 #define CLAW_MEMORY_ASYNC_EXTRACT_SWEEP_TICKS pdMS_TO_TICKS(60000)
 
 typedef struct claw_memory_pending_summary {
@@ -35,6 +35,7 @@ typedef struct claw_memory_pending_summary {
 
 typedef struct claw_memory_async_extract_job {
     uint32_t request_id;
+    uint32_t generation;
     char *session_id;
     char *user_text;
     char *llm_text;
@@ -60,6 +61,7 @@ typedef struct {
     TaskHandle_t task_handle;
     claw_llm_runtime_t *runtime;
     claw_memory_async_extract_job_t *jobs;
+    uint32_t generation;
 } claw_memory_async_extract_state_t;
 
 static claw_memory_pending_summary_t *s_pending_summaries = NULL;
@@ -185,6 +187,7 @@ esp_err_t claw_memory_request_mark_manual_write(uint32_t request_id)
     }
 
     node->manual_write = true;
+    s_async_extract.generation++;
     return ESP_OK;
 }
 
@@ -217,6 +220,16 @@ static bool claw_memory_request_take_manual_write(uint32_t request_id)
     }
     free(node);
     return manual_write;
+}
+
+static bool claw_memory_request_peek_manual_write(uint32_t request_id)
+{
+    claw_memory_request_state_t *node = s_request_states;
+    while (node) {
+        if (node->request_id == request_id) return node->manual_write;
+        node = node->next;
+    }
+    return false;
 }
 
 static claw_memory_async_extract_job_t *claw_memory_async_extract_find_job_locked(uint32_t request_id)
@@ -292,6 +305,11 @@ static void claw_memory_async_extract_task(void *arg)
                                                             job->user_text,
                                                             &message_intent,
                                                             &llm_text);
+        if (err == ESP_OK && job->generation != s_async_extract.generation) {
+            free(llm_text);
+            llm_text = NULL;
+            err = ESP_ERR_INVALID_STATE;
+        }
         if (err == ESP_OK) {
             char *summary_list = NULL;
             if (claw_memory_auto_extract_apply_result(llm_text, message_intent,
@@ -500,6 +518,51 @@ esp_err_t claw_memory_async_extract_init(const claw_memory_config_t *config)
     return ESP_OK;
 }
 
+static bool claw_memory_text_has_any_ci(const char *text, const char *const *needles, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (needles[i] && strcasestr(text, needles[i])) return true;
+    }
+    return false;
+}
+
+static bool claw_memory_smart_candidate(const claw_core_request_t *request)
+{
+    static const char *const explicit_words[] = {
+        "запомни", "запомнить", "remember", "не забудь", "исправь", "обнови",
+        "забудь", "forget", "atceries", "atcerēties", "neaizmirsti",
+    };
+    static const char *const greetings[] = {
+        "привет", "здравствуй", "спасибо", "благодарю", "да", "нет", "ок",
+        "hello", "hi", "thanks", "thank you", "yes", "no", "ok",
+        "sveiki", "labdien", "paldies", "jā", "nē",
+    };
+    const char *text = request->user_text;
+    size_t len = text ? strlen(text) : 0;
+
+    if (!text || len < 3) return false;
+    if (request->source_channel &&
+            (strcmp(request->source_channel, "automation") == 0 ||
+             strcmp(request->source_channel, "scheduler") == 0)) {
+        return false;
+    }
+    if (text[0] == '/' || text[0] == '[') return false;
+    if (claw_memory_text_has_any_ci(text, explicit_words,
+                                    sizeof(explicit_words) / sizeof(explicit_words[0]))) {
+        return true;
+    }
+    if (len < 16) return false;
+    char head[48];
+    size_t n = len < sizeof(head) - 1 ? len : sizeof(head) - 1;
+    memcpy(head, text, n); head[n] = '\0';
+    if (claw_memory_text_has_any_ci(head, greetings,
+                                    sizeof(greetings) / sizeof(greetings[0]))) {
+        return false;
+    }
+    if (strchr(text, '?')) return false;
+    return true;
+}
+
 esp_err_t claw_memory_async_extract_ensure_started(const claw_core_request_t *request)
 {
     claw_memory_async_extract_job_t *job = NULL;
@@ -508,6 +571,7 @@ esp_err_t claw_memory_async_extract_ensure_started(const claw_core_request_t *re
         !request->user_text || !request->user_text[0] || !s_async_extract.enabled) {
         return ESP_OK;
     }
+    if (!claw_memory_smart_candidate(request)) return ESP_OK;
     if (!s_async_extract.lock || !s_async_extract.queue) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -529,6 +593,7 @@ esp_err_t claw_memory_async_extract_ensure_started(const claw_core_request_t *re
     }
 
     job->request_id = request->request_id;
+    job->generation = s_async_extract.generation;
     job->session_id = dup_printf("%s", request->session_id);
     job->user_text = dup_printf("%s", request->user_text);
     job->done_sem = xSemaphoreCreateBinary();
@@ -2046,8 +2111,11 @@ esp_err_t claw_memory_request_gate_callback(const claw_core_request_t *request,
 esp_err_t claw_memory_request_start_callback(const claw_core_request_t *request,
                                              void *user_ctx)
 {
+    (void)request;
     (void)user_ctx;
-    return claw_memory_async_extract_ensure_started(request);
+    /* Auxiliary extraction is scheduled after the interactive turn is
+     * persisted, so it cannot compete with the main LLM reservation. */
+    return ESP_OK;
 }
 
 esp_err_t claw_memory_stage_note_callback(const claw_core_request_t *request,
@@ -2068,7 +2136,7 @@ esp_err_t claw_memory_stage_note_callback(const claw_core_request_t *request,
         return ESP_OK;
     }
 
-    manual_write = claw_memory_request_take_manual_write(request->request_id);
+    manual_write = claw_memory_request_peek_manual_write(request->request_id);
     summary_list = claw_memory_pending_summary_take_summary_list(request->session_id);
     async_summary = claw_memory_async_extract_take_summary_list(request, !manual_write);
     if (line_list_merge_unique(&summary_list, async_summary) != ESP_OK) {
@@ -2165,6 +2233,10 @@ esp_err_t claw_memory_persist_context_callback(const claw_core_context_persist_b
     xSemaphoreTakeRecursive(s_memory.history_lock, portMAX_DELAY);
     esp_err_t err = persist_context_unlocked(batch, user_ctx);
     xSemaphoreGiveRecursive(s_memory.history_lock);
+    if (err == ESP_OK && batch && batch->turn_completed && batch->request &&
+            !claw_memory_request_take_manual_write(batch->request->request_id)) {
+        (void)claw_memory_async_extract_ensure_started(batch->request);
+    }
     return err;
 }
 

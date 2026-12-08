@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "esp_log.h"
 
@@ -759,12 +760,82 @@ esp_err_t claw_memory_list(char **out_json)
     return err;
 }
 
+static int claw_memory_relevance_score(const claw_memory_item_t *item,
+                                       const char *query)
+{
+    int score = 0;
+    if (!item || !query || !query[0] || item->deleted) return 0;
+    if (strcasestr(query, item->content) || strcasestr(item->content, query)) score += 8;
+    char keywords[sizeof(item->keywords)];
+    strlcpy(keywords, item->keywords, sizeof(keywords));
+    for (char *save = NULL, *tok = strtok_r(keywords, ",", &save); tok;
+         tok = strtok_r(NULL, ",", &save)) {
+        while (*tok == ' ') tok++;
+        if (strlen(tok) >= 3 && strcasestr(query, tok)) score += 6;
+    }
+    char tags[sizeof(item->tags)];
+    strlcpy(tags, item->tags, sizeof(tags));
+    for (char *save = NULL, *tok = strtok_r(tags, ",", &save); tok;
+         tok = strtok_r(NULL, ",", &save)) {
+        while (*tok == ' ') tok++;
+        if (strlen(tok) >= 3 && strcasestr(query, tok)) score += 4;
+    }
+    if (strcmp(item->source, "manual") == 0) score += 2;
+    uint32_t now = (uint32_t)time(NULL);
+    if (item->updated_at && now > item->updated_at && now - item->updated_at < 30U * 86400U) {
+        score += 2;
+    }
+    return score;
+}
+
+typedef struct {
+    const claw_memory_item_t *item;
+    int score;
+} claw_memory_ranked_t;
+
+static int claw_memory_rank_cmp(const void *a, const void *b)
+{
+    const claw_memory_ranked_t *left = a, *right = b;
+    return right->score - left->score;
+}
+
+static char *claw_memory_relevant_context(const char *query)
+{
+    claw_memory_item_list_t items = {0};
+    claw_memory_ranked_t ranked[32];
+    size_t count = 0, used = 0, selected = 0;
+    char *out = calloc(1, 8192);
+
+    if (!out) return NULL;
+    if (claw_memory_load_current_items(&items) != ESP_OK) {
+        claw_memory_item_list_free(&items);
+        return out;
+    }
+    for (size_t i = 0; i < items.count && count < 32; i++) {
+        if (items.items[i].deleted) continue;
+        int score = claw_memory_relevance_score(&items.items[i], query);
+        if (score > 0) ranked[count++] = (claw_memory_ranked_t){ &items.items[i], score };
+    }
+    qsort(ranked, count, sizeof(ranked[0]), claw_memory_rank_cmp);
+    for (size_t i = 0; i < count && selected < 8; i++) {
+        size_t len = strlen(ranked[i].item->content);
+        size_t tokens = (used + len + 3) / 4;
+        if (tokens > 1536) break;
+        int n = snprintf(out + used, 8192 - used, "- %s\n", ranked[i].item->content);
+        if (n < 0 || (size_t)n >= 8192 - used) break;
+        used += (size_t)n;
+        selected++;
+    }
+    claw_memory_item_list_free(&items);
+    return out;
+}
+
 static esp_err_t claw_memory_long_term_collect(const claw_core_request_t *request,
                                                claw_core_context_t *out_context,
                                                void *user_ctx)
 {
     static const char k_long_term_preamble[] =
-        "The auto-injected long-term memory context only contains summary labels, not full memory bodies.\n"
+        "The auto-injected long-term memory context contains summary labels and, when relevant, a bounded set of matched memory facts.\n"
         "Use exact summary labels with memory_recall when you need detailed long-term memory.\n"
         "Summary labels must be copied verbatim from the catalog below. Do not invent new labels.\n"
         "If the user asks what you remember about them, what they like or prefer, or asks you to verify a remembered fact, call memory_recall before answering when any relevant summary label is present.\n"
@@ -784,10 +855,9 @@ static esp_err_t claw_memory_long_term_collect(const claw_core_request_t *reques
     char *content;
     esp_err_t err;
 
-    (void)request;
     (void)user_ctx;
 
-    if (!out_context) {
+    if (!out_context || !request) {
         return ESP_ERR_INVALID_ARG;
     }
     memset(out_context, 0, sizeof(*out_context));
@@ -804,7 +874,7 @@ static esp_err_t claw_memory_long_term_collect(const claw_core_request_t *reques
 
     /* Size for the full preamble plus one line per label (labels are bounded,
      * long ones are truncated by the per-line snprintf below). */
-    buf_size = sizeof(k_long_term_preamble) + 64 + (count * 128);
+    buf_size = sizeof(k_long_term_preamble) + 64 + (count * 128) + 7168;
     content = calloc(1, buf_size);
     if (!content) {
         cJSON_Delete(index_root);
@@ -826,6 +896,12 @@ static esp_err_t claw_memory_long_term_collect(const claw_core_request_t *reques
     if (count == 0) {
         off += claw_memory_append(content, buf_size, off, "- (empty)\n");
     }
+    char *relevant = claw_memory_relevant_context(request->user_text);
+    if (relevant && relevant[0]) {
+        off += claw_memory_append(content, buf_size, off,
+                                  "\nRelevant long-term memories:\n%s", relevant);
+    }
+    free(relevant);
 
     out_context->kind = CLAW_CORE_CONTEXT_KIND_SYSTEM_PROMPT;
     out_context->content = content;

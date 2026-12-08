@@ -555,9 +555,14 @@ static void app_claw_title_task(void *arg)
     char title[CLAW_SESSION_TITLE_SIZE];
 
     if (core && job && job->session_id && job->text) {
-        if (claw_core_generate_session_title(core, job->session_id, job->text,
-                                             title, sizeof(title)) == ESP_OK) {
-            (void)claw_session_mgr_catalog_set_generated_title(job->session_id, title);
+        bool saved = false;
+        for (int attempt = 0; attempt < 2 && !saved; attempt++) {
+            if (claw_core_generate_session_title(core, job->session_id, job->text,
+                                                 title, sizeof(title)) == ESP_OK) {
+                saved = claw_session_mgr_catalog_set_generated_title(job->session_id,
+                                                                     title) == ESP_OK;
+            }
+            if (!saved && attempt == 0) vTaskDelay(pdMS_TO_TICKS(1000));
         }
     }
     free(job ? job->session_id : NULL);

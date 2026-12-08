@@ -2,6 +2,23 @@
 
 ## 2026-12-08
 
+### Intelligent Memory 2.1 stabilization
+
+* Defer automatic extraction until the turn is persisted, lower the memory worker
+  priority, and prevent extraction from competing with the interactive LLM.
+* Preserve manual memory operations: peek/consume lifecycle plus a generation
+  guard that discards stale extraction results after forget/update.
+* Add a local Smart filter for greetings, acknowledgements, questions, commands,
+  service messages and automation sources; explicit memory requests bypass it.
+* Add one title retry with backoff and keep title generation out of the persist
+  callback.
+* Add lightweight tag/keyword/content ranking of up to 8 memory records and
+  1536 estimated tokens to long-term context; summary labels remain available.
+* Preserve Memory Mode off/manual/smart and existing memory formats.
+* Firmware 3 338 240 B; frontend 214 697 B gzip.
+* Remaining: hard auxiliary cancellation, explicit title state machine, pinned/
+  category retrieval weighting, metrics UI/counters, cross-session live test.
+
 ### Intelligent Memory & Context Management 2.0 (P0 increment)
 
 * Pass stable purpose-scoped session ids to OpenCode Go for memory extraction
