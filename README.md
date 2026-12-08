@@ -59,6 +59,7 @@
 
 Детали и результаты замеров:
 [`docs/development/web-ui-2-progress.md`](docs/development/web-ui-2-progress.md),
+[`docs/development/web-ui-2.1-polish.md`](docs/development/web-ui-2.1-polish.md),
 [`docs/development/fatfs-corruption-audit.md`](docs/development/fatfs-corruption-audit.md),
 [`docs/development/diagnostics-stabilization-progress.md`](docs/development/diagnostics-stabilization-progress.md),
 контракт API — [`docs/development/status-api-schema.md`](docs/development/status-api-schema.md),
