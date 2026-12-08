@@ -2,6 +2,17 @@
 
 ## 2026-12-08
 
+### Telegram Live Progress visual polish
+
+* Added compact emoji icons for the progress title, live Agent Core phase,
+  elapsed time, model and tool-call count.
+* Phase icon follows the real agent-loop phase; known tools map to search,
+  files, images, scheduler/automation, memory and generic icons.
+* Localized elapsed time (`17 сек.`, `1 мин. 24 сек.` / `17 sec`, `1 min 24 sec`).
+* No new messages, timers, requests or percentage; Stop/finish and the single
+  edited progress message are unchanged.
+* Final firmware 3 310 784 B; frontend unchanged at 211 792 B gzip.
+
 ### Telegram formatting and quick actions
 
 * Replaced the long-answer raw-Markdown fallback with an HTML stream splitter

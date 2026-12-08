@@ -69,6 +69,38 @@ static void cap_im_tg_progress_unlock(void)
     }
 }
 
+static const char *cap_im_tg_progress_tool_icon(const char *tool)
+{
+    if (!tool || !tool[0]) return "🔧";
+    if (strstr(tool, "search")) return "🔎";
+    if (strstr(tool, "file") || strstr(tool, "dir")) return "📁";
+    if (strstr(tool, "image") || strstr(tool, "vision")) return "🖼";
+    if (strstr(tool, "scheduler") || strstr(tool, "automation") || strstr(tool, "cron")) return "📅";
+    if (strstr(tool, "memor") || strstr(tool, "recall")) return "🧠";
+    return "🔧";
+}
+
+static const char *cap_im_tg_progress_phase_icon(claw_core_agent_loop_phase_t phase,
+                                                  const char *tool)
+{
+    switch (phase) {
+    case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_BUILD_ITERATION_CONTEXT:
+    case CLAW_CORE_AGENT_LOOP_PHASE_BUILDING_ITERATION_CONTEXT:
+        return "🧩";
+    case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_LLM_HTTP:
+    case CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP:
+        return "🤖";
+    case CLAW_CORE_AGENT_LOOP_PHASE_AFTER_LLM_BEFORE_TOOL:
+        return "⚙️";
+    case CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL:
+        return cap_im_tg_progress_tool_icon(tool);
+    case CLAW_CORE_AGENT_LOOP_PHASE_FINALIZING:
+        return "✍️";
+    default:
+        return "⏳";
+    }
+}
+
 static const char *cap_im_tg_progress_stage_text(cap_im_tg_lang_t lang,
                                                  claw_core_agent_loop_phase_t phase,
                                                  const char *tool,
@@ -97,15 +129,20 @@ static const char *cap_im_tg_progress_stage_text(cap_im_tg_lang_t lang,
     }
 }
 
-static void cap_im_tg_progress_format_elapsed(char *buf, size_t size, int64_t elapsed_ms)
+static void cap_im_tg_progress_format_elapsed(char *buf, size_t size,
+                                               int64_t elapsed_ms,
+                                               cap_im_tg_lang_t lang)
 {
     int64_t seconds = elapsed_ms / 1000;
+    const char *sec = cap_im_tg_tr(lang, "progress_second_short");
+    const char *min = cap_im_tg_tr(lang, "progress_minute_short");
 
     if (seconds < 60) {
-        snprintf(buf, size, "%llds", (long long)seconds);
+        snprintf(buf, size, "%lld %s", (long long)seconds, sec);
     } else {
-        snprintf(buf, size, "%lldm %02llds",
-                 (long long)(seconds / 60), (long long)(seconds % 60));
+        snprintf(buf, size, "%lld %s %lld %s",
+                 (long long)(seconds / 60), min,
+                 (long long)(seconds % 60), sec);
     }
 }
 
@@ -113,44 +150,37 @@ static void cap_im_tg_progress_render(char *buf,
                                       size_t size,
                                       const cap_im_tg_progress_state_t *run,
                                       const claw_core_diagnostics_t *diag,
+                                      claw_core_agent_loop_phase_t phase,
                                       const char *stage)
 {
     cap_im_tg_lang_t lang = cap_im_tg_lang_current();
-    char elapsed[24];
-    size_t used = 0;
+    char elapsed[32];
+    const char *phase_icon = cap_im_tg_progress_phase_icon(phase, diag ? diag->current_tool : NULL);
     int written;
 
     cap_im_tg_progress_format_elapsed(elapsed, sizeof(elapsed),
-                                      cap_im_tg_progress_now_ms() - run->started_ms);
-    written = snprintf(buf, size, "%s\n%s", cap_im_tg_tr(lang, "progress_title"), stage);
+                                      cap_im_tg_progress_now_ms() - run->started_ms, lang);
+    written = snprintf(buf, size, "⏳ %s\n%s %s\n⏱️ %s: %s",
+                       cap_im_tg_tr(lang, "progress_title"),
+                       phase_icon, stage,
+                       cap_im_tg_tr(lang, "progress_elapsed"), elapsed);
     if (written < 0 || (size_t)written >= size) {
         return;
     }
-    used = (size_t)written;
-    written = snprintf(buf + used, size - used, "\n%s:",
-                       cap_im_tg_tr(lang, "progress_elapsed"));
-    if (written < 0 || (size_t)written >= size - used) {
-        return;
-    }
-    used += (size_t)written;
-    written = snprintf(buf + used, size - used, " %s", elapsed);
-    if (written < 0 || (size_t)written >= size - used) {
-        return;
-    }
-    used += (size_t)written;
+    size_t used = (size_t)written;
 
     if (diag && diag->model[0]) {
-        written = snprintf(buf + used, size - used, "\n%s: %s",
-                           cap_im_tg_tr(lang, "progress_label_model"),
-                           diag->model);
+        written = snprintf(buf + used, size - used, "\n🤖 %s: %s",
+                           cap_im_tg_tr(lang, "progress_label_model"), diag->model);
         if (written > 0 && (size_t)written < size - used) {
             used += (size_t)written;
         }
     }
-    if (diag && diag->tool_calls > run->tool_baseline) {
-        written = snprintf(buf + used, size - used, "\n%s: %u",
-                           cap_im_tg_tr(lang, "progress_label_tools"),
-                           (unsigned)(diag->tool_calls - run->tool_baseline));
+    if (diag) {
+        unsigned active_tools = diag->tool_calls > run->tool_baseline
+                                ? (unsigned)(diag->tool_calls - run->tool_baseline) : 0;
+        written = snprintf(buf + used, size - used, "\n🛠️ %s: %u",
+                           cap_im_tg_tr(lang, "progress_label_tools"), active_tools);
         if (written > 0 && (size_t)written < size - used) {
             used += (size_t)written;
         }
@@ -219,14 +249,14 @@ static void cap_im_tg_progress_worker(void *arg)
         if (core) {
             (void)claw_core_get_diagnostics(core, &diag);
         }
-        stage = cap_im_tg_progress_stage_text(cap_im_tg_lang_current(),
-                                              core ? claw_core_get_agent_loop_phase(core)
-                                                   : CLAW_CORE_AGENT_LOOP_PHASE_IDLE,
+        claw_core_agent_loop_phase_t phase = core ? claw_core_get_agent_loop_phase(core)
+                                                  : CLAW_CORE_AGENT_LOOP_PHASE_IDLE;
+        stage = cap_im_tg_progress_stage_text(cap_im_tg_lang_current(), phase,
                                               diag.current_tool,
                                               stage_buf,
                                               sizeof(stage_buf));
         text[0] = '\0';
-        cap_im_tg_progress_render(text, sizeof(text), &run, &diag, stage);
+        cap_im_tg_progress_render(text, sizeof(text), &run, &diag, phase, stage);
 
         cap_im_tg_progress_lock();
         bool still_active = s_progress.run.active &&

@@ -97,3 +97,21 @@ work. The quick-action test changed only the `tg_quick_actions` config value and
 restored it to `false`.
 
 Final firmware in this step: **3 310 096 B**; frontend gzip **211 792 B**. See CHANGELOG for the exact build.
+
+## Live progress visual polish
+
+`cap_im_tg_progress.c` keeps the existing single-message edit loop, timing and
+Stop/finish behavior. Only the rendered text changed:
+
+- `⏳` title;
+- phase icon from the real `claw_core_get_agent_loop_phase()` value:
+  `🧩` context, `🤖` LLM, `⚙️` result, `✍️` finalizing;
+- tool-specific icon while a tool is running: `🔎` search, `📁` files,
+  `🖼` images, `📅` scheduler/automation, `🧠` memory, `🔧` generic;
+- `⏱️` elapsed time with localized units (`17 сек.`, `1 мин. 24 сек.` in RU;
+  `17 sec`, `1 min 24 sec` in EN);
+- `🤖` model and `🛠️` tool-call count (including 0).
+
+No new timer, message, network request, fake percentage or Agent Core change was
+added. The existing 2.5 s edit rate limit and message deletion on Stop/finish
+remain unchanged.
