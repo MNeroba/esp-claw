@@ -276,16 +276,23 @@ static esp_err_t cap_files_ensure_parent_dirs(const char *path)
     return cap_files_ensure_dir(dir);
 }
 
+#define CAP_FILES_MAX_RECURSION_DEPTH 16
+
 static esp_err_t cap_files_list_recursive(const char *dir_path,
                                           const char *keyword,
                                           char *output,
                                           size_t output_size,
                                           size_t *offset,
-                                          int *count)
+                                          int *count,
+                                          unsigned depth)
 {
     DIR *dir = NULL;
     struct dirent *entry = NULL;
 
+    if (depth > CAP_FILES_MAX_RECURSION_DEPTH) {
+        ESP_LOGW(TAG, "list %s: recursion limit reached", dir_path);
+        return ESP_ERR_INVALID_STATE;
+    }
     dir = opendir(dir_path);
     if (!dir) {
         ESP_LOGE(TAG, "opendir %s: errno=%d", dir_path, errno);
@@ -325,7 +332,8 @@ static esp_err_t cap_files_list_recursive(const char *dir_path,
                                                      output,
                                                      output_size,
                                                      offset,
-                                                     count);
+                                                     count,
+                                                     depth + 1);
             if (err != ESP_OK) {
                 closedir(dir);
                 return err;
@@ -791,7 +799,7 @@ static esp_err_t cap_files_list_dir_execute(const char *input_json,
             continue;
         }
 
-        err = cap_files_list_recursive(base, keyword, output, output_size, &offset, &count);
+        err = cap_files_list_recursive(base, keyword, output, output_size, &offset, &count, 0);
         if (err == ESP_ERR_INVALID_SIZE) {
             break;  /* Output buffer is full; stop walking further roots. */
         }

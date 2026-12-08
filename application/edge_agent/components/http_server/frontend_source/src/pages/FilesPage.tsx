@@ -8,6 +8,7 @@ import {
   downloadFolderTar,
   fetchFileContent,
   fetchFileList,
+  fetchFileProblems,
   saveFileContent,
   uploadFile,
   type FileEntry,
@@ -111,6 +112,13 @@ export const FilesPage: Component = () => {
   const [invalidCount, setInvalidCount] = createSignal(0);
   const [inaccessibleCount, setInaccessibleCount] = createSignal(0);
   const [showInvalid, setShowInvalid] = createSignal(false);
+  const [total, setTotal] = createSignal(0);
+  const [hasMore, setHasMore] = createSignal(false);
+  const [loadingMore, setLoadingMore] = createSignal(false);
+  const [problems, setProblems] = createSignal<FileEntry[]>([]);
+  const [problemTotal, setProblemTotal] = createSignal(0);
+  const [problemHasMore, setProblemHasMore] = createSignal(false);
+  const [problemsLoading, setProblemsLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(false);
   const [devMode, setDevMode] = createSignal(false);
@@ -129,7 +137,14 @@ export const FilesPage: Component = () => {
   const [folderDownload, setFolderDownload] = createSignal<FolderDownloadState | null>(null);
 
   const dirtyEditor = () => editor().open && editor().content !== editor().baseline;
-  const visibleEntries = () => entries().filter((entry) => entryUsable(entry) || showInvalid());
+  const sortEntries = (items: FileEntry[]) =>
+    items.slice().sort((a, b) =>
+      Number(!!a.invalid_name) - Number(!!b.invalid_name) ||
+      Number(b.is_dir) - Number(a.is_dir) ||
+      (a.name || a.name_hex || '').localeCompare(b.name || b.name_hex || ''),
+    );
+  const visibleEntries = () =>
+    showInvalid() ? sortEntries([...entries(), ...problems()]) : entries();
   const folderUploadName = () => folderUploadItems()[0]?.relativePath.split('/')[0] ?? '';
   const folderUploadSize = () =>
     folderUploadItems().reduce((total, item) => total + item.file.size, 0);
@@ -148,24 +163,68 @@ export const FilesPage: Component = () => {
     setError(null);
     setLoading(true);
     try {
-      const data = await fetchFileList(currentPath());
+      const data = await fetchFileList(currentPath(), { limit: 100 });
       setCurrentPath(data.path || '/');
-      setEntries(
-        (data.entries ?? [])
-          .slice()
-          .sort((a, b) =>
-            Number(!!a.invalid_name) - Number(!!b.invalid_name) ||
-            Number(b.is_dir) - Number(a.is_dir) ||
-            (a.name || a.name_hex || '').localeCompare(b.name || b.name_hex || ''),
-          ),
-      );
+      setEntries(sortEntries(data.entries ?? []));
+      setTotal(data.total ?? (data.entries ?? []).length);
+      setHasMore(!!data.has_more);
       setInvalidCount(data.invalid_count ?? 0);
       setInaccessibleCount(data.inaccessible_count ?? 0);
+      setProblemTotal((data.invalid_count ?? 0) + (data.inaccessible_count ?? 0));
+      setShowInvalid(false);
+      setProblems([]);
+      setProblemHasMore(false);
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setLoading(false);
     }
+  };
+
+  const loadMore = async () => {
+    if (loadingMore() || !hasMore()) return;
+    setLoadingMore(true);
+    try {
+      const data = await fetchFileList(currentPath(), {
+        offset: entries().length,
+        limit: 100,
+      });
+      setEntries(sortEntries([...entries(), ...(data.entries ?? [])]));
+      setTotal(data.total ?? total());
+      setHasMore(!!data.has_more);
+      setInvalidCount((value) => Math.max(value, data.invalid_count ?? 0));
+      setInaccessibleCount((value) => Math.max(value, data.inaccessible_count ?? 0));
+    } catch (err) {
+      pushToast((err as Error).message, 'error');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const loadProblems = async (offset: number) => {
+    if (problemsLoading()) return;
+    setProblemsLoading(true);
+    try {
+      const data = await fetchFileProblems(currentPath(), { offset, limit: 20 });
+      const next = data.entries ?? [];
+      setProblems((prev) => (offset === 0 ? next : [...prev, ...next]));
+      setProblemTotal(data.total ?? next.length);
+      setProblemHasMore(!!data.has_more);
+    } catch (err) {
+      pushToast((err as Error).message, 'error');
+      setShowInvalid(false);
+    } finally {
+      setProblemsLoading(false);
+    }
+  };
+
+  const toggleProblems = () => {
+    if (showInvalid()) {
+      setShowInvalid(false);
+      return;
+    }
+    setShowInvalid(true);
+    if (problems().length === 0) void loadProblems(0);
   };
 
   createEffect(() => {
@@ -702,7 +761,7 @@ export const FilesPage: Component = () => {
               type="button"
               class="mt-1.5 rounded border border-[rgba(246,173,85,0.35)] px-2 py-1 text-[0.7rem] font-medium hover:bg-[rgba(246,173,85,0.08)]"
               aria-expanded={showInvalid()}
-              onClick={() => setShowInvalid(!showInvalid())}
+              onClick={toggleProblems}
             >
               {showInvalid() ? (t('fileHideInvalid') as string) : (t('fileShowInvalid') as string)}
             </button>
@@ -867,6 +926,20 @@ export const FilesPage: Component = () => {
               </Show>
             </tbody>
           </table>
+          <Show when={hasMore()}>
+            <div class="flex justify-center border-t border-[var(--color-border-subtle)] p-3">
+              <Button size="sm" variant="secondary" disabled={loadingMore()} onClick={() => void loadMore()}>
+                {loadingMore() ? (t('statusLoading') as string) : (t('fileLoadMore') as string)}
+              </Button>
+            </div>
+          </Show>
+          <Show when={showInvalid() && problemHasMore()}>
+            <div class="flex justify-center border-t border-[var(--color-border-subtle)] p-3">
+              <Button size="sm" variant="secondary" disabled={problemsLoading()} onClick={() => void loadProblems(problems().length)}>
+                {problemsLoading() ? (t('statusLoading') as string) : (t('fileLoadMoreProblems') as string)}
+              </Button>
+            </div>
+          </Show>
         </div>
       </div>
 

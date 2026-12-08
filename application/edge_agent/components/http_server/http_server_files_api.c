@@ -38,6 +38,75 @@ static int mkdir_parents(char *path, mode_t mode)
     return 0;
 }
 
+#define FILES_LIST_DEFAULT_LIMIT 100
+#define FILES_LIST_MAX_LIMIT 200
+#define FILES_PROBLEMS_DEFAULT_LIMIT 20
+#define FILES_PROBLEMS_MAX_LIMIT 50
+
+static size_t query_size(httpd_req_t *req, const char *key, size_t fallback, size_t maximum)
+{
+    char value[20];
+    if (http_server_query_get(req, key, value, sizeof(value)) != ESP_OK || !value[0]) {
+        return fallback;
+    }
+    char *end = NULL;
+    unsigned long parsed = strtoul(value, &end, 10);
+    if (!end || *end || parsed > maximum) return maximum;
+    return (size_t)parsed;
+}
+
+/** A lossy VFS name ('?'/U+FFFD) or invalid UTF-8 is never an actionable path. */
+static bool file_name_is_valid(const char *name, bool *lossy_out)
+{
+    bool lossy = strchr(name, '?') != NULL ||
+                 strstr(name, "\xef\xbf\xbd") != NULL;
+    if (lossy_out) *lossy_out = lossy;
+    return http_server_utf8_is_valid(name) && !lossy;
+}
+
+static void add_stat_fields(cJSON *item, const char *storage_root, const char *raw_name)
+{
+    if (!storage_root || !storage_root[0] || !raw_name) return;
+    char raw_full[HTTP_SERVER_PATH_MAX];
+    int n = snprintf(raw_full, sizeof(raw_full), "%s/%s", storage_root, raw_name);
+    if (n <= 0 || (size_t)n >= sizeof(raw_full)) return;
+    struct stat raw_st = {0};
+    int stat_rc = stat(raw_full, &raw_st);
+    cJSON_AddBoolToObject(item, "stat_ok", stat_rc == 0);
+    cJSON_AddNumberToObject(item, "stat_errno", stat_rc == 0 ? 0 : errno);
+    if (stat_rc == 0) {
+        cJSON_AddBoolToObject(item, "stat_is_dir", S_ISDIR(raw_st.st_mode));
+        cJSON_AddNumberToObject(item, "stat_size", (double)raw_st.st_size);
+    }
+}
+
+static cJSON *invalid_entry_json(const char *name, bool lossy, const char *storage_root)
+{
+    cJSON *item = cJSON_CreateObject();
+    if (!item) return NULL;
+    http_server_json_add_string(item, "name", "");
+    http_server_json_add_string(item, "path", "");
+    cJSON_AddBoolToObject(item, "is_dir", false);
+    cJSON_AddNumberToObject(item, "size", 0);
+    cJSON_AddBoolToObject(item, "accessible", false);
+    cJSON_AddBoolToObject(item, "invalid_name", true);
+    cJSON_AddBoolToObject(item, "encoding_lossy", lossy);
+    cJSON_AddStringToObject(item, "error", lossy ? "unrepresentable_name" : "invalid_name");
+    size_t name_len = strlen(name);
+    char *hex = malloc(name_len * 3 + 1);
+    if (hex) {
+        size_t pos = 0;
+        for (size_t i = 0; i < name_len; i++) {
+            pos += (size_t)snprintf(hex + pos, name_len * 3 + 1 - pos,
+                                    i ? " %02x" : "%02x", (unsigned char)name[i]);
+        }
+        http_server_json_add_string(item, "name_hex", hex);
+        free(hex);
+    }
+    add_stat_fields(item, storage_root, name);
+    return item;
+}
+
 static esp_err_t files_list_handler(httpd_req_t *req)
 {
     if (!http_server_auth_require(req)) return ESP_OK;
@@ -45,19 +114,19 @@ static esp_err_t files_list_handler(httpd_req_t *req)
     if (http_server_query_get(req, "path", relative_path, sizeof(relative_path)) != ESP_OK) {
         strlcpy(relative_path, "/", sizeof(relative_path));
     }
+    size_t offset = query_size(req, "offset", 0, SIZE_MAX);
+    size_t limit = query_size(req, "limit", FILES_LIST_DEFAULT_LIMIT, FILES_LIST_MAX_LIMIT);
+    if (limit == 0) limit = 1;
 
     char full_path[HTTP_SERVER_PATH_MAX];
     if (http_server_resolve_storage_path(relative_path, full_path, sizeof(full_path)) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid path");
     }
-
     DIR *dir = opendir(full_path);
     if (!dir) {
         return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Directory not found");
     }
 
-    size_t invalid_count = 0;
-    size_t inaccessible_count = 0;
     char storage_root[HTTP_SERVER_PATH_MAX] = "";
     (void)http_server_resolve_storage_path("/", storage_root, sizeof(storage_root));
     cJSON *root = cJSON_CreateObject();
@@ -70,67 +139,18 @@ static esp_err_t files_list_handler(httpd_req_t *req)
         return ESP_ERR_NO_MEM;
     }
 
-    http_server_json_add_string(root, "path", relative_path);
-    cJSON_AddItemToObject(root, "entries", entries);
-
+    size_t total = 0;
+    size_t page_count = 0;
+    size_t invalid_count = 0;
+    size_t inaccessible_count = 0;
     struct dirent *entry = NULL;
     while ((entry = readdir(dir)) != NULL) {
-        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
-            continue;
-        }
-
-        /* FatFS may surface a directory slot whose LFN cannot be converted to
-         * the current API encoding. Never build a path from those bytes and
-         * never expose them as a normal, actionable entry. */
-        /* With CONFIG_FATFS_API_ENCODING_UTF_8 an unrepresentable raw name is
-         * collapsed by the VFS to '?' (or U+FFFD). Neither character can be a
-         * valid FAT filename, so treat it as a corrupted slot, not a path. */
-        bool lossy_name = strchr(entry->d_name, '?') != NULL ||
-                          strstr(entry->d_name, "\xef\xbf\xbd") != NULL;
-        bool name_valid = http_server_utf8_is_valid(entry->d_name) && !lossy_name;
-        if (!name_valid) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        bool lossy = false;
+        if (!file_name_is_valid(entry->d_name, &lossy)) {
             invalid_count++;
-            cJSON *item = cJSON_CreateObject();
-            if (!item) continue;
-            http_server_json_add_string(item, "name", "");
-            http_server_json_add_string(item, "path", "");
-            cJSON_AddBoolToObject(item, "is_dir", false);
-            cJSON_AddNumberToObject(item, "size", 0);
-            cJSON_AddBoolToObject(item, "accessible", false);
-            cJSON_AddBoolToObject(item, "invalid_name", true);
-            cJSON_AddBoolToObject(item, "encoding_lossy", lossy_name);
-            cJSON_AddStringToObject(item, "error", lossy_name ? "unrepresentable_name" : "invalid_name");
-            size_t name_len = strlen(entry->d_name);
-            char *hex = malloc(name_len * 3 + 1);
-            if (hex) {
-                size_t pos = 0;
-                for (size_t i = 0; i < name_len; i++) {
-                    pos += (size_t)snprintf(hex + pos, name_len * 3 + 1 - pos,
-                                            i ? " %02x" : "%02x",
-                                            (unsigned char)entry->d_name[i]);
-                }
-                http_server_json_add_string(item, "name_hex", hex);
-                free(hex);
-            }
-            /* Diagnostic-only stat with the raw bytes. Never expose the path. */
-            if (storage_root[0]) {
-                char raw_full[HTTP_SERVER_PATH_MAX];
-                int n = snprintf(raw_full, sizeof(raw_full), "%s/%s", storage_root, entry->d_name);
-                if (n > 0 && (size_t)n < sizeof(raw_full)) {
-                    struct stat raw_st = {0};
-                    int stat_rc = stat(raw_full, &raw_st);
-                    cJSON_AddBoolToObject(item, "stat_ok", stat_rc == 0);
-                    cJSON_AddNumberToObject(item, "stat_errno", stat_rc == 0 ? 0 : errno);
-                    if (stat_rc == 0) {
-                        cJSON_AddBoolToObject(item, "stat_is_dir", S_ISDIR(raw_st.st_mode));
-                        cJSON_AddNumberToObject(item, "stat_size", (double)raw_st.st_size);
-                    }
-                }
-            }
-            cJSON_AddItemToArray(entries, item);
             continue;
         }
-
         char child_relative[HTTP_SERVER_PATH_MAX];
         char child_full[HTTP_SERVER_PATH_MAX];
         if (!http_server_build_child_relative_path(relative_path, entry->d_name,
@@ -140,28 +160,16 @@ static esp_err_t files_list_handler(httpd_req_t *req)
             inaccessible_count++;
             continue;
         }
-
         struct stat st = {0};
         if (stat(child_full, &st) != 0) {
             inaccessible_count++;
-            cJSON *item = cJSON_CreateObject();
-            if (!item) continue;
-            http_server_json_add_string(item, "name", entry->d_name);
-            http_server_json_add_string(item, "path", "");
-            cJSON_AddBoolToObject(item, "is_dir", false);
-            cJSON_AddNumberToObject(item, "size", 0);
-            cJSON_AddBoolToObject(item, "accessible", false);
-            cJSON_AddBoolToObject(item, "invalid_name", false);
-            cJSON_AddStringToObject(item, "error", "stat_failed");
-            cJSON_AddItemToArray(entries, item);
             continue;
         }
+        total++;
+        if (total <= offset || page_count >= limit) continue;
 
         cJSON *item = cJSON_CreateObject();
-        if (!item) {
-            continue;
-        }
-
+        if (!item) continue;
         http_server_json_add_string(item, "name", entry->d_name);
         http_server_json_add_string(item, "path", child_relative);
         cJSON_AddBoolToObject(item, "is_dir", S_ISDIR(st.st_mode));
@@ -169,15 +177,110 @@ static esp_err_t files_list_handler(httpd_req_t *req)
         cJSON_AddBoolToObject(item, "accessible", true);
         cJSON_AddBoolToObject(item, "invalid_name", false);
         cJSON_AddItemToArray(entries, item);
+        page_count++;
     }
-
     closedir(dir);
     if (invalid_count || inaccessible_count) {
         ESP_LOGW(TAG, "%u invalid filename(s), %u inaccessible entry/entries in %s",
                  (unsigned)invalid_count, (unsigned)inaccessible_count, relative_path);
     }
-    cJSON_AddNumberToObject(root, "invalid_count", invalid_count);
-    cJSON_AddNumberToObject(root, "inaccessible_count", inaccessible_count);
+    http_server_json_add_string(root, "path", relative_path);
+    cJSON_AddNumberToObject(root, "offset", (double)offset);
+    cJSON_AddNumberToObject(root, "limit", (double)limit);
+    cJSON_AddNumberToObject(root, "total", (double)total);
+    cJSON_AddBoolToObject(root, "has_more", offset + page_count < total);
+    cJSON_AddNumberToObject(root, "invalid_count", (double)invalid_count);
+    cJSON_AddNumberToObject(root, "inaccessible_count", (double)inaccessible_count);
+    if (invalid_count || inaccessible_count) {
+        cJSON *problem = cJSON_CreateObject();
+        if (problem) {
+            cJSON_AddNumberToObject(problem, "invalid_count", (double)invalid_count);
+            cJSON_AddNumberToObject(problem, "inaccessible_count", (double)inaccessible_count);
+            http_server_json_add_string(problem, "detail", "/api/files/problems");
+            cJSON_AddItemToObject(root, "problem", problem);
+        }
+    }
+    cJSON_AddItemToObject(root, "entries", entries);
+    return http_server_send_json_response(req, root);
+}
+
+static esp_err_t files_problems_handler(httpd_req_t *req)
+{
+    if (!http_server_auth_require(req)) return ESP_OK;
+    char relative_path[HTTP_SERVER_PATH_MAX] = "/";
+    if (http_server_query_get(req, "path", relative_path, sizeof(relative_path)) != ESP_OK) {
+        strlcpy(relative_path, "/", sizeof(relative_path));
+    }
+    size_t offset = query_size(req, "offset", 0, SIZE_MAX);
+    size_t limit = query_size(req, "limit", FILES_PROBLEMS_DEFAULT_LIMIT,
+                              FILES_PROBLEMS_MAX_LIMIT);
+    if (limit == 0) limit = 1;
+    char full_path[HTTP_SERVER_PATH_MAX];
+    if (http_server_resolve_storage_path(relative_path, full_path, sizeof(full_path)) != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid path");
+    }
+    DIR *dir = opendir(full_path);
+    if (!dir) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Directory not found");
+
+    char storage_root[HTTP_SERVER_PATH_MAX] = "";
+    (void)http_server_resolve_storage_path("/", storage_root, sizeof(storage_root));
+    cJSON *root = cJSON_CreateObject();
+    cJSON *entries = cJSON_CreateArray();
+    if (!root || !entries) {
+        closedir(dir);
+        cJSON_Delete(root);
+        cJSON_Delete(entries);
+        httpd_resp_send_500(req);
+        return ESP_ERR_NO_MEM;
+    }
+    size_t total = 0;
+    size_t page_count = 0;
+    struct dirent *entry = NULL;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        bool lossy = false;
+        if (!file_name_is_valid(entry->d_name, &lossy)) {
+            total++;
+            if (total <= offset || page_count >= limit) continue;
+            cJSON *item = invalid_entry_json(entry->d_name, lossy, storage_root);
+            if (item) { cJSON_AddItemToArray(entries, item); page_count++; }
+            continue;
+        }
+        char child_relative[HTTP_SERVER_PATH_MAX];
+        char child_full[HTTP_SERVER_PATH_MAX];
+        if (!http_server_build_child_relative_path(relative_path, entry->d_name,
+                                                   child_relative, sizeof(child_relative)) ||
+                http_server_resolve_storage_path(child_relative, child_full,
+                                                 sizeof(child_full)) != ESP_OK) {
+            total++;
+            continue;
+        }
+        struct stat st = {0};
+        if (stat(child_full, &st) != 0) {
+            total++;
+            if (total <= offset || page_count >= limit) continue;
+            cJSON *item = cJSON_CreateObject();
+            if (item) {
+                http_server_json_add_string(item, "name", entry->d_name);
+                http_server_json_add_string(item, "path", "");
+                cJSON_AddBoolToObject(item, "is_dir", false);
+                cJSON_AddNumberToObject(item, "size", 0);
+                cJSON_AddBoolToObject(item, "accessible", false);
+                cJSON_AddBoolToObject(item, "invalid_name", false);
+                cJSON_AddStringToObject(item, "error", "stat_failed");
+                add_stat_fields(item, storage_root, entry->d_name);
+                cJSON_AddItemToArray(entries, item);
+                page_count++;
+            }
+        }
+    }
+    closedir(dir);
+    http_server_json_add_string(root, "path", relative_path);
+    cJSON_AddNumberToObject(root, "offset", (double)offset);
+    cJSON_AddNumberToObject(root, "limit", (double)limit);
+    cJSON_AddNumberToObject(root, "total", (double)total);
+    cJSON_AddBoolToObject(root, "has_more", offset + page_count < total);
+    cJSON_AddItemToObject(root, "entries", entries);
     return http_server_send_json_response(req, root);
 }
 
@@ -455,6 +558,7 @@ esp_err_t http_server_register_files_routes(httpd_handle_t server)
 {
     const httpd_uri_t handlers[] = {
         { .uri = "/api/files", .method = HTTP_GET, .handler = files_list_handler },
+        { .uri = "/api/files/problems", .method = HTTP_GET, .handler = files_problems_handler },
         { .uri = "/api/files", .method = HTTP_DELETE, .handler = files_delete_handler },
         { .uri = "/api/files/upload", .method = HTTP_POST, .handler = files_upload_handler },
         { .uri = "/api/files/mkdir", .method = HTTP_POST, .handler = files_mkdir_handler },

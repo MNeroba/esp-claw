@@ -8,6 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_log.h"
+
+#include "http_server_runtime_diag.h"
+
 esp_err_t http_server_send_embedded_file(httpd_req_t *req,
                                          const uint8_t *start,
                                          const uint8_t *end,
@@ -37,28 +41,40 @@ void http_server_json_add_string(cJSON *root, const char *key, const char *value
 
 esp_err_t http_server_send_json_response(httpd_req_t *req, cJSON *root)
 {
+    http_server_runtime_diag_mark(HTTP_SERVER_DIAG_STAGE_JSON_SEND, 0);
     char *payload = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (!payload) {
+        http_server_runtime_diag_note_alloc_failure(0, 0x4a534f4eu); /* JSON */
         httpd_resp_send_500(req);
         return ESP_ERR_NO_MEM;
+    }
+    size_t payload_len = strlen(payload);
+    if (payload_len > HTTP_SERVER_JSON_MAX_RESPONSE) {
+        ESP_LOGE("http_server_json", "JSON response too large: %u bytes", (unsigned)payload_len);
+        free(payload);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON response too large");
+        return ESP_ERR_INVALID_SIZE;
     }
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store, max-age=0");
     esp_err_t err = httpd_resp_sendstr(req, payload);
     free(payload);
+    http_server_runtime_diag_mark(HTTP_SERVER_DIAG_STAGE_JSON_SENT, (uint32_t)payload_len);
     return err;
 }
 
 esp_err_t http_server_parse_json_body(httpd_req_t *req, cJSON **out_root)
 {
+    http_server_runtime_diag_mark(HTTP_SERVER_DIAG_STAGE_JSON_PARSE, 0);
     if (!out_root || req->content_len <= 0 || req->content_len > 8192) {
         return ESP_ERR_INVALID_ARG;
     }
 
     char *body = calloc(1, req->content_len + 1);
     if (!body) {
+        http_server_runtime_diag_note_alloc_failure((size_t)req->content_len + 1, 0x50415253u); /* PARS */
         return ESP_ERR_NO_MEM;
     }
 
@@ -79,6 +95,7 @@ esp_err_t http_server_parse_json_body(httpd_req_t *req, cJSON **out_root)
     }
 
     *out_root = root;
+    http_server_runtime_diag_mark(HTTP_SERVER_DIAG_STAGE_JSON_PARSED, (uint32_t)req->content_len);
     return ESP_OK;
 }
 

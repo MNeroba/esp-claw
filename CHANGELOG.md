@@ -2,6 +2,27 @@
 
 ## 2026-12-08
 
+### Memory optimization and runtime stability
+
+* Files API: default listing now returns only valid accessible entries plus
+  `invalid_count`/`inaccessible_count` and a compact problem descriptor; damaged
+  details are opt-in via `/api/files/problems` with 20/50-item pages.
+* Bounded normal listing (`offset`/`limit`, default 100, max 200), 512 KiB JSON
+  response cap, 8 KiB request-body cap, 16-level `cap_files` recursion limit.
+* `/automations/state` default JSON reduced from 24 305 to 376 bytes; 128 invalid
+  objects removed from the normal path.
+* RTC crash breadcrumbs and a failed-allocation recorder exposed as
+  `/api/status.runtime_diag`; stack high-water marks already present at
+  `/api/status?tasks=1`.
+* Fixed main-task stack overflow on restart (6 144 → 8 192 B) and increased HTTP
+  handler capacity 56 → 64 after `ESP_ERR_HTTPD_HANDLERS_FULL`.
+* Data-safety work: fresh 3 MiB DATA backup, logical manifest of 58 files,
+  isolated 250/150-file tests, exact-path Memory test IDs, SHA-256 before/after.
+  The approved identity.md restoration is 1026 B, SHA-256 `7e1cf620…`.
+* Offline recovered DATA image (WL and FAT) generated from the verified manifest;
+  all 58 file hashes match; read-only fsck; not flashed.
+* Final firmware 3 303 136 B, frontend 211 624 B gzip.
+
 ### FATFS corrupted directory entries — audit and containment
 
 * Raw DATA backup (3 MiB) and extracted FAT12 image with SHA-256 checksums.

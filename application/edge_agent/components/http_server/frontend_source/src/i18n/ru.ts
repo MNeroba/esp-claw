@@ -751,6 +751,8 @@ export const ru: Dict = {
   fileFolderUploadInvalidPath: 'Папка содержит неподдерживаемый путь: {path}',
   fileFolderUploadEmpty: 'В выбранной папке нет файлов для загрузки',
   fileNameLost: 'Исходные байты имени потеряны при преобразовании кодировки файловой системы.',
+  fileLoadMore: 'Показать ещё',
+  fileLoadMoreProblems: 'Показать ещё повреждённые',
   fileShowInvalid: 'Показать повреждённые записи',
   fileHideInvalid: 'Скрыть повреждённые записи',
   fileInvalidEntry: 'Некорректное имя или повреждённая запись файловой системы',

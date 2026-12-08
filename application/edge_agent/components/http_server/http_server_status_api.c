@@ -12,6 +12,7 @@
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
 #include "llm/claw_llm_profile.h"
+#include "http_server_runtime_diag.h"
 
 /* Version of the /api/status JSON contract. Keep in sync with
  * docs/development/status-api-schema.md. */
@@ -1225,6 +1226,26 @@ fail:
     return NULL;
 }
 
+static cJSON *build_runtime_diag(void)
+{
+    http_server_runtime_diag_t diag;
+    http_server_runtime_diag_snapshot(&diag);
+    cJSON *out = cJSON_CreateObject();
+    if (!out) return NULL;
+    cJSON_AddNumberToObject(out, "stage", diag.stage);
+    cJSON_AddNumberToObject(out, "detail", diag.detail);
+    cJSON_AddNumberToObject(out, "sequence", diag.sequence);
+    cJSON_AddNumberToObject(out, "alloc_failures", diag.alloc_failures);
+    cJSON_AddNumberToObject(out, "last_alloc_size", diag.last_alloc_size);
+    cJSON_AddNumberToObject(out, "last_alloc_tag", diag.last_alloc_tag);
+    cJSON_AddNumberToObject(out, "free_internal_bytes", diag.free_internal);
+    cJSON_AddNumberToObject(out, "minimum_internal_bytes", diag.minimum_internal);
+    cJSON_AddNumberToObject(out, "free_psram_bytes", diag.free_psram);
+    cJSON_AddNumberToObject(out, "uptime_ms", diag.uptime_ms);
+    cJSON_AddNumberToObject(out, "reset_reason", diag.reset_reason);
+    return out;
+}
+
 static esp_err_t build_status_json(cJSON *root,
                                    const status_snapshot_t *snapshot,
                                    bool include_tasks)
@@ -1239,10 +1260,11 @@ static esp_err_t build_status_json(cJSON *root,
     cJSON *llm = build_llm(snapshot);
     cJSON *agent = build_agent(snapshot);
     cJSON *services = build_services(snapshot);
+    cJSON *runtime_diag = build_runtime_diag();
     esp_err_t err = ESP_ERR_NO_MEM;
 
     if (!metadata || !report || !device || !memory || !processor || !storage ||
-        !network || !llm || !agent || !services) {
+        !network || !llm || !agent || !services || !runtime_diag) {
         goto cleanup;
     }
     cJSON_AddNumberToObject(root, "schema_version", STATUS_SCHEMA_VERSION);
@@ -1269,6 +1291,8 @@ static esp_err_t build_status_json(cJSON *root,
     agent = NULL;
     cJSON_AddItemToObject(root, "services", services);
     services = NULL;
+    cJSON_AddItemToObject(root, "runtime_diag", runtime_diag);
+    runtime_diag = NULL;
     /* Profiling is null while the mode is disabled; when enabled the object is
      * built from the profile ring outside the status snapshot lock. */
     if (claw_llm_profile_is_enabled()) {
@@ -1284,6 +1308,7 @@ static esp_err_t build_status_json(cJSON *root,
     err = ESP_OK;
 
 cleanup:
+    cJSON_Delete(runtime_diag);
     cJSON_Delete(metadata);
     cJSON_Delete(report);
     cJSON_Delete(device);

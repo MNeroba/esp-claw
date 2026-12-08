@@ -165,8 +165,9 @@ Test automations were removed; the memory test files were restored.
 - The Panic backtrace for the intermediate build was not retained; no cause is
   claimed.
 - During targeted Memory race tests the test harness addressed the third editor
-  by index and inadvertently overwrote `identity.md`. It was restored from the
-  on-device recovery seed (309 B), but the pre-test editor buffer was 1023 B. If
-  that was a user customization, it was not recoverable from the post-test DATA
-  backup. `soul.md` and `user.md` were restored/untouched. An earlier backup
-  should be used if the original identity text is needed.
+  by index and inadvertently overwrote `identity.md`. It was temporarily
+  restored from the on-device recovery seed (309 B). The user then supplied the
+  original Identity Card; with explicit approval it was restored at 1026 B,
+  SHA-256 `7e1cf62029f7baebe0c8696fc992baf6bf925bd963fa12c09cf30bfe6bb7f990`.
+  `soul.md` and `user.md` were restored/untouched. All other 57 accessible user
+  files were verified unchanged by before/after logical exports.

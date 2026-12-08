@@ -913,15 +913,48 @@ export async function fetchLuaModules() {
 export type FileListResponse = {
   path: string;
   entries: FileEntry[];
+  offset?: number;
+  limit?: number;
+  total?: number;
+  has_more?: boolean;
   invalid_count?: number;
   inaccessible_count?: number;
+  problem?: {
+    invalid_count: number;
+    inaccessible_count: number;
+    detail: string;
+  };
 };
 
-export async function fetchFileList(path: string, signal?: AbortSignal) {
+export type FileListOptions = {
+  signal?: AbortSignal;
+  offset?: number;
+  limit?: number;
+};
+
+export async function fetchFileList(path: string, options: FileListOptions = {}) {
+  const params = new URLSearchParams({ path });
+  if (options.offset !== undefined) params.set('offset', String(options.offset));
+  if (options.limit !== undefined) params.set('limit', String(options.limit));
   return request<FileListResponse>(
-    '/api/files?path=' + encodeURIComponent(path),
-    { signal },
+    '/api/files?' + params.toString(),
+    { signal: options.signal },
     'Failed to load file list',
+  );
+}
+
+/** Bounded page of damaged/unreadable entries; never requested with the main list. */
+export async function fetchFileProblems(
+  path: string,
+  options: FileListOptions = {},
+) {
+  const params = new URLSearchParams({ path });
+  if (options.offset !== undefined) params.set('offset', String(options.offset));
+  if (options.limit !== undefined) params.set('limit', String(options.limit));
+  return request<FileListResponse>(
+    '/api/files/problems?' + params.toString(),
+    { signal: options.signal },
+    'Failed to load damaged filesystem entries',
   );
 }
 
@@ -1016,18 +1049,24 @@ async function collectFiles(
 ): Promise<void> {
   if (depth > TAR_MAX_DEPTH || result.length >= TAR_MAX_FILES) return;
   signal?.throwIfAborted();
-  const data = await fetchFileList(basePath, signal);
-  for (const entry of data.entries ?? []) {
-    signal?.throwIfAborted();
-    if (result.length >= TAR_MAX_FILES) break;
-    /* A corrupt/inaccessible slot has no safe path; never recurse into it. */
-    if (entry.accessible === false || entry.invalid_name || !entry.path) continue;
-    const name = prefix ? prefix + '/' + entry.name : entry.name;
-    if (entry.is_dir) {
-      await collectFiles(entry.path, name, depth + 1, result, signal);
-    } else {
-      result.push({ path: entry.path, relativeName: name, size: entry.size });
+  let offset = 0;
+  while (result.length < TAR_MAX_FILES) {
+    const data = await fetchFileList(basePath, { signal, offset, limit: 200 });
+    const entries = data.entries ?? [];
+    for (const entry of entries) {
+      signal?.throwIfAborted();
+      if (result.length >= TAR_MAX_FILES) break;
+      /* A corrupt/inaccessible slot has no safe path; never recurse into it. */
+      if (entry.accessible === false || entry.invalid_name || !entry.path) continue;
+      const name = prefix ? prefix + '/' + entry.name : entry.name;
+      if (entry.is_dir) {
+        await collectFiles(entry.path, name, depth + 1, result, signal);
+      } else {
+        result.push({ path: entry.path, relativeName: name, size: entry.size });
+      }
     }
+    if (!data.has_more || entries.length === 0) break;
+    offset += entries.length;
   }
 }
 

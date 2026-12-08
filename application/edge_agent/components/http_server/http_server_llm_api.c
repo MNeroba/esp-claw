@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "http_server_priv.h"
+#include "http_server_runtime_diag.h"
 
 #include <stdarg.h>
 #include <stdint.h>
@@ -1028,8 +1029,10 @@ static void llm_test_worker(void *arg)
         s_test_snapshot = *job->snapshot;
     }
     xSemaphoreGive(s_test_lock);
+    http_server_runtime_diag_mark(HTTP_SERVER_DIAG_STAGE_LLM_TEST_START, job->id);
 
     execute_llm_test(job);
+    http_server_runtime_diag_mark(HTTP_SERVER_DIAG_STAGE_LLM_TEST_DONE, job->id);
     publish_and_free_job(job);
     vTaskDelete(NULL);
 }
@@ -1137,6 +1140,9 @@ static esp_err_t llm_test_post_handler(httpd_req_t *req)
     }
 
     job = calloc(1, sizeof(*job));
+    if (!job) {
+        http_server_runtime_diag_note_alloc_failure(sizeof(*job), 0x4c4c4d54u); /* LLMT */
+    }
     if (job) {
         job->snapshot = calloc(1, sizeof(*job->snapshot));
     }

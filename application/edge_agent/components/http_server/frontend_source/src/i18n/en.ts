@@ -763,6 +763,8 @@ export const en = {
   fileFolderUploadInvalidPath: 'The folder contains an unsupported path: {path}',
   fileFolderUploadEmpty: 'The selected folder contains no uploadable files',
   fileNameLost: 'Raw name bytes were lost in the filesystem encoding conversion.',
+  fileLoadMore: 'Load more',
+  fileLoadMoreProblems: 'Load more damaged entries',
   fileShowInvalid: 'Show damaged entries',
   fileHideInvalid: 'Hide damaged entries',
   fileInvalidEntry: 'Invalid filename or corrupted filesystem entry',

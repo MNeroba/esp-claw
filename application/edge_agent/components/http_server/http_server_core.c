@@ -77,7 +77,7 @@ esp_err_t http_server_start(void)
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = 80;
     config.ctrl_port = HTTP_SERVER_CTRL_PORT;
-    config.max_uri_handlers = 56;
+    config.max_uri_handlers = 64;
     /* Automation create/update parses definitions and JSON; keep headroom. */
     config.stack_size = 12288;
     config.max_open_sockets = 12;

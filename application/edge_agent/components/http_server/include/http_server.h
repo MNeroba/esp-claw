@@ -54,6 +54,9 @@ esp_err_t http_server_start(void);
 esp_err_t http_server_stop(void);
 esp_err_t http_server_webim_bind_im(void);
 
+/** Record a non-allocating RTC breadcrumb for reset/panic diagnostics. */
+void http_server_diag_mark(uint32_t stage, uint32_t detail);
+
 #ifdef __cplusplus
 }
 #endif

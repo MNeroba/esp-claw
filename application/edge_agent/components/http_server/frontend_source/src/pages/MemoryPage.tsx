@@ -295,6 +295,7 @@ export const MemoryPage: Component = () => {
                     }
                   >
                     <textarea
+                      data-testid={`memory-editor-${file.path}`}
                       spellcheck={false}
                       readonly={!file.editable}
                       class={[
@@ -319,6 +320,7 @@ export const MemoryPage: Component = () => {
                         size="sm"
                         variant="secondary"
                         disabled={!dirty() || data().saving || data().loading}
+                        data-testid={`memory-discard-${file.path}`}
                         onClick={() => discardOne(file.path)}
                       >
                         {t('discardBtn')}
@@ -327,6 +329,7 @@ export const MemoryPage: Component = () => {
                         size="sm"
                         variant="primary"
                         disabled={!dirty() || data().saving || data().loading}
+                        data-testid={`memory-save-${file.path}`}
                         onClick={() => void saveOne(file.path)}
                       >
                         {data().saving ? '…' : t('fileEditorSave')}
