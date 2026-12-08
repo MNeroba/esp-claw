@@ -164,3 +164,9 @@ Test automations were removed; the memory test files were restored.
   to the browser; other providers use manual Model ID.
 - The Panic backtrace for the intermediate build was not retained; no cause is
   claimed.
+- During targeted Memory race tests the test harness addressed the third editor
+  by index and inadvertently overwrote `identity.md`. It was restored from the
+  on-device recovery seed (309 B), but the pre-test editor buffer was 1023 B. If
+  that was a user customization, it was not recoverable from the post-test DATA
+  backup. `soul.md` and `user.md` were restored/untouched. An earlier backup
+  should be used if the original identity text is needed.
