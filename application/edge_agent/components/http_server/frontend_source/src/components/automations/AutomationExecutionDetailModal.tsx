@@ -11,9 +11,9 @@ import {
   automationActionErrorText,
   automationErrorText,
   booleanLabel,
-  deliveryStateLabel,
   formatDateTimeMs,
   isActiveExecution,
+  isDeliveryWarning,
 } from '../../utils/automations';
 import { formatCount, formatDuration } from '../../utils/format';
 import { Banner } from '../ui/Banner';
@@ -21,7 +21,12 @@ import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { InfoCard, InfoGrid } from '../status/primitives';
 import { pushToast } from '../../state/toast';
-import { ExecutionStateBadge, StatusBadge } from './shared';
+import {
+  DeliveryBadge,
+  ExecutionStateBadge,
+  NotifiedBadge,
+  StatusBadge,
+} from './shared';
 
 const DETAIL_POLL_MS = 5000;
 
@@ -162,13 +167,9 @@ export const AutomationExecutionDetailModal: Component<DetailProps> = (props) =>
                 <div class="flex flex-wrap items-center gap-2">
                   <ExecutionStateBadge state={current().state} />
                   <Show when={current().delivery}>
-                    <StatusBadge
-                      label={tf('automationsHistoryDeliveryBadge', {
-                        delivery: deliveryStateLabel(current().delivery),
-                      })}
-                      tone="muted"
-                    />
+                    <DeliveryBadge state={current().delivery} />
                   </Show>
+                  <NotifiedBadge notified={current().notified} />
                   <Show when={current().changed}>
                     <StatusBadge
                       label={t('automationsHistoryChangedBadge') as string}
@@ -181,6 +182,13 @@ export const AutomationExecutionDetailModal: Component<DetailProps> = (props) =>
                     </span>
                   </Show>
                 </div>
+
+                <Show when={isDeliveryWarning(current().state, current().delivery)}>
+                  <Banner
+                    kind="warning"
+                    message={t('automationsDeliveryWarning') as string}
+                  />
+                </Show>
 
                 <div class="rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-white/[0.02] p-3">
                   <div class="text-[0.7rem] uppercase tracking-wide text-[var(--color-text-muted)]">
@@ -245,12 +253,12 @@ export const AutomationExecutionDetailModal: Component<DetailProps> = (props) =>
                     value={booleanLabel(current().changed)}
                   />
                   <InfoCard
-                    label={t('automationsHistoryFieldNotified') as string}
-                    value={booleanLabel(current().notified)}
-                  />
-                  <InfoCard
                     label={t('automationsHistoryFieldDelivery') as string}
-                    value={deliveryStateLabel(current().delivery)}
+                    value={
+                      <Show when={current().delivery} fallback="—">
+                        <DeliveryBadge state={current().delivery} />
+                      </Show>
+                    }
                   />
                   <InfoCard
                     label={t('automationsHistoryFieldHash') as string}

@@ -60,6 +60,9 @@ typedef struct {
     uint32_t flags;
     uint32_t request_id;
     uint32_t token_budget;
+    uint32_t max_output_tokens;
+    uint32_t max_iterations;
+    uint32_t max_tool_calls;
 } claw_agent_mgr_root_input_t;
 
 typedef struct {

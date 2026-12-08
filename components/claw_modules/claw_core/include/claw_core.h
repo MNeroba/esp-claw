@@ -79,8 +79,11 @@ typedef struct {
     const char *source_cap;
     const char *target_channel;
     const char *target_chat_id;
-    /* 0 disables the budget. Enforced between LLM rounds. */
+    /* 0 disables the corresponding limit. Enforced between LLM rounds. */
     uint32_t token_budget;
+    uint32_t max_output_tokens;
+    uint32_t max_iterations;
+    uint32_t max_tool_calls;
 } claw_core_request_t;
 
 typedef enum {
@@ -214,6 +217,7 @@ struct claw_core_response {
     uint32_t tool_calls;
     uint32_t prompt_tokens;
     uint32_t completion_tokens;
+    bool usage_estimated;
 };
 
 typedef struct {

@@ -360,7 +360,12 @@ static esp_err_t build_chat_body(const openai_compatible_backend_ctx_t *ctx,
     }
 
     cJSON_AddStringToObject(body, "model", ctx->model);
-    cJSON_AddNumberToObject(body, profile->max_tokens_field, ctx->max_tokens);
+    uint32_t max_tokens = ctx->max_tokens;
+
+    if (request->max_output_tokens && request->max_output_tokens < max_tokens) {
+        max_tokens = request->max_output_tokens;
+    }
+    cJSON_AddNumberToObject(body, profile->max_tokens_field, max_tokens);
     if (ctx->reasoning_effort && ctx->reasoning_effort[0]) {
         cJSON_AddStringToObject(body, "reasoning_effort", ctx->reasoning_effort);
     }
@@ -573,7 +578,8 @@ static esp_err_t openai_compatible_infer_media(void *backend_ctx,
     }
 
     cJSON_AddStringToObject(body, "model", ctx->model);
-    cJSON_AddNumberToObject(body, profile->max_tokens_field, ctx->max_tokens);
+    uint32_t max_tokens = ctx->max_tokens;
+    cJSON_AddNumberToObject(body, profile->max_tokens_field, max_tokens);
     if (ctx->reasoning_effort && ctx->reasoning_effort[0]) {
         cJSON_AddStringToObject(body, "reasoning_effort", ctx->reasoning_effort);
     }

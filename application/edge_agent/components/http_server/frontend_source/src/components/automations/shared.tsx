@@ -1,7 +1,9 @@
 import { Show, type Component, type JSX } from 'solid-js';
 
 import type { AutomationExecutionState, AutomationItem } from '../../api/client';
+import { t } from '../../i18n';
 import {
+  deliveryStateLabel,
   executionStateLabel,
   taskState,
   taskStateLabel,
@@ -80,11 +82,31 @@ export function executionStateTone(state: AutomationExecutionState): AutomationT
       return 'warn';
     case 'failed':
     case 'timeout':
-    case 'delivery_failed':
     case 'interrupted':
       return 'bad';
+    case 'delivery_failed':
+      // Legacy records only: delivery failure is a warning, not a failed run.
+      return 'warn';
     case 'cancelled':
     case 'skipped':
+    default:
+      return 'muted';
+  }
+}
+
+/** Delivery is a separate axis from execution state and never marks a run as
+ *  failed. `failed`/`unavailable` deliberately use the warning tone. */
+export function deliveryStateTone(state: string): AutomationTone {
+  switch (state) {
+    case 'delivered':
+      return 'good';
+    case 'stored':
+      return 'neutral';
+    case 'failed':
+    case 'unavailable':
+      return 'warn';
+    case 'skipped':
+      return 'muted';
     default:
       return 'muted';
   }
@@ -97,6 +119,25 @@ export const TaskStateBadge: Component<{ item: AutomationItem }> = (props) => {
 
 export const ExecutionStateBadge: Component<{ state: AutomationExecutionState }> = (props) => (
   <StatusBadge label={executionStateLabel(props.state)} tone={executionStateTone(props.state)} />
+);
+
+/** Separate delivery badge shown next to the execution state. */
+export const DeliveryBadge: Component<{ state: string; class?: string }> = (props) => (
+  <Show when={props.state}>
+    <StatusBadge
+      label={deliveryStateLabel(props.state)}
+      tone={deliveryStateTone(props.state)}
+      class={props.class}
+    />
+  </Show>
+);
+
+/** `notified` means a successful delivery only: render the badge just when it
+ *  is true instead of showing a negative "not notified" state. */
+export const NotifiedBadge: Component<{ notified: boolean }> = (props) => (
+  <Show when={props.notified}>
+    <StatusBadge label={t('automationsHistoryFieldNotified') as string} tone="good" />
+  </Show>
 );
 
 export const StatCard: Component<{

@@ -36,6 +36,7 @@ esp_err_t claw_core_llm_chat_messages(claw_core_handle_t core,
                                       const char *session_id,
                                       cJSON *messages,
                                       const char *tools_json,
+                                      uint32_t max_output_tokens,
                                       claw_core_llm_response_t *out_response,
                                       char **out_error_message);
 esp_err_t claw_core_llm_infer_media(claw_core_handle_t core,

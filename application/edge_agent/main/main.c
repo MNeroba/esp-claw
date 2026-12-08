@@ -413,9 +413,6 @@ void app_main(void)
     ESP_ERROR_CHECK(app_claw_hw_bridge_init(s_hw_registry));
     ESP_ERROR_CHECK(esp_board_manager_init());
     ESP_ERROR_CHECK(app_fs_init());
-    if (app_fs_repair_storage_if_full() != ESP_OK) {
-        ESP_LOGW(TAG, "Storage repair was not completed; continuing with the existing data");
-    }
 
     /* Publish the resolved storage roots so any component can compose paths
      * without knowing whether data lives on flash or an SD card. */

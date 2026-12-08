@@ -629,6 +629,27 @@ static esp_err_t cap_scheduler_load_from_disk_locked(bool allow_empty_on_failure
         if (s_cap_scheduler.entries[i].status == CAP_SCHEDULER_STATUS_PAUSED) {
             continue;
         }
+        /* A persisted next_fire in the past means the device was off across
+         * at least one slot. Count it once so automation misfire policies can
+         * see downtime; the refresh below skips to the next future slot. */
+        int64_t expected_ms = 0;
+        bool has_expected = false;
+
+        if (s_cap_scheduler.entries[i].last_fire_ms > 0) {
+            has_expected = cap_scheduler_compute_next_fire(
+                               &s_cap_scheduler.entries[i].item,
+                               s_cap_scheduler.entries[i].last_fire_ms,
+                               s_cap_scheduler.entries[i].run_count,
+                               &expected_ms) == ESP_OK && expected_ms > 0;
+        }
+        if (!has_expected) {
+            expected_ms = s_cap_scheduler.entries[i].next_fire_ms;
+            has_expected = expected_ms > 0;
+        }
+        if (has_expected && now_ms > expected_ms +
+                (int64_t)s_cap_scheduler.config.tick_ms) {
+            s_cap_scheduler.entries[i].missed_count++;
+        }
         err = cap_scheduler_refresh_entry_locked(&s_cap_scheduler.entries[i],
                                                     s_cap_scheduler.entries[i].last_fire_ms > 0 ?
                                                     s_cap_scheduler.entries[i].last_fire_ms : now_ms);

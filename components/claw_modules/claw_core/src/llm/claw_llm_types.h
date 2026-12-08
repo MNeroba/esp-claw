@@ -140,6 +140,8 @@ typedef struct {
     const char *session_id;
     volatile bool *abort_flag;
     claw_llm_scope_t scope;
+    /* Optional per-request output cap (never raises the configured limit). */
+    uint32_t max_output_tokens;
 } claw_llm_chat_request_t;
 
 typedef struct {

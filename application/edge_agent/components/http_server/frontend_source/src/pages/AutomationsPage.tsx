@@ -1,4 +1,13 @@
-import { createSignal, For, onCleanup, onMount, Show, type Component } from 'solid-js';
+import {
+  createEffect,
+  createSignal,
+  For,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  type Component,
+} from 'solid-js';
 
 import {
   fetchAutomations,
@@ -6,18 +15,23 @@ import {
   type AutomationItem,
   type AutomationSummary,
 } from '../api/client';
-import { t, type TKey } from '../i18n';
-import { formatCount } from '../utils/format';
+import { t, tf, type TKey } from '../i18n';
+import { formatBytes, formatCount } from '../utils/format';
 import { automationErrorText, formatDateTimeMs } from '../utils/automations';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
+import { Banner } from '../components/ui/Banner';
 import { AutomationHistoryTab } from '../components/automations/AutomationHistoryTab';
 import { AutomationSettingsTab } from '../components/automations/AutomationSettingsTab';
 import { AutomationTasksTab } from '../components/automations/AutomationTasksTab';
 import { StatCard } from '../components/automations/shared';
+import { automationsRevision } from '../state/automations';
 
 const SUMMARY_POLL_MS = 10_000;
 const TASK_LIMIT = 100;
+/** Warn before the scheduler runs out of slots. */
+const SCHEDULER_WARNING_RATIO = 0.9;
+const DEFAULT_SCHEDULER_MAX_ITEMS = 32;
 
 type SectionTab = 'tasks' | 'history' | 'settings';
 
@@ -87,6 +101,57 @@ export const AutomationsPage: Component = () => {
     refreshAll();
   };
 
+  const schedulerMax = () => summary()?.scheduler_max_items ?? DEFAULT_SCHEDULER_MAX_ITEMS;
+
+  const schedulerUsed = () => {
+    const current = summary();
+    if (!current) return 0;
+    return Math.max(current.total, current.enabled);
+  };
+
+  const schedulerLimitReached = () => {
+    const max = schedulerMax();
+    return max > 0 && schedulerUsed() >= max;
+  };
+
+  const schedulerLimitNear = () => {
+    const max = schedulerMax();
+    if (max <= 0 || schedulerLimitReached()) return false;
+    return schedulerUsed() >= Math.ceil(max * SCHEDULER_WARNING_RATIO);
+  };
+
+  const schedulerLimitText = () => {
+    const current = summary();
+    if (!current) return '';
+    const vars = {
+      total: formatCount(current.total),
+      enabled: formatCount(current.enabled),
+      max: formatCount(schedulerMax()),
+    };
+    return schedulerLimitReached()
+      ? tf('automationsSchedulerLimitReached', vars)
+      : tf('automationsSchedulerLimitNear', vars);
+  };
+
+  const storageWarning = () => summary()?.storage_warning === true;
+
+  const storageWarningText = () =>
+    tf('automationsStorageWarning', {
+      free: formatBytes(summary()?.storage_free_bytes),
+      total: formatBytes(summary()?.storage_total_bytes),
+    });
+
+  // Web Chat confirms drafts in another tab; refresh when it reports a change.
+  createEffect(
+    on(
+      automationsRevision,
+      () => {
+        if (mounted) refreshAll();
+      },
+      { defer: true },
+    ),
+  );
+
   const selectTab = (tab: SectionTab) => {
     if (tab === 'history') {
       setHistoryFocus((current) => ({ automationId: null, nonce: current.nonce + 1 }));
@@ -126,6 +191,17 @@ export const AutomationsPage: Component = () => {
           title={t('automationsTitle') as string}
           description={t('automationsDescription') as string}
         />
+
+        <Show when={storageWarning() || schedulerLimitReached() || schedulerLimitNear()}>
+          <div class="flex flex-col gap-2 border-b border-[var(--color-border-subtle)] px-4 py-3">
+            <Show when={storageWarning()}>
+              <Banner kind="warning" message={storageWarningText()} />
+            </Show>
+            <Show when={schedulerLimitReached() || schedulerLimitNear()}>
+              <Banner kind="warning" message={schedulerLimitText()} />
+            </Show>
+          </div>
+        </Show>
 
         <div class="border-b border-[var(--color-border-subtle)] p-4">
           <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">

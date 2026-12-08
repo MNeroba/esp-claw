@@ -12,18 +12,25 @@ import {
 
 import {
   createAutomation,
+  fetchAutomationSettings,
+  fetchCapabilities,
   previewAutomationSchedule,
   updateAutomation,
   type AutomationCompareOp,
   type AutomationDetail,
   type AutomationScheduleKind,
   type AutomationType,
+  type CapabilityItem,
 } from '../../api/client';
 import { t, tf, type TKey } from '../../i18n';
 import {
+  AUTOMATION_ALLOWED_TOOLS,
   automationSaveErrorText,
+  automationToolLabel,
   automationTypeLabel,
+  browserTimeZone,
   formatDateTimeMs,
+  isAutomationAllowedTool,
   scheduleKindLabel,
   weekdayLabel,
 } from '../../utils/automations';
@@ -63,6 +70,15 @@ type PreviewState = {
   times: number[];
   errorKey?: TKey;
 };
+
+type CatalogState = 'idle' | 'loading' | 'ready' | 'error';
+type ToolOption = { id: string; label: string };
+
+/** The current firmware reports capability groups; a tool-level catalog may
+ *  use one of these keys instead. */
+function capabilityCatalogId(item: CapabilityItem): string {
+  return item.tool_id ?? item.capability_id ?? item.id ?? item.name ?? item.group_id ?? '';
+}
 
 const PREVIEW_DEBOUNCE_MS = 550;
 const PREVIEW_COUNT = 5;
@@ -127,7 +143,11 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
   const [saving, setSaving] = createSignal(false);
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
   const [preview, setPreview] = createSignal<PreviewState>({ status: 'idle', times: [] });
+  const [catalog, setCatalog] = createSignal<CapabilityItem[]>([]);
+  const [catalogState, setCatalogState] = createSignal<CatalogState>('idle');
+  const [deviceTimezone, setDeviceTimezone] = createSignal('');
   let previewSeq = 0;
+  let catalogRequested = false;
 
   const modeTitle = () =>
     props.mode === 'edit'
@@ -172,6 +192,55 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
       },
     ),
   );
+
+  createEffect(() => {
+    if (!props.open) return;
+    if (!catalogRequested) {
+      catalogRequested = true;
+      setCatalogState('loading');
+      void fetchCapabilities()
+        .then((items) => {
+          setCatalog(items);
+          setCatalogState('ready');
+        })
+        .catch(() => {
+          // Allow a retry the next time the editor opens.
+          catalogRequested = false;
+          setCatalogState('error');
+        });
+    }
+    if (!deviceTimezone()) {
+      void fetchAutomationSettings()
+        .then((settings) => setDeviceTimezone(settings.timezone || ''))
+        .catch(() => undefined);
+    }
+  });
+
+  const toolOptions = (): ToolOption[] => {
+    const available = new Set<string>();
+    for (const item of catalog()) {
+      const id = capabilityCatalogId(item);
+      if (isAutomationAllowedTool(id)) available.add(id);
+    }
+    // Prefer entries confirmed by /api/capabilities, then keep the built-in
+    // allowlist as a fallback so the select is never empty on firmware that
+    // reports capability groups instead of tool ids.
+    const confirmed = AUTOMATION_ALLOWED_TOOLS.filter((id) => available.has(id));
+    const fallback = AUTOMATION_ALLOWED_TOOLS.filter((id) => !available.has(id));
+    return [...confirmed, ...fallback].map((id) => ({ id, label: automationToolLabel(id) }));
+  };
+
+  const unsupportedCapability = () => {
+    const value = form().capability.trim();
+    return value && !isAutomationAllowedTool(value) ? value : '';
+  };
+
+  const scheduleHint = () =>
+    deviceTimezone()
+      ? tf('automationsScheduleTimezoneHintZone', { timezone: deviceTimezone() })
+      : (t('automationsScheduleTimezoneHint') as string);
+
+  const previewHint = () => tf('automationsPreviewHint', { timezone: browserTimeZone() });
 
   createEffect(() => {
     if (!props.open || props.loading) return;
@@ -301,7 +370,14 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
               <SelectInput
                 label={t('automationsFieldType')}
                 value={form().type}
-                onChange={(event) => update({ type: event.currentTarget.value as AutomationType })}
+                onChange={(event) => {
+                  const type = event.currentTarget.value as AutomationType;
+                  // The capability field is only used by these two types; clear
+                  // it so a hidden value can never be rejected by the allowlist.
+                  const usesCapability =
+                    type === 'monitoring' || type === 'capability_task';
+                  update(usesCapability ? { type } : { type, capability: '' });
+                }}
               >
                 <For each={TYPE_OPTIONS}>
                   {(type) => <option value={type}>{automationTypeLabel(type)}</option>}
@@ -316,14 +392,40 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
                 onInput={(event) => update({ description: event.currentTarget.value })}
               />
               <Show when={form().type === 'monitoring' || form().type === 'capability_task'}>
-                <TextInput
-                  full
-                  label={t('automationsFieldCapability')}
-                  hint={t('automationsFieldCapabilityHint') as string}
-                  value={form().capability}
-                  error={fieldError('capability')}
-                  onInput={(event) => update({ capability: event.currentTarget.value })}
-                />
+                <div class="flex flex-col gap-1.5 sm:col-span-2">
+                  <SelectInput
+                    label={t('automationsFieldCapability')}
+                    hint={t('automationsFieldCapabilityHint')}
+                    value={form().capability}
+                    error={fieldError('capability')}
+                    onChange={(event) => update({ capability: event.currentTarget.value })}
+                  >
+                    <option value="">{t('automationsCapabilityNone')}</option>
+                    <Show when={unsupportedCapability()}>
+                      <option value={unsupportedCapability()}>
+                        {tf('automationsCapabilityUnsupportedOption', {
+                          tool: unsupportedCapability(),
+                        })}
+                      </option>
+                    </Show>
+                    <For each={toolOptions()}>
+                      {(tool) => <option value={tool.id}>{tool.label}</option>}
+                    </For>
+                  </SelectInput>
+                  <Show when={unsupportedCapability()}>
+                    <p class="m-0 text-[0.75rem] leading-snug text-[var(--color-orange)]">
+                      {tf('automationsCapabilityUnsupportedHint', {
+                        tool: unsupportedCapability(),
+                        allowed: AUTOMATION_ALLOWED_TOOLS.join(', '),
+                      })}
+                    </p>
+                  </Show>
+                  <Show when={catalogState() === 'error'}>
+                    <p class="m-0 text-[0.72rem] leading-snug text-[var(--color-text-muted)]">
+                      {t('automationsCapabilityCatalogError')}
+                    </p>
+                  </Show>
+                </div>
               </Show>
               <TextArea
                 full
@@ -339,7 +441,7 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
 
           <FormSection
             title={t('automationsEditorSectionSchedule') as string}
-            hint={t('automationsScheduleTimezoneHint') as string}
+            hint={scheduleHint()}
           >
             <div class="grid gap-3 sm:grid-cols-2">
               <SelectInput
@@ -484,7 +586,7 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
                 </Show>
               </Show>
               <p class="m-0 mt-2 text-[0.68rem] leading-snug text-[var(--color-text-muted)]">
-                {t('automationsPreviewHint')}
+                {previewHint()}
               </p>
             </div>
           </FormSection>
@@ -554,6 +656,7 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
               />
               <TextInput
                 label={t('automationsFieldMaxOutput')}
+                hint={t('automationsFieldMaxOutputHint') as string}
                 type="number"
                 min="0"
                 step="1"
@@ -588,6 +691,7 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
               <div class="sm:col-span-3">
                 <SelectInput
                   label={t('automationsFieldMisfire')}
+                  hint={t('automationsFieldMisfireHint')}
                   value={form().misfire}
                   onChange={(event) =>
                     update({ misfire: event.currentTarget.value as AutomationForm['misfire'] })
@@ -658,6 +762,7 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
                   <TextInput
                     full
                     label={t('automationsFieldTools')}
+                    hint={t('automationsFieldToolsHint') as string}
                     value={form().tools}
                     error={fieldError('tools')}
                     onInput={(event) => update({ tools: event.currentTarget.value })}

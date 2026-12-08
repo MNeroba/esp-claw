@@ -23,6 +23,35 @@ const INTL_LOCALES: Record<Locale, string> = { en: 'en-US', ru: 'ru-RU' };
 
 export const AUTOMATION_PLACEHOLDER = '—';
 
+/** Read-only tools accepted by the device automation allowlist. The backend
+ *  rejects every other capability id for monitoring and capability tasks. */
+export const AUTOMATION_ALLOWED_TOOLS = [
+  'web_search',
+  'memory_list',
+  'get_system_info',
+  'time_now',
+  'inspect_image',
+] as const;
+
+export type AutomationAllowedTool = (typeof AUTOMATION_ALLOWED_TOOLS)[number];
+
+const AUTOMATION_TOOL_KEYS: Record<AutomationAllowedTool, TKey> = {
+  web_search: 'automationsToolWebSearch',
+  memory_list: 'automationsToolMemoryList',
+  get_system_info: 'automationsToolSystemInfo',
+  time_now: 'automationsToolTimeNow',
+  inspect_image: 'automationsToolInspectImage',
+};
+
+export function isAutomationAllowedTool(value: string): value is AutomationAllowedTool {
+  return (AUTOMATION_ALLOWED_TOOLS as readonly string[]).includes(value);
+}
+
+/** Localized name for a known tool; unknown ids are shown verbatim. */
+export function automationToolLabel(value: string): string {
+  return isAutomationAllowedTool(value) ? word(AUTOMATION_TOOL_KEYS[value]) : value;
+}
+
 const DATE_TIME_SECONDS = new Map<Locale, Intl.DateTimeFormat>();
 const DATE_TIME_MINUTES = new Map<Locale, Intl.DateTimeFormat>();
 const WEEKDAY_FORMATS = new Map<Locale, Intl.DateTimeFormat>();
@@ -84,6 +113,15 @@ export function formatDateTimeMs(ms: number | null | undefined, seconds = true):
   const date = new Date(ms);
   if (Number.isNaN(date.getTime())) return AUTOMATION_PLACEHOLDER;
   return (seconds ? dateTimeSeconds() : dateTimeMinutes()).format(date);
+}
+
+/** IANA name of the browser timezone, used only for an explanatory note. */
+export function browserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
 }
 
 /** `datetime-local` input value in the user's local timezone. */
@@ -330,6 +368,13 @@ export function isActiveExecution(state: AutomationExecutionState): boolean {
   return state === 'queued' || state === 'running';
 }
 
+/** A finished run whose result could not reach the requested channel. This is
+ *  a delivery warning, never a failed execution. */
+export function isDeliveryWarning(state: AutomationExecutionState, delivery: string): boolean {
+  if (state !== 'success' && state !== 'no_changes') return false;
+  return delivery === 'failed' || delivery === 'unavailable';
+}
+
 /** Delivery machine state stored in execution history. */
 export function deliveryStateLabel(value: string): string {
   switch (value) {
@@ -403,6 +448,21 @@ export function automationActionErrorText(
     if (error.status === 404 && action === 'cancel') return word('automationsExecutionNotFound');
   }
   return automationErrorText(error, fallback);
+}
+
+/** Draft actions answer 409 when the draft was used/expired and 404 when it is
+ *  missing; both mean the card should disappear from the inbox. */
+export function automationDraftActionErrorText(error: unknown, fallback: string): string {
+  if (error instanceof HttpError) {
+    if (error.status === 409) return word('automationsDraftExpired');
+    if (error.status === 404) return word('automationsDraftMissing');
+  }
+  return automationErrorText(error, fallback);
+}
+
+/** A draft card is no longer actionable after these statuses. */
+export function isDraftGone(error: unknown): boolean {
+  return error instanceof HttpError && (error.status === 409 || error.status === 404);
 }
 
 /** Long identifiers in tables: keep the head and tail, never break layout. */

@@ -2,6 +2,39 @@
 
 ## 2026-12-08
 
+### Reliability audit (Automation Manager)
+
+* **Data safety:** removed automatic DATA FATFS formatting and the boot repair
+  path; `format_if_mount_failed` is now disabled. Low space produces a warning and
+  only applies automation retention/temp cleanup.
+* **Draft security:** fixed a use-after-free in confirmation, bound drafts to an
+  owner with a 15-minute TTL and atomic one-time claim, removed LLM-callable
+  create/update/delete/run/cancel/confirm paths, and added full instruction,
+  schedule, destination and budget to the confirmation UI (Telegram and Web Chat).
+* **Crash safety:** journaled atomic writes (`.new`/`.bak`) with boot recovery;
+  create/update revision checks and definition/instruction/scheduler updates are
+  atomic and roll back on sync failure.
+* **Execution:** one critical section for duplicate validation + queue insertion;
+  active execution slot held until the Agent Core confirms completion; cancellation
+  during the interactive wait is honored and queued-cancel metadata is preserved;
+  deadlines/durations use the monotonic clock.
+* **Limits:** `max_iterations`/`max_tool_calls` enforced in the Agent Loop before
+  operations, per-request `max_output_tokens`, remaining-budget-aware LLM calls,
+  conservative token estimation when provider usage is missing.
+* **Permissions:** explicit read-only capability allowlist for deterministic tasks,
+  per-automation tool list for Agent runs, hard denial of automation/scheduler/
+  router/files/Lua/app/MCP/system namespaces.
+* **Delivery/results:** execution and delivery status are separate, result is saved
+  before delivery, delivery retries twice without rerunning the agent, `notified`
+  means successful delivery, threshold monitoring notifies only on state changes,
+  baseline/state sizes are capped.
+* **Web UI:** draft confirmation cards in Web Chat, capability catalog selector,
+  storage/scheduler warnings, real queued/running/completed/failed and delivery
+  badges, browser/device timezone notes, refreshed RU/EN strings and bundle
+  (189 565 B gzip).
+* Documentation: `docs/development/automations.md` and progress file updated with
+  the audit results and the remaining experimental `misfire: run_once` caveat.
+
 ### Feature:
 
 * Added the Automation Manager on top of the existing scheduler and event router: autonomous task definitions (`reminder`, `agent_task`, `monitoring`, `capability_task`), a single PSRAM-stack worker, a bounded execution queue, execution history with real states, notification policies, deduplication, execution limits and interrupted-run recovery. Definitions and instructions live under DATA/automations; the scheduler entry stays small.

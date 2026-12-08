@@ -554,6 +554,13 @@ export type CapabilityItem = {
   group_id: string;
   display_name: string;
   default_llm_visible: boolean;
+  /** Optional tool-level identifiers. Current firmware reports capability
+   * groups only, but a tool catalog may expose the same items under one of
+   * these keys; callers must stay tolerant of both shapes. */
+  id?: string;
+  tool_id?: string;
+  capability_id?: string;
+  name?: string;
 };
 
 export type LuaModuleItem = {
@@ -1127,6 +1134,7 @@ export type AutomationDeliveryChannel = 'telegram' | 'web' | 'none';
 export type AutomationNotifyPolicy = 'always' | 'on_change' | 'on_error' | 'never';
 export type AutomationMisfirePolicy = 'skip' | 'run_once';
 export type AutomationCompareOp = 'gt' | 'lt' | 'ge' | 'le' | 'eq' | 'ne';
+/** Result of one run. Delivery is reported separately in `delivery`. */
 export type AutomationExecutionState =
   | 'queued'
   | 'running'
@@ -1137,7 +1145,17 @@ export type AutomationExecutionState =
   | 'cancelled'
   | 'skipped'
   | 'interrupted'
+  /** Legacy history records written before delivery was split from state.
+   *  Never produced by current firmware; rendered as a warning. */
   | 'delivery_failed';
+
+/** Delivery machine state of a finished run. */
+export type AutomationDeliveryState =
+  | 'delivered'
+  | 'failed'
+  | 'stored'
+  | 'skipped'
+  | 'unavailable';
 
 export type AutomationSchedule = {
   kind: AutomationScheduleKind;
@@ -1207,6 +1225,17 @@ export type AutomationRuntime = {
 export type AutomationItem = AutomationDefinition & AutomationRuntime;
 export type AutomationDetail = AutomationDefinition & { instruction?: string };
 
+/** A natural-language automation proposal created from Web Chat or IM.
+ *  Drafts expire after 15 minutes and must be confirmed or cancelled. */
+export type AutomationDraft = {
+  id: string;
+  def: AutomationDefinition;
+  instruction: string;
+  owner: string;
+  created_ms: number;
+  expires_ms: number;
+};
+
 export type AutomationListResponse = {
   items: AutomationItem[];
   offset: number;
@@ -1235,8 +1264,10 @@ export type AutomationExecution = {
   prompt_tokens: number;
   completion_tokens: number;
   changed: boolean;
+  /** True only when the result was actually delivered to the target channel. */
   notified: boolean;
-  delivery: string;
+  /** Delivery state; empty on history records written by older firmware. */
+  delivery: AutomationDeliveryState | '' | (string & {});
   summary: string;
   error: string;
   hash: string;
@@ -1255,6 +1286,13 @@ export type AutomationSummary = {
   history_limit_bytes: number;
   queue_depth: number;
   now_ms: number;
+  /** DATA filesystem capacity, when the firmware reports it. */
+  storage_total_bytes?: number | null;
+  storage_free_bytes?: number | null;
+  /** Device-computed low-storage flag (history pruning may run). */
+  storage_warning?: boolean | null;
+  /** Scheduler capacity (currently 32). */
+  scheduler_max_items?: number | null;
 };
 
 export type AutomationSettings = {
@@ -1270,6 +1308,11 @@ export type AutomationSettings = {
   next_ms: number;
   history_bytes: number;
   defs_bytes: number;
+  /** Present on newer firmware; the summary is used as a fallback. */
+  storage_total_bytes?: number | null;
+  storage_free_bytes?: number | null;
+  storage_warning?: boolean | null;
+  scheduler_max_items?: number | null;
 };
 
 export type LegacySchedulerEntry = {
@@ -1439,4 +1482,32 @@ export function fetchAutomationLegacy() {
     undefined,
     'Could not load legacy scheduler entries',
   );
+}
+
+/** Drafts proposed by the agent from a natural-language request. */
+export async function fetchAutomationDrafts(signal?: AbortSignal) {
+  const data = await request<{ items: AutomationDraft[] }>(
+    '/api/automations/drafts',
+    { signal: signal ?? AbortSignal.timeout(8000) },
+    'Could not load automation drafts',
+  );
+  return Array.isArray(data.items) ? data.items : [];
+}
+
+export type AutomationDraftAction = 'confirm' | 'cancel';
+
+/** Confirm (create the automation) or cancel a pending draft. */
+export async function runAutomationDraftAction(id: string, action: AutomationDraftAction) {
+  const response = await request<AutomationOk & { id?: string }>(
+    '/api/automations/drafts/action',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, action }),
+      signal: AbortSignal.timeout(15000),
+    },
+    'Could not update the automation draft',
+  );
+  if (!response.ok) throw automationFailure(response, 'Could not update the automation draft');
+  return response;
 }

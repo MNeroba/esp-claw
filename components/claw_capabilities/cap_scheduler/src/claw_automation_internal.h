@@ -58,6 +58,7 @@ esp_err_t claw_automation_store_history_json(const char *automation_id,
 esp_err_t claw_automation_store_execution_json(const char *exec_id, char **out_json);
 esp_err_t claw_automation_store_summary_json(char **out_json);
 esp_err_t claw_automation_store_prune(void);
+esp_err_t claw_automation_store_prune_limit(size_t total_limit);
 esp_err_t claw_automation_store_mark_interrupted(void);
 
 esp_err_t claw_automation_store_load_state(const char *id, cJSON **out_state);
@@ -66,9 +67,13 @@ esp_err_t claw_automation_store_save_state(const char *id, cJSON *state);
 esp_err_t claw_automation_store_save_draft(const char *draft_id,
                                            const char *draft_json,
                                            const char *instruction,
-                                           const char *chat_id);
+                                           const char *owner);
 esp_err_t claw_automation_store_load_draft(const char *draft_id, char **out_json);
+esp_err_t claw_automation_store_list_drafts_json(const char *owner, char **out_json);
 esp_err_t claw_automation_store_delete_draft(const char *draft_id);
+esp_err_t claw_automation_store_claim_draft(const char *draft_id);
+esp_err_t claw_automation_store_release_draft(const char *draft_id);
+esp_err_t claw_automation_store_prune_drafts(size_t max_drafts, int64_t now_ms);
 
 /* ---- schedule --------------------------------------------------------- */
 esp_err_t claw_automation_build_scheduler_item(const claw_automation_def_t *def,

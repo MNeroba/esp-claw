@@ -1,5 +1,5 @@
 import { LoaderCircle, RefreshCw } from 'lucide-solid';
-import { createSignal, For, onMount, Show, type Component } from 'solid-js';
+import { createEffect, createSignal, For, on, onMount, Show, type Component } from 'solid-js';
 
 import {
   fetchAutomationLegacy,
@@ -8,7 +8,7 @@ import {
   type AutomationSummary,
   type LegacySchedulerEntry,
 } from '../../api/client';
-import { t } from '../../i18n';
+import { t, tf } from '../../i18n';
 import {
   AUTOMATION_PLACEHOLDER,
   automationErrorText,
@@ -22,6 +22,7 @@ import { Banner } from '../ui/Banner';
 import { Button } from '../ui/Button';
 import { InfoCard, InfoGrid, ProgressBar } from '../status/primitives';
 import { EmptyState, StatusBadge, type AutomationTone } from './shared';
+import { automationsRevision } from '../../state/automations';
 
 function legacyTone(status: string): AutomationTone {
   switch (status) {
@@ -80,11 +81,53 @@ export const AutomationSettingsTab: Component<{ summary: AutomationSummary | nul
 
   onMount(refresh);
 
+  // A draft confirmed in Web Chat changes scheduler counters and storage use.
+  createEffect(
+    on(
+      automationsRevision,
+      () => {
+        void loadSettings();
+      },
+      { defer: true },
+    ),
+  );
+
   const historyPercent = () => {
     const current = settings();
     if (!current || current.history_limit_bytes <= 0) return null;
     return Math.max(0, Math.min(100, (current.history_bytes / current.history_limit_bytes) * 100));
   };
+
+  const schedulerMax = () =>
+    settings()?.scheduler_max_items ??
+    props.summary?.scheduler_max_items ??
+    settings()?.max_items ??
+    32;
+
+  const schedulerEnabled = () => settings()?.scheduler_enabled ?? props.summary?.enabled ?? 0;
+
+  const schedulerPercent = () => {
+    const max = schedulerMax();
+    if (!(max > 0)) return null;
+    return Math.max(0, Math.min(100, (schedulerEnabled() / max) * 100));
+  };
+
+  const storageTotal = () =>
+    settings()?.storage_total_bytes ?? props.summary?.storage_total_bytes ?? null;
+
+  const storageFree = () =>
+    settings()?.storage_free_bytes ?? props.summary?.storage_free_bytes ?? null;
+
+  const storageWarning = () =>
+    (settings()?.storage_warning ?? props.summary?.storage_warning ?? false) === true;
+
+  const storageWarningText = () =>
+    tf('automationsSettingsStorageWarning', {
+      free: formatBytes(storageFree()),
+      total: formatBytes(storageTotal()),
+    });
+
+  const dataStorageText = () => `${formatBytes(storageFree())} / ${formatBytes(storageTotal())}`;
 
   return (
     <div class="flex flex-col gap-4 p-4">
@@ -112,6 +155,10 @@ export const AutomationSettingsTab: Component<{ summary: AutomationSummary | nul
             {t('automationsRefresh')}
           </Button>
         </div>
+      </Show>
+
+      <Show when={storageWarning()}>
+        <Banner kind="warning" message={storageWarningText()} />
       </Show>
 
       <Show
@@ -196,8 +243,13 @@ export const AutomationSettingsTab: Component<{ summary: AutomationSummary | nul
                   value={formatCount(current().scheduler_enabled)}
                 />
                 <InfoCard
-                  label={t('automationsSettingsQueue') as string}
-                  value={`${formatCount(current().queue_depth)} / ${formatCount(current().max_items)}`}
+                  label={t('automationsSettingsSchedulerLimit') as string}
+                  value={`${formatCount(schedulerEnabled())} / ${formatCount(schedulerMax())}`}
+                  tone={usageTone(schedulerPercent())}
+                />
+                <InfoCard
+                  label={t('automationsSettingsQueueDepth') as string}
+                  value={formatCount(current().queue_depth)}
                 />
                 <InfoCard
                   label={t('automationsSettingsNext') as string}
@@ -230,7 +282,7 @@ export const AutomationSettingsTab: Component<{ summary: AutomationSummary | nul
                 tone={usageTone(historyPercent())}
                 label={t('automationsSettingsHistoryBytes') as string}
               />
-              <div class="mt-3 grid gap-2 sm:grid-cols-2">
+              <div class="mt-3 grid gap-2 sm:grid-cols-3">
                 <div class="rounded-[var(--radius-sm)] bg-white/[0.02] px-3 py-2">
                   <div class="text-[0.7rem] text-[var(--color-text-secondary)]">
                     {t('automationsSettingsHistoryBytes')}
@@ -245,6 +297,22 @@ export const AutomationSettingsTab: Component<{ summary: AutomationSummary | nul
                   </div>
                   <div class="mt-0.5 text-[0.86rem] font-medium tabular-nums text-[var(--color-text-primary)]">
                     {formatBytes(current().defs_bytes)}
+                  </div>
+                </div>
+                <div class="rounded-[var(--radius-sm)] bg-white/[0.02] px-3 py-2">
+                  <div class="text-[0.7rem] text-[var(--color-text-secondary)]">
+                    {t('automationsSettingsDataStorage')}
+                  </div>
+                  <div
+                    class={[
+                      'mt-0.5 text-[0.86rem] font-medium tabular-nums',
+                      storageWarning()
+                        ? 'text-[var(--color-orange)]'
+                        : 'text-[var(--color-text-primary)]',
+                    ].join(' ')}
+                    title={dataStorageText()}
+                  >
+                    {dataStorageText()}
                   </div>
                 </div>
               </div>

@@ -58,10 +58,13 @@ history/<id>/<exec>.json    execution records, newest first by mtime
 drafts/<id>.json            natural-language drafts awaiting confirmation
 ```
 
-Writes are atomic: a temporary file is written, flushed, `fsync`-ed, the previous
-file is removed and the temporary file is renamed. FATFS refuses to rename over an
-existing file, so the replace step is explicit. A crash between remove and rename
-leaves a missing file, never a half-written definition.
+Writes use a journaled replace: the complete new content is flushed to
+`<file>.new`, the previous file is renamed to `<file>.bak`, `.new` is renamed into
+place, and `.bak` is removed. On boot the store scans `defs/`, `instructions/`,
+`state/`, `drafts/` and per-task history directories and restores a valid `.bak`
+when the main file is missing, discards an unpublished `.new`, and removes stale
+`.used` draft claims. A crash therefore leaves either the old or the complete new
+content, never a truncated definition.
 
 History is bounded to **20 executions per automation** and **512 KiB total**; the
 oldest files are removed first. Instructions and results are never all loaded at
@@ -217,8 +220,16 @@ Manager, so Telegram and Web UI share definitions and execution history:
 
 The natural-language flow uses the existing agent tool surface: the model calls the
 `automation_draft` capability, the capability validates and stores a draft, and the
-Telegram gateway sends a confirmation keyboard (`auto:ok|no:<draft_id>`). Only after
-confirmation is the automation activated. No separate LLM integration is used.
+Telegram gateway sends a confirmation keyboard (`auto:ok|no:<draft_id>`). Web Chat
+polls `GET /api/automations/drafts` and shows the same confirmation card in the
+chat. Only after confirmation is the automation activated. Drafts are bound to
+their owner, expire after 15 minutes, are limited to 8, and are claimed with an
+atomic rename before creation, so repeated or concurrent confirmation cannot
+create two tasks. `automation_create`, `automation_update`, `automation_delete`,
+`automation_run_now`, `automation_cancel` and `automation_confirm` are **not**
+LLM-callable; an agent cannot activate or modify a task without a user action.
+The confirmation card shows the actual instruction, schedule, destination, policy,
+timeout and token budget.
 
 ## Resource usage and storage recovery
 
@@ -230,20 +241,35 @@ confirmation is the automation activated. No separate LLM integration is used.
   changes; no progress is written to flash.
 * Creation checks DATA free space and fails with a clear error below 8 KiB.
 
-The reference device's DATA FATFS was found 100% full/corrupt (leaked clusters
-after a stack-overflow crash). A boot-time repair runs only when free space is
-≤256 KiB: it snapshots every readable file into PSRAM, formats the storage
-partition, remounts it, restores the snapshot and re-applies `.recovery` defaults.
-Unreadable/corrupt files are skipped and logged. NVS and the system partition are
-untouched. See `docs/development/automations-progress.md` for the observed result.
+### Storage safety (corrective audit)
+
+The firmware **never formats the DATA partition automatically**. The previous
+boot-time "repair" (snapshot + format + restore) and `format_if_mount_failed=true`
+were removed: a corrupt or full partition now fails the mount with a clear log
+instead of destroying user data. A truncated snapshot is never treated as a valid
+backup because no automatic restore path exists. Formatting is an off-device
+administrative operation performed only after a full backup; it is not exposed as
+a runtime API and was not performed on the reference device.
+
+At runtime the manager:
+
+* warns when DATA free space is below 256 KiB (summary/UI banner);
+* applies retention to its own history (20/task, 512 KiB, down to 128 KiB under
+  pressure) and expired drafts;
+* removes only its own journal/temporary files (`.new`, `.bak`, stale `.used`);
+* refuses new automations below 8 KiB free with `ESP_ERR_NO_MEM`;
+* never touches NVS, the system partition or the partition table.
+
+Residual FATFS directory entries with invalid names (from an older crash) are
+left untouched and only logged/skipped; they are not a reason to format.
 
 ## Verification
 
 Device (ESP32-S3 N16R8, `ota_1`):
 
-* `idf.py build` passes; firmware ≈3.25 MB (38% of the OTA slot free).
+* `idf.py build` passes; firmware ≈3.26 MB (38% of the OTA slot free).
 * Boot: `claw_automation: started`, `46 commands`, `9 router rules`.
-* Web UI bundle contains the Automations page (184 322 B gzip).
+* Web UI bundle contains the Automations page (189 565 B gzip).
 * API: create → list → preview → pause/resume → run → history → delete.
 * Reminder execution: `success`, delivery `stored`, duration ~0 ms, no LLM.
 * Agent execution: `success`, 1 iteration, prompt/completion tokens reported;
@@ -257,6 +283,56 @@ Device (ESP32-S3 N16R8, `ota_1`):
 * Legacy scheduler entries are listed read-only; Telegram `/schedule`, `/tasks`,
   `/task_run`, `/task_edit` call the same manager (interactive Telegram checks
   remain administrator-only).
+
+## Corrective audit changes (a0753454)
+
+* Automatic DATA formatting and the boot repair call were removed;
+  `format_if_mount_failed` is `false`.
+* Draft confirmation now copies the instruction before deleting the JSON root
+  (use-after-free fixed), checks owner/TTL, and claims the draft atomically.
+* Journaled writes with boot recovery replaced remove+rename.
+* Create/update hold the manager lock across revision check, definition write and
+  scheduler sync; a sync failure rolls the definition/instruction back and returns
+  an error.
+* Queue reservation and duplicate validation are one critical section for both
+  scheduled and manual runs; the active slot is set at pop and released only after
+  the Agent Core response (or a definite skip) is recorded.
+* Cancellation during the interactive wait is checked before submission and the
+  queued execution keeps its automation id/name.
+* Deadlines and durations use `esp_timer` monotonic time; wall clock is used for
+  calendar fields and display timestamps.
+* Agent Loop enforces `max_iterations` before the next round and
+  `max_tool_calls` before executing a round's tools; the remaining token budget is
+  passed as the per-request output cap, and missing provider usage is estimated
+  conservatively.
+* Deterministic tasks use an explicit read-only allowlist; autonomous Agent runs
+  use the safe list plus the task's explicit `tools` list, with hard denial of
+  scheduler/router/files/automation/Lua/app/MCP/system namespaces.
+* Delivery status is independent from execution status; `notified` is true only
+  after a successful delivery; delivery is retried twice without rerunning the
+  agent.
+* Threshold monitoring notifies only when the crossing state changes; state files
+  cap `last_result` at 512 B and structured data at 1 KiB.
+* Retry policy used only for transient Agent timeouts; no retry for capability
+  side effects.
+
+### Device verification of the corrective audit
+
+* No format/repair line on boot; `/fatfs` mounted with 2.8 MB free.
+* Reminder success, agent task success (`OK`, 1 iteration, 616/3 tokens).
+* `max_output_tokens=8` was honored (provider stopped at 8 completion tokens and
+  the truncated response failed with "incomplete and produced no final text").
+* Duplicate Run Now returned 409; cancel during interactive wait produced
+  `cancelled before start`.
+* Draft create → confirm succeeded; second confirmation returned 404 after the
+  draft was consumed; cancel path works.
+* Invalid cron, invalid time and a past `once` were rejected before saving.
+* Deterministic `get_system_info` succeeded; `files_list` was rejected by the
+  allowlist.
+* Web UI bundle rebuilt and embedded (189 565 B gzip).
+* Misfire `run_once`: code and scheduler downtime counting are present, but the
+  on-device boot test did not produce a `misfire-` execution; treat this path as
+  **experimental/unverified** until it is rechecked.
 
 ## Limitations
 

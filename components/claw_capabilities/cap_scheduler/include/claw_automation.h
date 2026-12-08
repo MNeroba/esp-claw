@@ -221,16 +221,18 @@ esp_err_t claw_automation_dispatch(const char *automation_id, const char *event_
 /* Natural-language draft flow (used by the `automation_draft` capability). */
 esp_err_t claw_automation_create_draft(const char *draft_json,
                                        const char *instruction,
-                                       const char *chat_id,
+                                       const char *owner,
                                        char *out_draft_id,
                                        size_t out_draft_id_size,
                                        char *out_summary,
                                        size_t out_summary_size);
 esp_err_t claw_automation_confirm_draft(const char *draft_id,
+                                        const char *owner,
                                         char *out_id,
                                         size_t out_id_size);
-esp_err_t claw_automation_discard_draft(const char *draft_id);
+esp_err_t claw_automation_discard_draft(const char *draft_id, const char *owner);
 esp_err_t claw_automation_get_draft(const char *draft_id, char **out_json);
+esp_err_t claw_automation_list_drafts_json(const char *owner, char **out_json);
 
 /** Convert a definition to/from JSON (used by the HTTP API and drafts). */
 esp_err_t claw_automation_def_from_json(cJSON *root, claw_automation_def_t *out);

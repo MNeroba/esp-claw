@@ -731,7 +731,12 @@ static esp_err_t build_chat_body(const anthropic_backend_ctx_t *ctx,
     }
 
     cJSON_AddStringToObject(body, "model", ctx->model);
-    cJSON_AddNumberToObject(body, "max_tokens", ctx->max_tokens);
+    uint32_t max_tokens = ctx->max_tokens;
+
+    if (request->max_output_tokens && request->max_output_tokens < max_tokens) {
+        max_tokens = request->max_output_tokens;
+    }
+    cJSON_AddNumberToObject(body, "max_tokens", max_tokens);
     cJSON_AddStringToObject(body, "system", request->system_prompt ? request->system_prompt : "");
 
     messages = convert_messages_to_anthropic(request->messages);
@@ -934,7 +939,8 @@ static esp_err_t anthropic_infer_media(void *backend_ctx,
     }
 
     cJSON_AddStringToObject(body, "model", ctx->model);
-    cJSON_AddNumberToObject(body, "max_tokens", ctx->max_tokens);
+    uint32_t max_tokens = ctx->max_tokens;
+    cJSON_AddNumberToObject(body, "max_tokens", max_tokens);
     cJSON_AddStringToObject(body, "system", request->system_prompt ? request->system_prompt : "");
 
     cJSON_AddStringToObject(user_msg, "role", "user");

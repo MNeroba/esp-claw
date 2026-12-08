@@ -505,9 +505,14 @@ static esp_err_t build_responses_body(const openai_responses_backend_ctx_t *ctx,
     }
     cJSON_AddStringToObject(body, "model", ctx->model);
     cJSON_AddStringToObject(body, "instructions", request->system_prompt);
+    uint32_t max_tokens = ctx->max_tokens;
+
+    if (request->max_output_tokens && request->max_output_tokens < max_tokens) {
+        max_tokens = request->max_output_tokens;
+    }
     cJSON_AddNumberToObject(body,
                             CLAW_LLM_BACKEND_OPENAI_RESPONSES_MAX_TOKENS_FIELD,
-                            ctx->max_tokens);
+                            max_tokens);
     cJSON_AddBoolToObject(body, "store", false);
     cJSON_AddStringToObject(reasoning, "effort", ctx->reasoning_effort);
     cJSON_AddStringToObject(reasoning, "context", "current_turn");

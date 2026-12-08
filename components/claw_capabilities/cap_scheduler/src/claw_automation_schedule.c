@@ -48,24 +48,30 @@ esp_err_t claw_automation_build_scheduler_item(const claw_automation_def_t *def,
     int hour = 0;
     int minute = 0;
 
-    if (!def || !out || !def->id[0]) {
+    if (!def || !out) {
         return ESP_ERR_INVALID_ARG;
     }
     memset(out, 0, sizeof(*out));
-    snprintf(out->id, sizeof(out->id), "auto_%s", def->id);
+    if (def->id[0]) {
+        snprintf(out->id, sizeof(out->id), "auto_%s", def->id);
+    } else {
+        strlcpy(out->id, "automation_preview", sizeof(out->id));
+    }
     out->enabled = def->enabled && !def->paused;
     out->start_at_ms = def->start_at_ms;
     out->end_at_ms = def->end_at_ms;
     out->max_runs = def->max_runs;
     strlcpy(out->event_type, "automation_run", sizeof(out->event_type));
-    strlcpy(out->event_key, def->id, sizeof(out->event_key));
+    strlcpy(out->event_key, def->id[0] ? def->id : "preview", sizeof(out->event_key));
     strlcpy(out->source_channel, "automation", sizeof(out->source_channel));
     strlcpy(out->chat_id, def->chat_id, sizeof(out->chat_id));
     strlcpy(out->content_type, "text", sizeof(out->content_type));
     strlcpy(out->session_policy, "trigger", sizeof(out->session_policy));
     strlcpy(out->text, def->name, sizeof(out->text));
-    snprintf(out->payload_json, sizeof(out->payload_json),
-             "{\"automation_id\":\"%s\"}", def->id);
+    if (def->id[0]) {
+        snprintf(out->payload_json, sizeof(out->payload_json),
+                 "{\"automation_id\":\"%s\"}", def->id);
+    }
 
     switch (def->schedule_kind) {
     case CLAW_AUTOMATION_SCHEDULE_ONCE:
@@ -133,6 +139,8 @@ esp_err_t claw_automation_preview_ms(const claw_automation_def_t *def,
     if (err != ESP_OK) {
         return err;
     }
+    /* Preview is independent of the current enabled/paused state. */
+    item.enabled = true;
     int64_t now_ms = (int64_t)time(NULL) * 1000LL;
 
     return cap_scheduler_preview_next(&item, now_ms, count, out_ms, out_count);
@@ -150,6 +158,11 @@ esp_err_t claw_automation_validate_def(const claw_automation_def_t *def,
     if (!def->name[0]) {
         snprintf(err, err_size, "name is required");
         return ESP_ERR_INVALID_ARG;
+    }
+    if (def->schedule_kind != CLAW_AUTOMATION_SCHEDULE_INTERVAL &&
+            time(NULL) < 1735689600) {
+        snprintf(err, err_size, "system time is not valid yet; calendar schedules are disabled");
+        return ESP_ERR_INVALID_STATE;
     }
     if (strlen(def->name) >= sizeof(def->name) ||
             strlen(def->description) >= sizeof(def->description)) {
@@ -187,21 +200,25 @@ esp_err_t claw_automation_validate_def(const claw_automation_def_t *def,
         snprintf(err, err_size, "capability is required");
         return ESP_ERR_INVALID_ARG;
     }
-    /* Deterministic tasks run without the LLM authorizer, so reject
-     * side-effect capabilities at definition time. */
+    /* Deterministic tasks run without the LLM authorizer: only the explicit
+     * read-only allowlist is accepted. */
     if (def->capability[0]) {
-        static const char *const denied[] = {
-            "system", "restart", "reboot", "files_", "memory_store", "memory_forget",
-            "scheduler_", "router_", "lua_", "skill_", "app_", "mcp_", "wifi_",
-            "config", "automation_",
+        static const char *const allowed[] = {
+            "web_search", "memory_list", "get_system_info", "time_now",
+            "inspect_image",
         };
+        bool ok = false;
 
-        for (size_t i = 0; i < sizeof(denied) / sizeof(denied[0]); i++) {
-            if (strncmp(def->capability, denied[i], strlen(denied[i])) == 0) {
-                snprintf(err, err_size, "capability '%s' is not allowed for automation",
-                         def->capability);
-                return ESP_ERR_INVALID_ARG;
+        for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
+            if (strcmp(def->capability, allowed[i]) == 0) {
+                ok = true;
+                break;
             }
+        }
+        if (!ok) {
+            snprintf(err, err_size, "capability '%s' is not in the automation allowlist",
+                     def->capability);
+            return ESP_ERR_INVALID_ARG;
         }
     }
     switch (def->schedule_kind) {
@@ -259,8 +276,13 @@ esp_err_t claw_automation_validate_def(const claw_automation_def_t *def,
         return ESP_ERR_INVALID_ARG;
     }
     int64_t preview[1];
+    size_t preview_count = 0;
+    esp_err_t preview_err = claw_automation_preview_ms(def, 1, preview, &preview_count);
 
-    (void)cap_scheduler_preview_next(&item, (int64_t)time(NULL) * 1000LL, 1, preview, NULL);
+    if (preview_err != ESP_OK || preview_count == 0) {
+        snprintf(err, err_size, "schedule has no valid next run");
+        return ESP_ERR_INVALID_ARG;
+    }
     return ESP_OK;
 }
 

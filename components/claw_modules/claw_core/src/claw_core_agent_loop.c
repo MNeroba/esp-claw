@@ -335,6 +335,31 @@ void claw_core_agent_loop_task(void *arg)
                 }
             }
 
+            if (request.view.max_iterations > 0 && iteration >= request.view.max_iterations) {
+                response.view.error_message = claw_utils_string_dup(
+                    "automation iteration limit reached");
+                err = ESP_ERR_INVALID_STATE;
+                goto finish_request;
+            }
+            uint32_t effective_max_output = request.view.max_output_tokens;
+
+            if (request.view.token_budget > 0) {
+                uint64_t used = (uint64_t)response.view.prompt_tokens +
+                                response.view.completion_tokens;
+                uint64_t remaining = used < request.view.token_budget ?
+                                     request.view.token_budget - used : 0;
+
+                if (remaining == 0) {
+                    response.view.error_message = claw_utils_string_dup(
+                        "automation token budget exhausted");
+                    err = ESP_ERR_INVALID_STATE;
+                    goto finish_request;
+                }
+                if (effective_max_output == 0 || effective_max_output > remaining) {
+                    effective_max_output = remaining > UINT32_MAX ? UINT32_MAX :
+                                           (uint32_t)remaining;
+                }
+            }
             claw_core_control_set_phase(core, CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP);
             if (claw_llm_profile_is_enabled()) {
                 /* Only the sizes known in this scope are noted here; the sample
@@ -357,6 +382,7 @@ void claw_core_agent_loop_task(void *arg)
                                               request.view.session_id,
                                               messages,
                                               tools_json,
+                                              effective_max_output,
                                               &llm_response,
                                               &response.view.error_message);
             if (err != ESP_OK) {
@@ -387,6 +413,17 @@ void claw_core_agent_loop_task(void *arg)
             if (llm_response.has_usage) {
                 response.view.prompt_tokens += llm_response.prompt_tokens;
                 response.view.completion_tokens += llm_response.completion_tokens;
+            } else {
+                /* Providers may omit usage. Estimate conservatively instead of
+                 * treating the run as free, so a token budget still limits it. */
+                response.view.usage_estimated = true;
+                uint32_t calls = (uint32_t)cJSON_GetArraySize(messages);
+
+                response.view.prompt_tokens += 256U + calls * 64U;
+                response.view.completion_tokens +=
+                    (uint32_t)((strlen(llm_response.text ? llm_response.text : "") +
+                                strlen(llm_response.reasoning_content ?
+                                       llm_response.reasoning_content : "") + 3) / 4);
             }
             if (request.view.token_budget > 0) {
                 uint64_t used = (uint64_t)response.view.prompt_tokens +
@@ -462,6 +499,14 @@ void claw_core_agent_loop_task(void *arg)
                                                  &response.view);
                 err = ESP_OK;
                 break;
+            }
+
+            if (request.view.max_tool_calls > 0 &&
+                    response.view.tool_calls > request.view.max_tool_calls) {
+                response.view.error_message = claw_utils_string_dup(
+                    "automation tool call limit reached");
+                err = ESP_ERR_INVALID_STATE;
+                goto finish_request;
             }
 
             if (!tool_calls_are_valid(&llm_response)) {

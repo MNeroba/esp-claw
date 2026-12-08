@@ -84,3 +84,39 @@ replace, explicit state-directory creation.
 - Use `retries` for explicitly transient, safe operations.
 - Per-task tool allowlists with explicit user permission.
 - Optional timezone database for arbitrary zones.
+
+## Corrective audit (a0753454)
+
+Implemented:
+
+- removed automatic DATA formatting and boot repair (`format_if_mount_failed=false`);
+- low-space warning, managed temp cleanup, retention pressure mode;
+- draft UAF fix, owner/TTL/atomic claim, no LLM activation paths, full instruction
+  preview, Web Chat confirmation cards;
+- journaled writes with boot recovery;
+- atomic create/update revision + scheduler sync rollback;
+- atomic queue reservation, active slot held through Agent Core completion,
+  cancellation during interactive wait, queued-cancel metadata;
+- monotonic deadlines/durations;
+- Agent Loop iteration/tool limits, per-request `max_output_tokens`, remaining
+  budget, usage estimation;
+- explicit capability allowlist, per-automation tool list, hard denial of
+  self-modification namespaces;
+- retries for transient Agent timeouts, delivery retry without agent rerun,
+  separated execution/delivery status, `notified` only on success;
+- threshold state vs hash monitoring, baseline/state size caps;
+- Web UI: draft confirmation in Web Chat, capability select, storage/scheduler
+  warnings, real delivery status, timezone notes.
+
+Verified on device: build/flash (3 263 104 B), no format on boot, reminder/agent
+success, output cap, duplicate 409, cancel, draft confirm/single-use, cron/time
+validation, capability allowlist, Web UI embedded.
+
+Not verified / known:
+
+- `misfire: run_once` did not produce a catch-up run in the boot regression;
+  scheduler downtime counting was added, but the path remains experimental.
+- Resolution of the state directory contains residual FATFS entries with invalid
+  names from an old crash; they are skipped, not deleted.
+- `max_output_tokens=8` legitimately produced an incomplete response and a failed
+  execution; larger caps should be used for real tasks.

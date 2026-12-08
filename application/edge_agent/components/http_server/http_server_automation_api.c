@@ -476,6 +476,119 @@ static esp_err_t automation_preview_handler(httpd_req_t *req)
     return automation_send_json(req, response);
 }
 
+static esp_err_t automation_drafts_handler(httpd_req_t *req)
+{
+    if (!http_server_auth_require(req)) {
+        return ESP_OK;
+    }
+    char *json = NULL;
+    esp_err_t err = claw_automation_list_drafts_json("web", &json);
+
+    if (err != ESP_OK) {
+        return automation_error(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                "Could not list drafts");
+    }
+    cJSON *array = cJSON_Parse(json);
+
+    free(json);
+    if (!cJSON_IsArray(array)) {
+        cJSON_Delete(array);
+        return automation_error(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Invalid drafts");
+    }
+    cJSON *root = cJSON_CreateObject();
+
+    if (!root) {
+        cJSON_Delete(array);
+        return automation_error(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+    }
+    cJSON_AddItemToObject(root, "items", array);
+    return automation_send_json(req, root);
+}
+
+static esp_err_t automation_draft_create_handler(httpd_req_t *req)
+{
+    if (!http_server_auth_require(req)) {
+        return ESP_OK;
+    }
+    cJSON *root = NULL;
+
+    if (automation_read_body(req, &root) != ESP_OK) {
+        return automation_error(req, HTTPD_400_BAD_REQUEST, "Invalid JSON body");
+    }
+    cJSON *def_json = cJSON_GetObjectItem(root, "definition");
+
+    if (!cJSON_IsObject(def_json)) {
+        def_json = root;
+    }
+    char *def_text = cJSON_PrintUnformatted(def_json);
+    const char *instruction = cJSON_GetStringValue(
+                                  cJSON_GetObjectItem(root, "instruction"));
+    char draft_id[32] = {0};
+    char summary[768] = {0};
+    esp_err_t err = def_text ? claw_automation_create_draft(def_text,
+                                                          instruction ? instruction : "",
+                                                          "web", draft_id,
+                                                          sizeof(draft_id),
+                                                          summary, sizeof(summary)) :
+                      ESP_ERR_NO_MEM;
+
+    free(def_text);
+    cJSON_Delete(root);
+    cJSON *response = cJSON_CreateObject();
+
+    if (!response) {
+        return automation_error(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+    }
+    cJSON_AddBoolToObject(response, "ok", err == ESP_OK);
+    if (err == ESP_OK) {
+        cJSON_AddStringToObject(response, "draft_id", draft_id);
+        cJSON_AddStringToObject(response, "summary", summary);
+    } else {
+        cJSON_AddStringToObject(response, "error", esp_err_to_name(err));
+        httpd_resp_set_status(req, "400 Bad Request");
+    }
+    return automation_send_json(req, response);
+}
+
+static esp_err_t automation_draft_action_handler(httpd_req_t *req)
+{
+    if (!http_server_auth_require(req)) {
+        return ESP_OK;
+    }
+    cJSON *root = NULL;
+
+    if (automation_read_body(req, &root) != ESP_OK) {
+        return automation_error(req, HTTPD_400_BAD_REQUEST, "Invalid JSON body");
+    }
+    const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(root, "id"));
+    const char *action = cJSON_GetStringValue(cJSON_GetObjectItem(root, "action"));
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    char created[CLAW_AUTOMATION_ID_LEN] = {0};
+
+    if (id && action && strcmp(action, "confirm") == 0) {
+        err = claw_automation_confirm_draft(id, "web", created, sizeof(created));
+    } else if (id && action && strcmp(action, "cancel") == 0) {
+        err = claw_automation_discard_draft(id, "web");
+    }
+    cJSON_Delete(root);
+    cJSON *response = cJSON_CreateObject();
+
+    if (!response) {
+        return automation_error(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+    }
+    cJSON_AddBoolToObject(response, "ok", err == ESP_OK);
+    if (err != ESP_OK) {
+        cJSON_AddStringToObject(response, "error", esp_err_to_name(err));
+        httpd_resp_set_status(req, err == ESP_ERR_NOT_FOUND ? "404 Not Found" :
+                              err == ESP_ERR_INVALID_STATE ? "409 Conflict" :
+                              "400 Bad Request");
+    }
+    if (created[0]) {
+        cJSON_AddStringToObject(response, "id", created);
+    }
+    return automation_send_json(req, response);
+}
+
 static esp_err_t automation_summary_handler(httpd_req_t *req)
 {
     if (!http_server_auth_require(req)) {
@@ -615,6 +728,12 @@ esp_err_t http_server_register_automation_routes(httpd_handle_t server)
           .handler = automation_execution_handler },
         { .uri = "/api/automations/preview", .method = HTTP_POST,
           .handler = automation_preview_handler },
+        { .uri = "/api/automations/drafts", .method = HTTP_GET,
+          .handler = automation_drafts_handler },
+        { .uri = "/api/automations/drafts", .method = HTTP_POST,
+          .handler = automation_draft_create_handler },
+        { .uri = "/api/automations/drafts/action", .method = HTTP_POST,
+          .handler = automation_draft_action_handler },
         { .uri = "/api/automations/summary", .method = HTTP_GET,
           .handler = automation_summary_handler },
         { .uri = "/api/automations/settings", .method = HTTP_GET,

@@ -1,12 +1,32 @@
 import { DropdownMenu } from '@kobalte/core/dropdown-menu';
-import { For, Show, createEffect, createSignal, onMount, type Component } from 'solid-js';
+import { For, Show, createEffect, createSignal, onCleanup, onMount, type Component } from 'solid-js';
 import { ChevronDown, ImagePlus, LoaderCircle, MessageSquare, MoreHorizontal, PanelLeft, Plus, SendHorizontal, X } from 'lucide-solid';
-import { createFolder, uploadFile, type WebImSession } from '../api/client';
+import {
+  createFolder,
+  fetchAutomationDrafts,
+  runAutomationDraftAction,
+  uploadFile,
+  type AutomationDraft,
+  type WebImSession,
+} from '../api/client';
 import { createWebChat } from '../state/webim';
-import { t } from '../i18n';
+import { t, tf } from '../i18n';
+import {
+  automationDraftActionErrorText,
+  isDraftGone,
+} from '../utils/automations';
+import { requestAutomationsRefresh } from '../state/automations';
+import { pushToast } from '../state/toast';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
 import { MarkdownMessage, loadMarkdownRuntime } from '../components/webim/MarkdownMessage';
+import {
+  AutomationDraftCards,
+  type DraftFeedback,
+} from '../components/automations/AutomationDraftCards';
+
+/** Pending natural-language automation drafts are polled while chat is open. */
+const DRAFT_POLL_MS = 5000;
 
 export const WebImPage: Component = () => {
   const chat = createWebChat();
@@ -19,6 +39,13 @@ export const WebImPage: Component = () => {
   const [saving, setSaving] = createSignal(false);
   const [uploading, setUploading] = createSignal(false);
   const [newMessages, setNewMessages] = createSignal(false);
+  const [drafts, setDrafts] = createSignal<AutomationDraft[]>([]);
+  const [draftBusyId, setDraftBusyId] = createSignal<string | null>(null);
+  const [draftFeedback, setDraftFeedback] = createSignal<Record<string, DraftFeedback>>({});
+  let draftTimer: number | undefined;
+  let draftBusy = false;
+  let draftRefreshPending = false;
+  let draftDisposed = false;
   let messagesEl: HTMLDivElement | undefined, inputEl: HTMLTextAreaElement | undefined, fileEl: HTMLInputElement | undefined;
   let renderedSession = '', renderedCount = 0;
   const label = (s?: WebImSession) => s?.title || (s?.source && s.source !== 'web' ? `${s.source} · ${s.alias}` : t('chatNew') as string);
@@ -50,9 +77,106 @@ export const WebImPage: Component = () => {
     catch (e) { setActionError((e as Error).message); }
     finally { setUploading(false); target.value = ''; }
   };
+
+  /** Poll pending drafts; a failure is silent so an older firmware without the
+   *  endpoint never disturbs the chat. */
+  const loadDrafts = async () => {
+    if (draftDisposed) return;
+    if (draftBusy) {
+      draftRefreshPending = true;
+      return;
+    }
+    draftBusy = true;
+    try {
+      const items = await fetchAutomationDrafts();
+      if (draftDisposed) return;
+      // The device already drops expired drafts; comparing expires_ms with the
+      // browser clock would be wrong when the two clocks differ. Keep existing
+      // objects for unchanged ids so polling does not rebuild the cards (and
+      // reset the instruction scroll position) every 5 seconds.
+      setDrafts((prev) => {
+        const byId = new Map(prev.map((draft) => [draft.id, draft]));
+        const next = items.map((item) => byId.get(item.id) ?? item);
+        if (next.length === prev.length && next.every((item, index) => item === prev[index])) {
+          return prev;
+        }
+        return next;
+      });
+    } catch {
+      /* Keep the current cards; the next poll retries. */
+    } finally {
+      draftBusy = false;
+      if (draftRefreshPending && !draftDisposed) {
+        draftRefreshPending = false;
+        void loadDrafts();
+      }
+    }
+  };
+
+  const sendMessage = async (retry = false) => {
+    bottom();
+    await chat.send(retry);
+    // A send may have produced a new draft; refresh immediately.
+    await loadDrafts();
+  };
+
+  const actOnDraft = async (draft: AutomationDraft, action: 'confirm' | 'cancel') => {
+    if (draftBusyId()) return;
+    setDraftBusyId(draft.id);
+    setDraftFeedback((prev) => {
+      const next = { ...prev };
+      delete next[draft.id];
+      return next;
+    });
+    try {
+      const response = await runAutomationDraftAction(draft.id, action);
+      setDrafts((prev) => prev.filter((item) => item.id !== draft.id));
+      const name = draft.def.name?.trim() || draft.id;
+      pushToast(
+        action === 'confirm'
+          ? tf('automationsDraftConfirmed', { name, id: response.id ?? '—' })
+          : tf('automationsDraftCancelled', { name }),
+        'success',
+        4500,
+      );
+      requestAutomationsRefresh();
+      void loadDrafts();
+    } catch (error) {
+      const message = automationDraftActionErrorText(
+        error,
+        t('automationsRequestFailed') as string,
+      );
+      setDraftFeedback((prev) => ({
+        ...prev,
+        [draft.id]: { kind: 'error', text: message },
+      }));
+      pushToast(message, 'error', 6000);
+      if (isDraftGone(error)) {
+        // Expired or already used: the card can no longer be actioned.
+        setDrafts((prev) => prev.filter((item) => item.id !== draft.id));
+        requestAutomationsRefresh();
+      }
+    } finally {
+      setDraftBusyId(null);
+    }
+  };
+
   onMount(() => {
     if (window.innerWidth < 768) setSidebar(false);
     void chat.start();
+    void loadDrafts();
+    draftTimer = window.setInterval(() => {
+      if (!document.hidden) void loadDrafts();
+    }, DRAFT_POLL_MS);
+    const onVisibility = () => {
+      if (!document.hidden) void loadDrafts();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    onCleanup(() => {
+      draftDisposed = true;
+      if (draftTimer !== undefined) window.clearInterval(draftTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    });
     void loadMarkdownRuntime().then(() => setMarkdown(true)).catch(() => { /* Plain text remains available offline. */ });
   });
   createEffect(() => {
@@ -126,23 +250,34 @@ export const WebImPage: Component = () => {
             <For each={chat.thread().messages}>{message => <article class={`min-w-0 text-[0.9rem] leading-7 ${message.role === 'user' ? 'max-w-[88%] self-end rounded-2xl bg-white/7 px-4 py-2.5' : 'w-full self-start'}`} data-role={message.role}>
               <MarkdownMessage preview={markdown()} text={message.text} />
             </article>}</For>
-            <Show when={pending()}><div class="rounded-lg border border-[var(--color-border-subtle)] px-3 py-2 text-xs text-[var(--color-text-muted)]"><span>{pending()?.state === 'sending' ? t('chatSending') : pending()?.state === 'accepted' ? t('chatAccepted') : t('chatUnknown')}</span><Show when={pending()?.state === 'failed'}><Button size="xs" variant="ghost" onClick={() => void chat.send(true)} disabled={!canSend()}>{t('chatRetry')}</Button></Show></div></Show>
+            <Show when={pending()}><div class="rounded-lg border border-[var(--color-border-subtle)] px-3 py-2 text-xs text-[var(--color-text-muted)]"><span>{pending()?.state === 'sending' ? t('chatSending') : pending()?.state === 'accepted' ? t('chatAccepted') : t('chatUnknown')}</span><Show when={pending()?.state === 'failed'}><Button size="xs" variant="ghost" onClick={() => void sendMessage(true)} disabled={!canSend()}>{t('chatRetry')}</Button></Show></div></Show>
             <Show when={repliesToSource() && chat.thread().delivery === 'failed'}><p role="alert" class="text-xs text-amber-400">{t('chatDeliveryFailed')}</p></Show>
             <Show when={running()}><div class="flex items-center gap-2 text-xs text-[var(--color-text-muted)]"><LoaderCircle size={14} class="animate-spin" />{chat.thread().run === 'queued' ? t('chatQueued') : t('chatRunning')}</div></Show>
             <Show when={chat.thread().error || actionError() || chat.error()}><div role="alert" class="rounded-lg bg-red-400/8 px-3 py-2 text-xs text-red-300">{chat.thread().error || actionError() || chat.error()}<Button variant="ghost" size="xs" onClick={() => void chat.refresh()}>{t('chatRetry')}</Button></div></Show>
           </div>
         </div>
         <Show when={newMessages()}><Button variant="secondary" size="sm" class="mx-auto mb-2" onClick={bottom}><ChevronDown size={14} />{t('chatNewMessages')}</Button></Show>
+        <Show when={drafts().length > 0}>
+          <div class="mx-auto w-full max-w-[824px] shrink-0 px-4 pb-2 sm:px-8">
+            <AutomationDraftCards
+              drafts={drafts()}
+              busyId={draftBusyId()}
+              feedback={draftFeedback()}
+              onConfirm={(draft) => void actOnDraft(draft, 'confirm')}
+              onCancel={(draft) => void actOnDraft(draft, 'cancel')}
+            />
+          </div>
+        </Show>
         <div class="mx-auto w-full max-w-[824px] px-4 pb-4 sm:px-8">
           <div class="mb-2 truncate text-[0.7rem] text-[var(--color-text-muted)]">{repliesToSource() ? `${t('chatReplyTo')} ${chat.session()!.reply_channel} · ${chat.session()!.chat_id}` : chat.session()?.source && chat.session()!.source !== 'web' ? t('chatDeviceLocal') : t('chatLocal')}</div>
           <Show when={chat.session() && !chat.session()!.can_send}><p class="text-xs text-amber-400">{t('chatUnavailable')}</p></Show>
           <div class="rounded-xl border border-[var(--color-border-strong)] bg-white/3 p-3 focus-within:border-[var(--color-accent)]">
-            <textarea ref={inputEl} aria-label={t('webimPlaceholder')} class="block min-h-16 w-full resize-none border-0 bg-transparent text-sm leading-6 outline-none" placeholder={t('webimPlaceholder')} value={chat.thread().draft} onInput={e => chat.draft(e.currentTarget.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (canSend()) { bottom(); void chat.send(); } } }} />
+            <textarea ref={inputEl} aria-label={t('webimPlaceholder')} class="block min-h-16 w-full resize-none border-0 bg-transparent text-sm leading-6 outline-none" placeholder={t('webimPlaceholder')} value={chat.thread().draft} onInput={e => chat.draft(e.currentTarget.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (canSend()) { void sendMessage(); } } }} />
             <Show when={chat.thread().files.length}><div class="mb-2 flex flex-wrap gap-2"><For each={chat.thread().files}>{file => <span class="flex items-center gap-1 rounded bg-white/5 px-2 py-1 text-xs">{file.split('/').pop()}<button aria-label={t('chatAttachRemove')} onClick={() => chat.files(chat.active(), chat.thread().files.filter(p => p !== file))}><X size={12} /></button></span>}</For></div></Show>
             <div class="flex items-center justify-between">
               <input ref={fileEl} type="file" accept="image/*" class="hidden" onChange={e => void upload(e)} />
               <Button variant="ghost" size="xs" aria-label={t('webimAttach')} disabled={uploading() || chat.thread().files.length >= 4} onClick={() => fileEl?.click()}><Show when={uploading()} fallback={<ImagePlus size={18} />}><LoaderCircle size={18} class="animate-spin" /></Show></Button>
-              <Button variant="primary" size="sm" aria-label={t('webimSend')} disabled={!canSend() || (!chat.thread().draft.trim() && !chat.thread().files.length)} onClick={() => { bottom(); void chat.send(); }}><SendHorizontal size={17} />{t('webimSend')}</Button>
+              <Button variant="primary" size="sm" aria-label={t('webimSend')} disabled={!canSend() || (!chat.thread().draft.trim() && !chat.thread().files.length)} onClick={() => void sendMessage()}><SendHorizontal size={17} />{t('webimSend')}</Button>
             </div>
           </div>
         </div>

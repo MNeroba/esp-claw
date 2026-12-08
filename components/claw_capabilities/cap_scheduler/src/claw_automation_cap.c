@@ -372,9 +372,14 @@ static esp_err_t execute_draft(const char *input_json,
     if (!def_json) {
         return ESP_ERR_NO_MEM;
     }
+    const char *owner = "web";
+
+    if (ctx && ctx->channel && strcmp(ctx->channel, "telegram") == 0) {
+        owner = ctx->chat_id ? ctx->chat_id : "";
+    }
     esp_err_t err = claw_automation_create_draft(def_json,
                                                  instruction ? instruction : "",
-                                                 ctx && ctx->chat_id ? ctx->chat_id : "",
+                                                 owner,
                                                  draft_id, sizeof(draft_id),
                                                  summary, sizeof(summary));
 
@@ -419,7 +424,9 @@ static esp_err_t execute_confirm(const char *input_json,
     const char *draft_id = cJSON_GetStringValue(
                                cJSON_GetObjectItem(root, "draft_id"));
     char id[CLAW_AUTOMATION_ID_LEN] = {0};
-    esp_err_t err = draft_id ? claw_automation_confirm_draft(draft_id, id, sizeof(id)) :
+    const char *owner = ctx && ctx->chat_id ? ctx->chat_id : "";
+    esp_err_t err = draft_id ? claw_automation_confirm_draft(draft_id, owner, id,
+                                                          sizeof(id)) :
                       ESP_ERR_INVALID_ARG;
 
     cJSON_Delete(root);
@@ -458,7 +465,7 @@ static const claw_cap_descriptor_t s_automation_descriptors[] = {
         .family = "automation",
         .description = "Create an autonomous automation (reminder/agent_task/monitoring/capability_task).",
         .kind = CLAW_CAP_KIND_HYBRID,
-        .cap_flags = CLAW_CAP_FLAG_CALLABLE_BY_LLM,
+        .cap_flags = 0,
         .input_schema_json = "{\"type\":\"object\",\"properties\":{\"definition\":{\"type\":\"object\"},\"instruction\":{\"type\":\"string\"}},\"required\":[\"definition\"]}",
         .execute = execute_create,
     },
@@ -468,7 +475,7 @@ static const claw_cap_descriptor_t s_automation_descriptors[] = {
         .family = "automation",
         .description = "Update an automation definition; use revision for conflict detection.",
         .kind = CLAW_CAP_KIND_HYBRID,
-        .cap_flags = CLAW_CAP_FLAG_CALLABLE_BY_LLM,
+        .cap_flags = 0,
         .input_schema_json = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"definition\":{\"type\":\"object\"},\"instruction\":{\"type\":\"string\"},\"revision\":{\"type\":\"integer\"}},\"required\":[\"id\",\"definition\"]}",
         .execute = execute_update,
     },
@@ -478,7 +485,7 @@ static const claw_cap_descriptor_t s_automation_descriptors[] = {
         .family = "automation",
         .description = "Delete an automation and its scheduler entry.",
         .kind = CLAW_CAP_KIND_HYBRID,
-        .cap_flags = CLAW_CAP_FLAG_CALLABLE_BY_LLM,
+        .cap_flags = 0,
         .input_schema_json = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}",
         .execute = execute_delete,
     },
@@ -488,7 +495,7 @@ static const claw_cap_descriptor_t s_automation_descriptors[] = {
         .family = "automation",
         .description = "Queue an immediate execution and return its execution id.",
         .kind = CLAW_CAP_KIND_HYBRID,
-        .cap_flags = CLAW_CAP_FLAG_CALLABLE_BY_LLM,
+        .cap_flags = 0,
         .input_schema_json = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}",
         .execute = execute_run,
     },
@@ -498,7 +505,7 @@ static const claw_cap_descriptor_t s_automation_descriptors[] = {
         .family = "automation",
         .description = "Cancel a queued or running automation execution.",
         .kind = CLAW_CAP_KIND_HYBRID,
-        .cap_flags = CLAW_CAP_FLAG_CALLABLE_BY_LLM,
+        .cap_flags = 0,
         .input_schema_json = "{\"type\":\"object\",\"properties\":{\"execution_id\":{\"type\":\"string\"}},\"required\":[\"execution_id\"]}",
         .execute = execute_cancel,
     },
@@ -538,7 +545,7 @@ static const claw_cap_descriptor_t s_automation_descriptors[] = {
         .family = "automation",
         .description = "Activate a previously prepared automation draft after user confirmation.",
         .kind = CLAW_CAP_KIND_HYBRID,
-        .cap_flags = CLAW_CAP_FLAG_CALLABLE_BY_LLM,
+        .cap_flags = 0,
         .input_schema_json = "{\"type\":\"object\",\"properties\":{\"draft_id\":{\"type\":\"string\"}},\"required\":[\"draft_id\"]}",
         .execute = execute_confirm,
     },

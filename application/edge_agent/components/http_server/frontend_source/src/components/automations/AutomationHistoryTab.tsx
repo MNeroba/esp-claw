@@ -20,7 +20,6 @@ import {
 import { t, tf } from '../../i18n';
 import {
   automationErrorText,
-  deliveryStateLabel,
   executionStateLabel,
   formatDateTimeMs,
   isActiveExecution,
@@ -30,7 +29,12 @@ import { formatCount, formatDuration } from '../../utils/format';
 import { Banner } from '../ui/Banner';
 import { Button } from '../ui/Button';
 import { AutomationExecutionDetailModal } from './AutomationExecutionDetailModal';
-import { EmptyState, ExecutionStateBadge } from './shared';
+import {
+  DeliveryBadge,
+  EmptyState,
+  ExecutionStateBadge,
+  NotifiedBadge,
+} from './shared';
 
 const PAGE_SIZE = 20;
 const HISTORY_POLL_MS = 5000;
@@ -60,12 +64,7 @@ const EXECUTION_STATES: AutomationExecutionState[] = [
   'cancelled',
   'skipped',
   'interrupted',
-  'delivery_failed',
 ];
-
-function deliveryText(value: string): string {
-  return deliveryStateLabel(value);
-}
 
 export const AutomationHistoryTab: Component<HistoryTabProps> = (props) => {
   const [filterId, setFilterId] = createSignal('all');
@@ -374,8 +373,11 @@ export const AutomationHistoryTab: Component<HistoryTabProps> = (props) => {
                             {execution.summary || '—'}
                           </span>
                         </td>
-                        <td class="px-3 py-2.5 text-[0.78rem] text-[var(--color-text-secondary)]">
-                          {deliveryText(execution.delivery)}
+                        <td class="px-3 py-2.5">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <DeliveryBadge state={execution.delivery} />
+                            <NotifiedBadge notified={execution.notified} />
+                          </div>
                         </td>
                         <td class="px-3 py-2.5">
                           <span
@@ -466,7 +468,10 @@ export const AutomationHistoryTab: Component<HistoryTabProps> = (props) => {
                       </p>
                     </Show>
                     <div class="mt-2 flex items-center justify-between gap-2 border-t border-[var(--color-border-subtle)] pt-2 text-[0.72rem] text-[var(--color-text-muted)]">
-                      <span>{deliveryText(execution.delivery)}</span>
+                      <span class="flex flex-wrap items-center gap-1.5">
+                        <DeliveryBadge state={execution.delivery} />
+                        <NotifiedBadge notified={execution.notified} />
+                      </span>
                       <span class="tabular-nums">{t('automationsHistoryOpenDetails')}</span>
                     </div>
                   </button>

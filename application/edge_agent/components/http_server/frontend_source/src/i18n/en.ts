@@ -802,14 +802,27 @@ export const en = {
   automationsEditorSectionDelivery: 'Delivery',
   automationsEditorSectionLimits: 'Execution limits',
   automationsEditorSectionAdvanced: 'Advanced',
-  automationsLimitsHint: 'Use 0 for an unlimited value where allowed. Timeout and token budget are required.',
+  automationsLimitsHint:
+    'Timeout and token budget are required. Max output tokens is applied to each LLM request; 0 uses the device default. Max tool calls, iterations and retries limit one run.',
   automationsFieldName: 'Name',
   automationsFieldDescription: 'Description',
   automationsFieldType: 'Type',
   automationsFieldInstruction: 'Instruction',
   automationsFieldInstructionHint: 'What the agent should do, or the reminder text to deliver.',
   automationsFieldCapability: 'Capability',
-  automationsFieldCapabilityHint: 'Capability id to run directly for monitoring and capability tasks.',
+  automationsFieldCapabilityHint:
+    'Tool that runs directly for monitoring and capability tasks. Only the device automation allowlist is accepted.',
+  automationsCapabilityNone: 'Not selected',
+  automationsCapabilityUnsupportedOption: 'Unsupported: {tool}',
+  automationsCapabilityUnsupportedHint:
+    '“{tool}” is not in the device automation allowlist and will be rejected on save. Allowed tools: {allowed}.',
+  automationsCapabilityCatalogError:
+    'Could not load the capability catalog; the built-in automation allowlist is shown.',
+  automationsToolWebSearch: 'Web search',
+  automationsToolMemoryList: 'Memory list',
+  automationsToolSystemInfo: 'System information',
+  automationsToolTimeNow: 'Current time',
+  automationsToolInspectImage: 'Inspect image',
   automationsFieldScheduleKind: 'Schedule type',
   automationsFieldOnceAt: 'Date and time',
   automationsFieldTime: 'Time',
@@ -826,16 +839,20 @@ export const en = {
   automationsPreviewLoading: 'Calculating…',
   automationsPreviewEmpty: 'No upcoming runs for this schedule.',
   automationsPreviewUnavailable: 'Preview unavailable for this schedule.',
-  automationsPreviewHint: 'The device calculates the preview using its own clock and timezone.',
+  automationsPreviewHint:
+    'Preview times are rendered in your browser locale and timezone ({timezone}). The device timezone may differ.',
   automationsFieldChannel: 'Channel',
   automationsFieldChatId: 'Chat ID',
   automationsFieldChatIdHint: 'Telegram chat or user ID that receives the result.',
   automationsFieldPolicy: 'Notification policy',
   automationsFieldMisfire: 'Missed run policy',
+  automationsFieldMisfireHint:
+    'What happens when a scheduled run was missed while the device was off.',
   automationsFieldEnabled: 'Enabled',
   automationsFieldTimeout: 'Timeout (seconds)',
   automationsFieldTokenBudget: 'Token budget',
   automationsFieldMaxOutput: 'Max output tokens',
+  automationsFieldMaxOutputHint: 'Applied to each LLM request. 0 uses the device default.',
   automationsFieldMaxToolCalls: 'Max tool calls',
   automationsFieldMaxIterations: 'Max iterations',
   automationsFieldRetries: 'Retries',
@@ -843,7 +860,9 @@ export const en = {
   automationsFieldEndAt: 'Stop after',
   automationsFieldMaxRuns: 'Max runs (0 = unlimited)',
   automationsFieldInputJson: 'Capability input (JSON)',
-  automationsFieldTools: 'Allowed tools (comma separated)',
+  automationsFieldTools: 'Extra allowed tools (comma separated)',
+  automationsFieldToolsHint:
+    'Extra model tools allowed during this run, comma-separated. The device enforces this list.',
   automationsCompareTitle: 'Monitoring comparison',
   automationsCompareNone: 'No comparison',
   automationsCompareGt: 'Greater than',
@@ -909,7 +928,7 @@ export const en = {
   automationsHistoryOpenDetails: 'Open details',
   automationsHistoryStateQueued: 'Queued',
   automationsHistoryStateRunning: 'Running',
-  automationsHistoryStateSuccess: 'Success',
+  automationsHistoryStateSuccess: 'Completed (success)',
   automationsHistoryStateNoChanges: 'No changes',
   automationsHistoryStateFailed: 'Failed',
   automationsHistoryStateTimeout: 'Timeout',
@@ -957,7 +976,7 @@ export const en = {
   automationsSettingsTimezone: 'Timezone',
   automationsSettingsSchedulerTotal: 'Scheduler entries',
   automationsSettingsSchedulerEnabled: 'Enabled scheduler entries',
-  automationsSettingsQueue: 'Execution queue (used / max)',
+  automationsSettingsQueue: 'Execution queue depth',
   automationsSettingsNext: 'Next scheduled run',
   automationsSettingsHistoryPerTask: 'History per task',
   automationsSettingsHistoryLimit: 'History storage limit',
@@ -980,11 +999,50 @@ export const en = {
   automationsNo: 'No',
   automationsValidationCronLong: 'The cron expression is too long (max 63 bytes).',
   automationsSettingsAutomationCounters: 'Automation tasks',
-  automationsScheduleTimezoneHint: 'Daily and weekly times use the device timezone.',
+  automationsScheduleTimezoneHint:
+    'Daily and weekly times use the device timezone. The preview is calculated on the device clock.',
+  automationsScheduleTimezoneHintZone:
+    'Daily, weekly and cron times use the device timezone ({timezone}). The preview is calculated on the device clock.',
   automationsTasksLoadFailed: 'Could not load automations.',
   automationsSettingsLegacyLoadFailed: 'Could not load legacy scheduler entries.',
   automationsExecutionNotFound: 'The execution was not found or has already finished.',
   automationsRunBusy: 'This automation is already running or queued.',
+
+  /* Automations: storage, scheduler limits and delivery */
+  automationsStorageWarning: 'Storage is low: {free} free of {total}. Old history may be pruned.',
+  automationsSchedulerLimitNear:
+    'Scheduler limit is near: {total} tasks total, {enabled} enabled of {max} slots.',
+  automationsSchedulerLimitReached:
+    'Scheduler limit reached: {total} tasks total, {enabled} enabled of {max} slots. Disable or delete one to free a slot.',
+  automationsSettingsStorageWarning:
+    'Storage is low: {free} free of {total}. Old execution history may be pruned.',
+  automationsSettingsSchedulerLimit: 'Scheduler limit (enabled / max)',
+  automationsSettingsQueueDepth: 'Execution queue depth',
+  automationsSettingsDataStorage: 'DATA storage (free / total)',
+  automationsDeliveryWarning:
+    'The run finished, but the result could not be delivered. The result is stored on the device.',
+
+  /* Automations: natural-language drafts in Web Chat */
+  automationsDraftTitle: 'Pending automation drafts',
+  automationsDraftHint:
+    'Created from chat. Confirm to save on the device, or cancel. Daily, weekly and cron times are device-local.',
+  automationsDraftInstruction: 'Instruction',
+  automationsDraftSchedule: 'Schedule',
+  automationsDraftDestination: 'Destination',
+  automationsDraftPolicy: 'Notification policy',
+  automationsDraftBudget: 'Token budget',
+  automationsDraftTimeout: 'Timeout',
+  automationsDraftTools: 'Allowed tools',
+  automationsDraftNoTools: 'No extra tools',
+  automationsDraftBudgetValue: '{tokens} tokens',
+  automationsDraftBudgetUnlimited: 'Unlimited',
+  automationsDraftConfirm: 'Confirm',
+  automationsDraftCancel: 'Cancel',
+  automationsDraftConfirmed: 'Automation “{name}” created ({id})',
+  automationsDraftCancelled: 'Draft “{name}” cancelled',
+  automationsDraftExpired:
+    'The draft was already used or has expired. Ask the agent to create it again.',
+  automationsDraftMissing: 'The draft was not found on the device.',
 };
 
 export type Dict = typeof en;

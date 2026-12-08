@@ -1,7 +1,7 @@
 import { Show, type Component, type JSX } from 'solid-js';
 
 type BannerProps = {
-  kind?: 'success' | 'error' | 'info';
+  kind?: 'success' | 'error' | 'info' | 'warning';
   message?: string;
   children?: JSX.Element;
   class?: string;
@@ -20,6 +20,9 @@ export const Banner: Component<BannerProps> = (props) => {
             : '',
           kind() === 'error'
             ? 'bg-[var(--color-accent-dim)] border-[var(--color-border-accent)] text-[var(--color-danger)]'
+            : '',
+          kind() === 'warning'
+            ? 'bg-[rgba(246,173,85,0.08)] border-[rgba(246,173,85,0.25)] text-[var(--color-orange)]'
             : '',
           kind() === 'info'
             ? 'bg-white/[0.03] border-[var(--color-border-subtle)] text-[var(--color-text-secondary)]'

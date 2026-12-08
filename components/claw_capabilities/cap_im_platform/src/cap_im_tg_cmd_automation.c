@@ -71,7 +71,7 @@ void cap_im_tg_cmd_automation_callback(const cap_im_tg_cmd_ctx_t *ctx,
     }
     if (strcmp(verb, "ok") == 0) {
         char id[CLAW_AUTOMATION_ID_LEN] = {0};
-        esp_err_t err = claw_automation_confirm_draft(arg, id, sizeof(id));
+        esp_err_t err = claw_automation_confirm_draft(arg, ctx->chat_id, id, sizeof(id));
 
         if (err != ESP_OK) {
             cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "auto_create_failed",
@@ -90,7 +90,7 @@ void cap_im_tg_cmd_automation_callback(const cap_im_tg_cmd_ctx_t *ctx,
         return;
     }
     if (strcmp(verb, "no") == 0) {
-        (void)claw_automation_discard_draft(arg);
+        (void)claw_automation_discard_draft(arg, ctx->chat_id);
         (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "auto_cancelled"));
         return;
     }
