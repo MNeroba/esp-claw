@@ -18,12 +18,51 @@ char *http_server_alloc_scratch_buffer(void)
                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 }
 
-bool http_server_path_is_safe(const char *path)
+bool http_server_utf8_is_valid(const char *text)
 {
-    return path && path[0] == '/' && strstr(path, "..") == NULL;
+    const unsigned char *s = (const unsigned char *)text;
+
+    if (!s) return false;
+    while (*s) {
+        unsigned char c = *s++;
+        if (c < 0x20 || c == 0x7f) return false;
+        if (c < 0x80) continue;
+        size_t remaining;
+        uint32_t cp;
+        if ((c & 0xe0) == 0xc0) {
+            remaining = 1;
+            cp = c & 0x1f;
+            if (cp < 2) return false; /* overlong */
+        } else if ((c & 0xf0) == 0xe0) {
+            remaining = 2;
+            cp = c & 0x0f;
+        } else if ((c & 0xf8) == 0xf0) {
+            remaining = 3;
+            cp = c & 0x07;
+        } else {
+            return false;
+        }
+        for (size_t i = 0; i < remaining; i++) {
+            if ((*s & 0xc0) != 0x80) return false;
+            cp = (cp << 6) | (*s++ & 0x3f);
+        }
+        if ((remaining == 2 && cp < 0x800) ||
+                (remaining == 3 && cp < 0x10000) ||
+                (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) {
+            return false;
+        }
+    }
+    return true;
 }
 
-void http_server_url_decode_inplace(char *value)
+bool http_server_path_is_safe(const char *path)
+{
+    if (!path || path[0] != '/' || strstr(path, "..") != NULL) return false;
+    if (!http_server_utf8_is_valid(path)) return false;
+    return strchr(path, '\\') == NULL;
+}
+
+static void url_decode_inplace(char *value, bool plus_as_space)
 {
     if (!value) {
         return;
@@ -59,12 +98,13 @@ void http_server_url_decode_inplace(char *value)
                 continue;
             }
 
-            *dst++ = (char)decoded;
+            /* A decoded NUL must not silently truncate the resulting path. */
+            *dst++ = (char)(decoded == 0 ? 0x01 : decoded);
             src += 3;
             continue;
         }
 
-        if (*src == '+') {
+        if (*src == '+' && plus_as_space) {
             *dst++ = ' ';
             src++;
             continue;
@@ -74,6 +114,16 @@ void http_server_url_decode_inplace(char *value)
     }
 
     *dst = '\0';
+}
+
+void http_server_url_decode_inplace(char *value)
+{
+    url_decode_inplace(value, true);
+}
+
+void http_server_url_decode_path_inplace(char *value)
+{
+    url_decode_inplace(value, false);
 }
 
 esp_err_t http_server_query_get(httpd_req_t *req, const char *key, char *value, size_t value_size)

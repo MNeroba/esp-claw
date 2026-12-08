@@ -128,12 +128,55 @@ static bool cap_files_is_hidden_name(const char *name)
     return name && name[0] == '.';
 }
 
+/* Reject invalid UTF-8 before it reaches the VFS. FATFS may otherwise return
+ * an unusable byte sequence and a later stat/open would address a different
+ * or non-existent entry. */
+static bool cap_files_utf8_is_valid(const char *text)
+{
+    const unsigned char *s = (const unsigned char *)text;
+
+    if (!s) return false;
+    while (*s) {
+        unsigned char c = *s++;
+        if (c < 0x20 || c == 0x7f) return false;
+        if (c < 0x80) continue;
+        size_t remaining;
+        uint32_t cp;
+        if ((c & 0xe0) == 0xc0) {
+            remaining = 1;
+            cp = c & 0x1f;
+            if (cp < 2) return false;
+        } else if ((c & 0xf0) == 0xe0) {
+            remaining = 2;
+            cp = c & 0x0f;
+        } else if ((c & 0xf8) == 0xf0) {
+            remaining = 3;
+            cp = c & 0x07;
+        } else {
+            return false;
+        }
+        for (size_t i = 0; i < remaining; i++) {
+            if ((*s & 0xc0) != 0x80) return false;
+            cp = (cp << 6) | (*s++ & 0x3f);
+        }
+        if ((remaining == 2 && cp < 0x800) ||
+                (remaining == 3 && cp < 0x10000) ||
+                (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool cap_files_path_is_valid(const char *path)
 {
     if (!path || !path[0]) {
         return false;
     }
-    if (strstr(path, "..") != NULL) {
+    if (strstr(path, "..") != NULL || strchr(path, '\\') != NULL) {
+        return false;
+    }
+    if (!cap_files_utf8_is_valid(path)) {
         return false;
     }
 

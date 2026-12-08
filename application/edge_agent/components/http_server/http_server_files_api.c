@@ -56,6 +56,10 @@ static esp_err_t files_list_handler(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Directory not found");
     }
 
+    size_t invalid_count = 0;
+    size_t inaccessible_count = 0;
+    char storage_root[HTTP_SERVER_PATH_MAX] = "";
+    (void)http_server_resolve_storage_path("/", storage_root, sizeof(storage_root));
     cJSON *root = cJSON_CreateObject();
     cJSON *entries = cJSON_CreateArray();
     if (!root || !entries) {
@@ -75,15 +79,81 @@ static esp_err_t files_list_handler(httpd_req_t *req)
             continue;
         }
 
+        /* FatFS may surface a directory slot whose LFN cannot be converted to
+         * the current API encoding. Never build a path from those bytes and
+         * never expose them as a normal, actionable entry. */
+        /* With CONFIG_FATFS_API_ENCODING_UTF_8 an unrepresentable raw name is
+         * collapsed by the VFS to '?' (or U+FFFD). Neither character can be a
+         * valid FAT filename, so treat it as a corrupted slot, not a path. */
+        bool lossy_name = strchr(entry->d_name, '?') != NULL ||
+                          strstr(entry->d_name, "\xef\xbf\xbd") != NULL;
+        bool name_valid = http_server_utf8_is_valid(entry->d_name) && !lossy_name;
+        if (!name_valid) {
+            invalid_count++;
+            cJSON *item = cJSON_CreateObject();
+            if (!item) continue;
+            http_server_json_add_string(item, "name", "");
+            http_server_json_add_string(item, "path", "");
+            cJSON_AddBoolToObject(item, "is_dir", false);
+            cJSON_AddNumberToObject(item, "size", 0);
+            cJSON_AddBoolToObject(item, "accessible", false);
+            cJSON_AddBoolToObject(item, "invalid_name", true);
+            cJSON_AddBoolToObject(item, "encoding_lossy", lossy_name);
+            cJSON_AddStringToObject(item, "error", lossy_name ? "unrepresentable_name" : "invalid_name");
+            size_t name_len = strlen(entry->d_name);
+            char *hex = malloc(name_len * 3 + 1);
+            if (hex) {
+                size_t pos = 0;
+                for (size_t i = 0; i < name_len; i++) {
+                    pos += (size_t)snprintf(hex + pos, name_len * 3 + 1 - pos,
+                                            i ? " %02x" : "%02x",
+                                            (unsigned char)entry->d_name[i]);
+                }
+                http_server_json_add_string(item, "name_hex", hex);
+                free(hex);
+            }
+            /* Diagnostic-only stat with the raw bytes. Never expose the path. */
+            if (storage_root[0]) {
+                char raw_full[HTTP_SERVER_PATH_MAX];
+                int n = snprintf(raw_full, sizeof(raw_full), "%s/%s", storage_root, entry->d_name);
+                if (n > 0 && (size_t)n < sizeof(raw_full)) {
+                    struct stat raw_st = {0};
+                    int stat_rc = stat(raw_full, &raw_st);
+                    cJSON_AddBoolToObject(item, "stat_ok", stat_rc == 0);
+                    cJSON_AddNumberToObject(item, "stat_errno", stat_rc == 0 ? 0 : errno);
+                    if (stat_rc == 0) {
+                        cJSON_AddBoolToObject(item, "stat_is_dir", S_ISDIR(raw_st.st_mode));
+                        cJSON_AddNumberToObject(item, "stat_size", (double)raw_st.st_size);
+                    }
+                }
+            }
+            cJSON_AddItemToArray(entries, item);
+            continue;
+        }
+
         char child_relative[HTTP_SERVER_PATH_MAX];
         char child_full[HTTP_SERVER_PATH_MAX];
-        if (!http_server_build_child_relative_path(relative_path, entry->d_name, child_relative, sizeof(child_relative)) ||
-            http_server_resolve_storage_path(child_relative, child_full, sizeof(child_full)) != ESP_OK) {
+        if (!http_server_build_child_relative_path(relative_path, entry->d_name,
+                                                   child_relative, sizeof(child_relative)) ||
+                http_server_resolve_storage_path(child_relative, child_full,
+                                                 sizeof(child_full)) != ESP_OK) {
+            inaccessible_count++;
             continue;
         }
 
         struct stat st = {0};
         if (stat(child_full, &st) != 0) {
+            inaccessible_count++;
+            cJSON *item = cJSON_CreateObject();
+            if (!item) continue;
+            http_server_json_add_string(item, "name", entry->d_name);
+            http_server_json_add_string(item, "path", "");
+            cJSON_AddBoolToObject(item, "is_dir", false);
+            cJSON_AddNumberToObject(item, "size", 0);
+            cJSON_AddBoolToObject(item, "accessible", false);
+            cJSON_AddBoolToObject(item, "invalid_name", false);
+            cJSON_AddStringToObject(item, "error", "stat_failed");
+            cJSON_AddItemToArray(entries, item);
             continue;
         }
 
@@ -96,17 +166,27 @@ static esp_err_t files_list_handler(httpd_req_t *req)
         http_server_json_add_string(item, "path", child_relative);
         cJSON_AddBoolToObject(item, "is_dir", S_ISDIR(st.st_mode));
         cJSON_AddNumberToObject(item, "size", (double)st.st_size);
+        cJSON_AddBoolToObject(item, "accessible", true);
+        cJSON_AddBoolToObject(item, "invalid_name", false);
         cJSON_AddItemToArray(entries, item);
     }
 
     closedir(dir);
+    if (invalid_count || inaccessible_count) {
+        ESP_LOGW(TAG, "%u invalid filename(s), %u inaccessible entry/entries in %s",
+                 (unsigned)invalid_count, (unsigned)inaccessible_count, relative_path);
+    }
+    cJSON_AddNumberToObject(root, "invalid_count", invalid_count);
+    cJSON_AddNumberToObject(root, "inaccessible_count", inaccessible_count);
     return http_server_send_json_response(req, root);
 }
 
 static esp_err_t file_download_handler(httpd_req_t *req)
 {
     if (!http_server_auth_require(req)) return ESP_OK;
-    const char *relative_path = req->uri + strlen("/files");
+    char relative_path[HTTP_SERVER_PATH_MAX];
+    strlcpy(relative_path, req->uri + strlen("/files"), sizeof(relative_path));
+    http_server_url_decode_path_inplace(relative_path);
     if (!http_server_path_is_safe(relative_path)) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid path");
     }

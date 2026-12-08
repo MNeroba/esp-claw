@@ -50,7 +50,11 @@ bool http_server_auth_require(httpd_req_t *req);
 
 char *http_server_alloc_scratch_buffer(void);
 bool http_server_path_is_safe(const char *path);
+/** Strict UTF-8 validation; rejects overlongs, surrogates and control bytes. */
+bool http_server_utf8_is_valid(const char *text);
 void http_server_url_decode_inplace(char *value);
+/** Percent-decode a URL path; '+' stays a literal plus. */
+void http_server_url_decode_path_inplace(char *value);
 esp_err_t http_server_query_get(httpd_req_t *req, const char *key, char *value, size_t value_size);
 esp_err_t http_server_send_embedded_file(httpd_req_t *req,
                                          const uint8_t *start,

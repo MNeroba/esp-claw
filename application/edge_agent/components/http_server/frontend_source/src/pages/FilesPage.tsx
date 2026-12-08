@@ -1,4 +1,4 @@
-import { HardDriveDownload, Trash2, X } from 'lucide-solid';
+import { Copy, HardDriveDownload, Trash2, X } from 'lucide-solid';
 import { createEffect, createSignal, For, onCleanup, Show, type Component } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { t, tf } from '../i18n';
@@ -108,6 +108,9 @@ const initialEditor: EditorState = {
 export const FilesPage: Component = () => {
   const [currentPath, setCurrentPath] = createSignal('/');
   const [entries, setEntries] = createSignal<FileEntry[]>([]);
+  const [invalidCount, setInvalidCount] = createSignal(0);
+  const [inaccessibleCount, setInaccessibleCount] = createSignal(0);
+  const [showInvalid, setShowInvalid] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(false);
   const [devMode, setDevMode] = createSignal(false);
@@ -126,6 +129,7 @@ export const FilesPage: Component = () => {
   const [folderDownload, setFolderDownload] = createSignal<FolderDownloadState | null>(null);
 
   const dirtyEditor = () => editor().open && editor().content !== editor().baseline;
+  const visibleEntries = () => entries().filter((entry) => entryUsable(entry) || showInvalid());
   const folderUploadName = () => folderUploadItems()[0]?.relativePath.split('/')[0] ?? '';
   const folderUploadSize = () =>
     folderUploadItems().reduce((total, item) => total + item.file.size, 0);
@@ -149,8 +153,14 @@ export const FilesPage: Component = () => {
       setEntries(
         (data.entries ?? [])
           .slice()
-          .sort((a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name)),
+          .sort((a, b) =>
+            Number(!!a.invalid_name) - Number(!!b.invalid_name) ||
+            Number(b.is_dir) - Number(a.is_dir) ||
+            (a.name || a.name_hex || '').localeCompare(b.name || b.name_hex || ''),
+          ),
       );
+      setInvalidCount(data.invalid_count ?? 0);
+      setInaccessibleCount(data.inaccessible_count ?? 0);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -224,6 +234,7 @@ export const FilesPage: Component = () => {
 
   const handleDelete = async (entry: FileEntry) => {
     if (folderUploading()) return;
+    if (!entryUsable(entry)) return;
     if (!devMode()) {
       pushToast(t('fileDevModeRequired') as string, 'error');
       return;
@@ -392,7 +403,11 @@ export const FilesPage: Component = () => {
     }
   };
 
+  const entryUsable = (entry: FileEntry) =>
+    entry.accessible !== false && !entry.invalid_name && !!entry.path;
+
   const handleEntryActivate = async (entry: FileEntry) => {
+    if (!entryUsable(entry)) return;
     if (entry.is_dir) {
       setCurrentPath(entry.path);
       return;
@@ -410,6 +425,7 @@ export const FilesPage: Component = () => {
   };
 
   const handleDownloadFolder = async (entry: FileEntry) => {
+    if (!entryUsable(entry)) return;
     if (folderDownload()) return;
     const controller = new AbortController();
     setFolderDownload({
@@ -674,6 +690,24 @@ export const FilesPage: Component = () => {
       </Show>
 
       <div class="p-5">
+        <Show when={invalidCount() + inaccessibleCount() > 0}>
+          <div class="mb-3 rounded-[var(--radius-sm)] border border-[rgba(246,173,85,0.35)] bg-[rgba(246,173,85,0.07)] px-3 py-2.5 text-[0.8rem] text-[var(--color-orange)]" role="alert">
+            <div class="font-medium">
+              {tf('fileInvalidCount', { count: invalidCount() + inaccessibleCount() })}
+            </div>
+            <div class="mt-0.5 text-[0.72rem] opacity-90">
+              {t('fileInvalidHint') as string}
+            </div>
+            <button
+              type="button"
+              class="mt-1.5 rounded border border-[rgba(246,173,85,0.35)] px-2 py-1 text-[0.7rem] font-medium hover:bg-[rgba(246,173,85,0.08)]"
+              aria-expanded={showInvalid()}
+              onClick={() => setShowInvalid(!showInvalid())}
+            >
+              {showInvalid() ? (t('fileHideInvalid') as string) : (t('fileShowInvalid') as string)}
+            </button>
+          </div>
+        </Show>
         <div class="rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] overflow-hidden">
           <table class="w-full">
             <thead>
@@ -703,28 +737,87 @@ export const FilesPage: Component = () => {
                   </tr>
                 }
               >
-                <For each={entries()}>
+                <For each={visibleEntries()}>
                   {(entry) => (
-                    <tr class="border-t border-[var(--color-border-subtle)] hover:bg-white/[0.02]">
+                    <tr class={[
+                      'border-t border-[var(--color-border-subtle)]',
+                      entryUsable(entry) ? 'hover:bg-white/[0.02]' : 'bg-[rgba(246,173,85,0.04)]',
+                    ].join(' ')}>
                       <td
-                        class="px-4 py-2.5 text-[0.88rem] text-[var(--color-text-primary)] break-all cursor-pointer"
-                        onClick={() => void handleEntryActivate(entry)}
+                        class="px-4 py-2.5 text-[0.88rem] text-[var(--color-text-primary)] break-all"
+                        onClick={() => {
+                          if (entryUsable(entry)) void handleEntryActivate(entry);
+                        }}
                       >
-                        {entry.name}
+                        <Show
+                          when={entryUsable(entry)}
+                          fallback={
+                            <div class="flex min-w-0 flex-col gap-1">
+                              <span class="font-medium text-[var(--color-orange)]">
+                                {entry.invalid_name
+                                  ? (t('fileInvalidEntry') as string)
+                                  : (t('fileInaccessibleEntry') as string)}
+                              </span>
+                              <Show when={entry.name_hex && !entry.encoding_lossy}>
+                                <div class="flex min-w-0 items-center gap-1.5">
+                                  <code class="min-w-0 truncate font-mono text-[0.66rem] text-[var(--color-text-muted)]" title={entry.name_hex}>
+                                    {entry.name_hex}
+                                  </code>
+                                  <button
+                                    type="button"
+                                    class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--color-text-muted)] hover:bg-white/[0.06]"
+                                    aria-label={t('chatCopy') as string}
+                                    onClick={() => {
+                                      void navigator.clipboard.writeText(entry.name_hex ?? '').then(
+                                        () => pushToast(t('chatCopied') as string, 'success', 1600),
+                                        () => undefined,
+                                      );
+                                    }}
+                                  >
+                                    <Copy class="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </Show>
+                              <Show when={entry.encoding_lossy}>
+                                <span class="text-[0.66rem] text-[var(--color-text-muted)]">
+                                  {t('fileNameLost') as string}
+                                </span>
+                              </Show>
+                              <Show when={!entry.invalid_name && entry.name}>
+                                <span class="text-[0.7rem] text-[var(--color-text-muted)]">{entry.name}</span>
+                              </Show>
+                            </div>
+                          }
+                        >
+                          <span
+                            class="cursor-pointer hover:underline"
+                            onClick={() => void handleEntryActivate(entry)}
+                          >
+                            {entry.name}
+                          </span>
+                        </Show>
                       </td>
-                      <td
-                        class="px-4 py-2.5 text-[0.82rem] text-[var(--color-text-secondary)] cursor-pointer"
-                        onClick={() => void handleEntryActivate(entry)}
-                      >
-                        {entry.is_dir ? t('fileTypeFolder') : t('fileTypeFile')}
+                      <td class="px-4 py-2.5 text-[0.82rem] text-[var(--color-text-secondary)]">
+                        <Show when={entryUsable(entry)} fallback={<span class="text-[var(--color-text-muted)]">—</span>}>
+                          <span class="cursor-pointer" onClick={() => void handleEntryActivate(entry)}>
+                            {entry.is_dir ? t('fileTypeFolder') : t('fileTypeFile')}
+                          </span>
+                        </Show>
                       </td>
-                      <td
-                        class="px-4 py-2.5 text-[0.82rem] text-[var(--color-text-secondary)] cursor-pointer"
-                        onClick={() => void handleEntryActivate(entry)}
-                      >
-                        {entry.is_dir ? '—' : humanSize(entry.size ?? 0)}
+                      <td class="px-4 py-2.5 text-[0.82rem] text-[var(--color-text-secondary)]">
+                        <Show when={entryUsable(entry)} fallback={<span class="text-[var(--color-text-muted)]">—</span>}>
+                          {entry.is_dir ? '—' : humanSize(entry.size ?? 0)}
+                        </Show>
                       </td>
                       <td class="px-4 py-2.5">
+                        <Show
+                          when={entryUsable(entry)}
+                          fallback={
+                            <span class="text-[0.7rem] text-[var(--color-text-muted)]">
+                              {t('fileActionsDisabled') as string}
+                            </span>
+                          }
+                        >
                         <div
                           class="flex flex-wrap items-center gap-1.5"
                           onClick={(event) => event.stopPropagation()}
@@ -766,6 +859,7 @@ export const FilesPage: Component = () => {
                             <Trash2 class="h-4 w-4 shrink-0" />
                           </button>
                         </div>
+                        </Show>
                       </td>
                     </tr>
                   )}

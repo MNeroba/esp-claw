@@ -573,6 +573,14 @@ export type FileEntry = {
   path: string;
   is_dir: boolean;
   size: number;
+  /** False for a corrupted/inaccessible directory slot. */
+  accessible?: boolean;
+  invalid_name?: boolean;
+  /** The VFS replaced an unrepresentable name with '?' or U+FFFD. */
+  encoding_lossy?: boolean;
+  /** Raw bytes of a name that is not valid UTF-8, space-separated hex. */
+  name_hex?: string;
+  error?: 'invalid_name' | 'stat_failed' | string;
 };
 
 /** Error carrying the HTTP status so callers can classify conflicts. */
@@ -902,13 +910,19 @@ export async function fetchLuaModules() {
   return Array.isArray(data.items) ? data.items : [];
 }
 
+export type FileListResponse = {
+  path: string;
+  entries: FileEntry[];
+  invalid_count?: number;
+  inaccessible_count?: number;
+};
+
 export async function fetchFileList(path: string, signal?: AbortSignal) {
-  const data = await request<{ path: string; entries: FileEntry[] }>(
+  return request<FileListResponse>(
     '/api/files?path=' + encodeURIComponent(path),
     { signal },
     'Failed to load file list',
   );
-  return data;
 }
 
 export async function fetchFileContent(path: string, options: { allowMissing?: boolean } = {}) {
@@ -1006,6 +1020,8 @@ async function collectFiles(
   for (const entry of data.entries ?? []) {
     signal?.throwIfAborted();
     if (result.length >= TAR_MAX_FILES) break;
+    /* A corrupt/inaccessible slot has no safe path; never recurse into it. */
+    if (entry.accessible === false || entry.invalid_name || !entry.path) continue;
     const name = prefix ? prefix + '/' + entry.name : entry.name;
     if (entry.is_dir) {
       await collectFiles(entry.path, name, depth + 1, result, signal);

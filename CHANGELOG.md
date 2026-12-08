@@ -2,6 +2,24 @@
 
 ## 2026-12-08
 
+### FATFS corrupted directory entries — audit and containment
+
+* Raw DATA backup (3 MiB) and extracted FAT12 image with SHA-256 checksums.
+* `/automations/state`: 128 invalid erased-cluster entries identified via raw
+  `readdir` bytes, `stat` errno, and offline `fsck.fat`; the entries are not real
+  folders and not a Unicode-only issue.
+* File API: strict UTF-8/path validation, invalid/inaccessible counts, safe
+  `invalid_name`/`name_hex` representation, no actions on unusable slots, and
+  percent-decoded downloads for Unicode/space names.
+* `cap_files` rejects invalid UTF-8 before VFS operations.
+* FATFS API switched to UTF-8 (with `sdkconfig.defaults`); ASCII, Cyrillic,
+  Latvian, café and long names verified end-to-end.
+* Files UI: localized corrupted-entry warning and count, damaged rows hidden
+  behind an explicit toggle, no Folder/Open/Download/Delete for them.
+* No blind deletion/repair: `fsck -a` on a copy removed valid files; the report
+  proposes staged offline repair or a fresh DATA image after verified export.
+* Final combined firmware 3 299 856 B; frontend 210 966 B gzip.
+
 ### Web UI 2.1 — targeted polish
 
 * Memory editor: correct discard+refresh, in-flight edit protection, safe
