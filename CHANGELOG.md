@@ -10,7 +10,7 @@
   history.
 * Wire recent-message count and add Context Management settings to the Memory
   page (auto compaction, context target, recent messages, summary budget).
-* Firmware 3 340 688 B; frontend 215 433 B gzip.
+* Firmware 3 340 704 B; frontend 215 433 B gzip.
 * Open: Context Budget Manager, automatic/incremental LLM summarization,
   diagnostics/token counters and live long-dialog validation.
 

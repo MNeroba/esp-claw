@@ -250,4 +250,4 @@ This increment does **not** claim the full 2.2 feature set:
   `context_target_tokens=16384`, `recent_messages=12`, `summary_budget=1024`.
 - Existing user memory was not modified.
 
-Firmware 3 340 688 B; frontend 215 433 B gzip.
+Firmware 3 340 704 B; frontend 215 433 B gzip.
