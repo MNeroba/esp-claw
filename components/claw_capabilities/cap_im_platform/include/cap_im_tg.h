@@ -41,6 +41,12 @@ typedef enum {
  * The Telegram component keeps a copy and reports changes back through the
  * optional persist hook so the application stays the single owner of NVS.
  */
+typedef enum {
+    CAP_IM_TG_IMAGE_FAST = 0,
+    CAP_IM_TG_IMAGE_BALANCED,
+    CAP_IM_TG_IMAGE_HIGH,
+} cap_im_tg_image_quality_t;
+
 typedef struct {
     cap_im_tg_language_t language;
     /** Show one editable progress message while the agent runs. */
@@ -49,6 +55,10 @@ typedef struct {
     bool notifications;
     /** Attach Retry/Continue/Save-as-skill buttons to final agent replies. */
     bool quick_actions;
+    /** Image target profile and effective incoming-image ceiling. */
+    cap_im_tg_image_quality_t image_quality;
+    size_t image_max_bytes;
+    bool image_auto_optimize;
     /** Re-register the native command menu when the command set changes. */
     bool auto_register_commands;
 } cap_im_tg_ui_config_t;

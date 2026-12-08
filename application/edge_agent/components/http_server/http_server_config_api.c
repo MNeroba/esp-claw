@@ -56,6 +56,8 @@ static const config_field_def_t CONFIG_FIELDS[] = {
     CONFIG_FIELD("llm",          llm_supports_tools),
     CONFIG_FIELD("llm",          llm_supports_vision),
     CONFIG_FIELD("llm",          llm_image_remote_url_only),
+    CONFIG_FIELD("llm",          image_quality),
+    CONFIG_FIELD("llm",          image_auto_optimize),
 
     CONFIG_FIELD("im",           tg_bot_token),
     CONFIG_FIELD("im",           tg_admin_user_id),
@@ -445,6 +447,15 @@ static esp_err_t config_post_handler(httpd_req_t *req)
                                                "llm_default_image_max_bytes must be a positive integer");
             }
         }
+        if (strcmp(field->name, "image_quality") == 0 &&
+                strcmp(item->valuestring, "fast") != 0 &&
+                strcmp(item->valuestring, "balanced") != 0 &&
+                strcmp(item->valuestring, "high") != 0) {
+            cJSON_Delete(root);
+            free(config);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                       "image_quality must be fast, balanced or high");
+        }
         if ((strcmp(field->name, "llm_supports_tools") == 0 ||
                 strcmp(field->name, "llm_supports_vision") == 0 ||
                 strcmp(field->name, "llm_image_remote_url_only") == 0 ||
@@ -452,6 +463,7 @@ static esp_err_t config_post_handler(httpd_req_t *req)
                 strcmp(field->name, "tg_live_progress") == 0 ||
                 strcmp(field->name, "tg_notifications") == 0 ||
                 strcmp(field->name, "tg_quick_actions") == 0 ||
+                strcmp(field->name, "image_auto_optimize") == 0 ||
                 strcmp(field->name, "tg_auto_register") == 0) &&
                 !is_boolean_string(item->valuestring)) {
             cJSON_Delete(root);

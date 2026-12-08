@@ -46,5 +46,6 @@ idf_component_register(
         esp_timer
         esp_wifi
         esp_app_format
+        fatfs
         freertos
 )

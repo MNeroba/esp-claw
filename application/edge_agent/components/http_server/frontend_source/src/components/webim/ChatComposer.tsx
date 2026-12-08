@@ -5,12 +5,22 @@ import { t } from '../../i18n';
 import { formatBytes } from '../../utils/format';
 import { Button } from '../ui/Button';
 
-export type AttachmentMeta = { name: string; size: number };
+export type AttachmentMeta = {
+  name: string;
+  size: number;
+  originalSize?: number;
+  width?: number;
+  height?: number;
+  originalWidth?: number;
+  originalHeight?: number;
+  optimized?: boolean;
+};
 
 type ChatComposerProps = {
   draft: string;
   files: string[];
   meta: Record<string, AttachmentMeta>;
+  status?: string;
   online: boolean;
   canSend: boolean;
   running: boolean;
@@ -84,6 +94,12 @@ export const ChatComposer: Component<ChatComposerProps> = (props) => {
       </Show>
 
       <div class="rounded-xl border border-[var(--color-border-strong)] bg-white/[0.03] p-3 focus-within:border-[var(--color-accent)]">
+        <Show when={props.status}>
+          <div class="mb-2 flex items-center gap-2 text-[0.7rem] text-[var(--color-text-muted)]">
+            <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+            <span>{props.status}</span>
+          </div>
+        </Show>
         <Show when={props.files.length > 0}>
           <div class="mb-2 flex flex-wrap gap-2">
             <For each={props.files}>
@@ -102,7 +118,14 @@ export const ChatComposer: Component<ChatComposerProps> = (props) => {
                         {info()?.name ?? path.split('/').pop()}
                       </span>
                       <span class="block text-[0.66rem] tabular-nums text-[var(--color-text-muted)]">
-                        {info() ? formatBytes(info()!.size) : ''}
+                        {info() && info()!.originalWidth && info()!.width
+                          ? `${info()!.originalWidth} × ${info()!.originalHeight} → ${info()!.width} × ${info()!.height}`
+                          : ''}
+                      </span>
+                      <span class="block text-[0.66rem] tabular-nums text-[var(--color-text-muted)]">
+                        {info()
+                          ? `${formatBytes(info()!.originalSize ?? info()!.size)} → ${formatBytes(info()!.size)}${info()!.optimized ? ` · −${Math.max(0, Math.round((1 - info()!.size / Math.max(1, info()!.originalSize ?? info()!.size)) * 100))}%` : ''}`
+                          : ''}
                       </span>
                     </span>
                     <button

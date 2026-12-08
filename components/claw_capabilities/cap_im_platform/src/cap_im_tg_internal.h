@@ -334,6 +334,7 @@ esp_err_t cap_im_tg_progress_stop(void);
 void cap_im_tg_progress_begin(const char *chat_id);
 /** Begin progress with a real operation label (e.g. image analysis). */
 void cap_im_tg_progress_begin_label(const char *chat_id, const char *stage_label);
+void cap_im_tg_progress_set_label(const char *stage_label);
 /** Called when the agent reply for the admin chat has been delivered. */
 void cap_im_tg_progress_finish(const char *chat_id, bool cancelled, bool failed);
 /** Send the final answer and drop the progress message. */

@@ -164,10 +164,16 @@ static void cap_im_tg_progress_render(char *buf,
 
     cap_im_tg_progress_format_elapsed(elapsed, sizeof(elapsed),
                                       cap_im_tg_progress_now_ms() - run->started_ms, lang);
-    written = snprintf(buf, size, "⏳ %s\n%s %s\n⏱️ %s: %s",
-                       cap_im_tg_tr(lang, "progress_title"),
-                       phase_icon, stage,
-                       cap_im_tg_tr(lang, "progress_elapsed"), elapsed);
+    if (run->stage_label[0]) {
+        written = snprintf(buf, size, "⏳ %s\n%s\n⏱️ %s: %s",
+                           cap_im_tg_tr(lang, "progress_title"), stage,
+                           cap_im_tg_tr(lang, "progress_elapsed"), elapsed);
+    } else {
+        written = snprintf(buf, size, "⏳ %s\n%s %s\n⏱️ %s: %s",
+                           cap_im_tg_tr(lang, "progress_title"),
+                           phase_icon, stage,
+                           cap_im_tg_tr(lang, "progress_elapsed"), elapsed);
+    }
     if (written < 0 || (size_t)written >= size) {
         return;
     }
@@ -407,6 +413,16 @@ void cap_im_tg_progress_begin(const char *chat_id)
     s_progress.run.started_ms = cap_im_tg_progress_now_ms();
     s_progress.run.tool_baseline = diag.tool_calls;
     strlcpy(s_progress.run.chat_id, chat_id, sizeof(s_progress.run.chat_id));
+    cap_im_tg_progress_unlock();
+}
+
+void cap_im_tg_progress_set_label(const char *stage_label)
+{
+    if (!stage_label) return;
+    cap_im_tg_progress_lock();
+    if (s_progress.run.active) {
+        strlcpy(s_progress.run.stage_label, stage_label, sizeof(s_progress.run.stage_label));
+    }
     cap_im_tg_progress_unlock();
 }
 

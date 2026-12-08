@@ -2,6 +2,27 @@
 
 ## 2026-12-08
 
+### Image Optimization 1.0
+
+* Added Fast/Balanced/High image profiles (640/128 KiB, 1024/256 KiB,
+  1600/512 KiB; Balanced default) and persistent `image_quality` /
+  `image_auto_optimize` config, with Web UI LLM settings.
+* Telegram PhotoSize selection now scores width/height/file_size against the
+  active profile instead of taking the last array item; oversize known entries
+  are excluded and missing file_size is handled.
+* Image documents (JPEG/PNG/WebP/GIF) use the Vision path; HEIC/HEIF and
+  oversize documents are rejected before download with localized messages.
+* Browser-side optimizer (createImageBitmap/canvas/Blob) with EXIF orientation,
+  PNG preservation when possible, bounded JPEG quality/resolution loops,
+  sequential processing, source/pixel limits and attachment preview metadata.
+* Photo analysis gets real Live Progress stages and compact diagnostics without
+  image/prompt contents.
+* Browser measurements: 4032×3024 5.64 MB → Balanced 70 696 B / Fast 83 879 B /
+  High 484 575 B; PNG screenshot 339 217 B → 125 940 B; 48 MP 850 720 B → 12 007 B.
+* Firmware 3 318 704 B (+6 208 B); frontend 213 812 B gzip (+2 020 B).
+* Live Telegram photo and 128/256/512 KiB Vision tests were not available
+  without a disposable token/chat; documented as a limitation.
+
 ### Telegram photo → inspect_image fix
 
 * Pass root Core and the current Session Manager session ID into Telegram

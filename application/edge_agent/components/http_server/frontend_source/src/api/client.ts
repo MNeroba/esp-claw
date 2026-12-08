@@ -29,6 +29,8 @@ export type AppConfig = {
   llm_supports_tools: string;
   llm_supports_vision: string;
   llm_image_remote_url_only: string;
+  image_quality: string;
+  image_auto_optimize: string;
   tg_bot_token: string;
   tg_admin_user_id: string;
   tg_send_reasoning: string;
@@ -68,6 +70,8 @@ export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
     'llm_supports_tools',
     'llm_supports_vision',
     'llm_image_remote_url_only',
+    'image_quality',
+    'image_auto_optimize',
   ],
   im: [
     'tg_bot_token',

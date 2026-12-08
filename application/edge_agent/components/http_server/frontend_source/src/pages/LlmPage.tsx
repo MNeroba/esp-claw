@@ -10,7 +10,7 @@ import { createConfigTab } from '../state/configTab';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
 import { CollapsibleConfigBlock, StaticConfigBlock } from '../components/ui/ConfigBlocks';
-import { TextInput } from '../components/ui/FormField';
+import { SelectInput, TextInput } from '../components/ui/FormField';
 import { SavePanel } from '../components/ui/SavePanel';
 import { Banner } from '../components/ui/Banner';
 import { Switch } from '../components/ui/Switch';
@@ -104,6 +104,8 @@ type LlmForm = {
   llm_supports_tools: boolean;
   llm_supports_vision: boolean;
   llm_image_remote_url_only: boolean;
+  image_quality: string;
+  image_auto_optimize: boolean;
 };
 
 function isPositiveInteger(value: string): boolean {
@@ -144,6 +146,8 @@ export const LlmPage: Component = () => {
       llm_supports_tools: parseBool(config.llm_supports_tools),
       llm_supports_vision: parseBool(config.llm_supports_vision),
       llm_image_remote_url_only: parseBool(config.llm_image_remote_url_only),
+      image_quality: config.image_quality || 'balanced',
+      image_auto_optimize: config.image_auto_optimize === undefined || parseBool(config.image_auto_optimize),
     }),
     fromForm: (form) => ({
       llm_api_key: form.llm_api_key.trim(),
@@ -631,6 +635,23 @@ export const LlmPage: Component = () => {
                 tab.setForm('llm_default_image_max_bytes', event.currentTarget.value)
               }
             />
+            <SelectInput
+              label={t('imageQuality') as string}
+              value={tab.form.image_quality}
+              onChange={(event) => tab.setForm('image_quality', event.currentTarget.value)}
+            >
+              <option value="fast">{t('imageQualityFast') as string}</option>
+              <option value="balanced">{t('imageQualityBalanced') as string}</option>
+              <option value="high">{t('imageQualityHigh') as string}</option>
+            </SelectInput>
+            <div class="flex items-start">
+              <Switch
+                checked={tab.form.image_auto_optimize}
+                onChange={(checked) => tab.setForm('image_auto_optimize', checked)}
+                label={t('imageAutoOptimize') as string}
+                hint={t('imageAutoOptimizeHint') as string}
+              />
+            </div>
             <div class="flex items-start">
               <Switch
                 checked={tab.form.llm_supports_tools}

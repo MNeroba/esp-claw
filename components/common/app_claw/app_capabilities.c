@@ -435,6 +435,20 @@ static esp_err_t app_cap_prepare_im_tg(const app_claw_config_t *config,
     return ESP_OK;
 }
 
+static cap_im_tg_image_quality_t app_cap_image_quality(const char *value)
+{
+    if (value && strcmp(value, "fast") == 0) return CAP_IM_TG_IMAGE_FAST;
+    if (value && strcmp(value, "high") == 0) return CAP_IM_TG_IMAGE_HIGH;
+    return CAP_IM_TG_IMAGE_BALANCED;
+}
+
+static size_t app_cap_image_max_bytes(const char *value)
+{
+    unsigned long parsed = value ? strtoul(value, NULL, 10) : 0;
+    if (parsed == 0 || parsed > 512UL * 1024UL) return 512UL * 1024UL;
+    return (size_t)parsed;
+}
+
 static bool app_cap_bool_is_true(const char *value)
 {
     return value && (strcmp(value, "true") == 0 || strcmp(value, "1") == 0 ||
@@ -508,6 +522,10 @@ static esp_err_t app_cap_register_im_tg(const app_claw_config_t *config,
                             .live_progress = app_cap_bool_is_true(config->tg_live_progress),
                             .notifications = app_cap_bool_is_true(config->tg_notifications),
                             .quick_actions = app_cap_bool_is_true(config->tg_quick_actions),
+                            .image_quality = app_cap_image_quality(config->image_quality),
+                            .image_max_bytes = app_cap_image_max_bytes(config->llm_default_image_max_bytes),
+                            .image_auto_optimize = config->image_auto_optimize[0] == '\0' ||
+                                                  app_cap_bool_is_true(config->image_auto_optimize),
                             .auto_register_commands = config->tg_auto_register[0] == '\0' ||
                                                       app_cap_bool_is_true(config->tg_auto_register),
                         }),
