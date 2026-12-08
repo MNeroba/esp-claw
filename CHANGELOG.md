@@ -2,6 +2,16 @@
 
 ## 2026-12-08
 
+### Memory 2.2 completion hotfix
+
+* Preserve all post-summary history while it fits the safe byte budget; only use
+  a visible-message recent window when necessary, with an explicit omission note.
+* Hold the existing history lock across index validation and reads to avoid
+  reading a half-updated history/index pair.
+* Keep auto-compaction disabled when the setting is off; no summarizer was
+  started.
+* Firmware 3 340 976 B (pending final build); frontend 215 433 B gzip.
+
 ### Intelligent Memory 2.2 adaptive context (partial)
 
 * Set memory extraction output budget to 512 tokens.

@@ -251,3 +251,22 @@ This increment does **not** claim the full 2.2 feature set:
 - Existing user memory was not modified.
 
 Firmware 3 340 704 B; frontend 215 433 B gzip.
+
+## 2.2 completion hotfix
+
+- Recent history now keeps the full post-summary range when its raw data is at
+  most 48 KiB, rather than dropping it solely because `recent_messages` was
+  reached.
+- When the byte budget is exceeded, selection counts visible user/assistant
+  messages, starts at a user boundary, and inserts an explicit
+  `[Older conversation omitted ...]` note if a gap is not covered by summary.
+- The helper holds `history_lock` across index validation and file reads, so a
+  consistent data/index snapshot is used; no file I/O occurs while the index is
+  being appended.
+- `auto_compaction=false` continues to avoid any automatic compaction launch;
+  physical byte/HTTP limits still apply.
+- Existing Context Management settings remain the same.
+
+Still not implemented: the true Context Budget Manager, automatic/incremental
+LLM summarization (`session_summary:<session>`), and summary diagnostics. These
+are not claimed as complete.
