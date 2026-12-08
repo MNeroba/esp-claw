@@ -21,7 +21,7 @@
 
 static const char *TAG = "cap_im_tg_core";
 
-#define CAP_IM_TG_HELP_BUF_SIZE  4096
+#define CAP_IM_TG_HELP_BUF_SIZE  6144
 #define CAP_IM_TG_TEXT_BUF_SIZE  1024
 
 static void cap_im_tg_format_uptime(char *buf, size_t size)
@@ -112,8 +112,7 @@ esp_err_t cap_im_tg_cmd_help(const cap_im_tg_cmd_ctx_t *ctx)
     bool any = false;
     esp_err_t err;
 
-    if (!ctx || !text) {
-        free(text);
+    if (!text) {
         return ESP_ERR_NO_MEM;
     }
 
@@ -175,9 +174,8 @@ esp_err_t cap_im_tg_cmd_help(const cap_im_tg_cmd_ctx_t *ctx)
         return ESP_ERR_NO_MEM;
     }
     snprintf(document, CAP_IM_TG_HELP_BUF_SIZE + 256,
-             "%s\n%s\n\n%s\n%s\n\n%s",
+             "%s\n\n%s\n%s\n\n%s",
              cap_im_tg_tr(ctx->lang, "help_examples_title"),
-             "",
              cap_im_tg_tr(ctx->lang, "help_example_new"),
              cap_im_tg_tr(ctx->lang, "help_example_remind"),
              cap_im_tg_tr(ctx->lang, "help_footer"));

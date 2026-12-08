@@ -224,9 +224,11 @@ Host:
 * Markdown renderer tests pass (escaping, fences, links, balance, unterminated
   constructs).
 
-Still to check interactively (requires the administrator to type in Telegram):
-`/start`, `/help`, `/status`, `/sessions`, `/tasks`, `/files`, a photo, and a
-plain agent request with the progress message.
+Interactive checks are still pending because only the administrator can
+originate a Telegram message: `/start`, `/help`, `/status`, `/sessions`,
+`/tasks`, `/files`, a photo, and a plain agent request with the progress
+message and quick actions. The device-side prerequisites for all of them
+(gateway, authorization, registry availability, menu scopes) are verified.
 
 ## Known limitations
 
