@@ -127,6 +127,8 @@ esp_err_t claw_memory_get_compaction(const char *session_id,
                                      size_t summary_size);
 /** Monotonic counter of stored-item changes, used by context providers. */
 uint32_t claw_memory_items_generation(void);
+bool claw_memory_has_pinned_hint(void);
+void claw_memory_set_pinned_hint(bool present);
 
 /** Always injects administrator-pinned memory items into the system context. */
 extern const claw_core_context_provider_t claw_memory_pinned_provider;

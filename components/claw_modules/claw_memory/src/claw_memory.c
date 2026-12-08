@@ -371,6 +371,16 @@ uint32_t claw_memory_items_generation(void)
     return s_memory.items_generation;
 }
 
+bool claw_memory_has_pinned_hint(void)
+{
+    return s_memory.pinned_hint;
+}
+
+void claw_memory_set_pinned_hint(bool present)
+{
+    s_memory.pinned_hint = present;
+}
+
 esp_err_t claw_memory_store(const claw_memory_item_t *item)
 {
     claw_memory_item_t *prepared = NULL;
@@ -385,10 +395,13 @@ esp_err_t claw_memory_store(const claw_memory_item_t *item)
     }
     *prepared = *item;
     err = claw_memory_store_prepared_item(prepared, "store", NULL, NULL);
-    free(prepared);
     if (err == ESP_OK) {
         s_memory.items_generation++;
+        if (strstr(prepared->tags, "pinned")) {
+            s_memory.pinned_hint = true;
+        }
     }
+    free(prepared);
     return err;
 }
 
@@ -402,6 +415,9 @@ esp_err_t claw_memory_store_with_result(claw_memory_item_t *item, bool *out_chan
 
     if (err == ESP_OK) {
         s_memory.items_generation++;
+        if (strstr(item->tags, "pinned")) {
+            s_memory.pinned_hint = true;
+        }
     }
     return err;
 }
@@ -584,6 +600,9 @@ esp_err_t claw_memory_update_with_result(claw_memory_item_t *item, bool *out_cha
         *out_changed = stored_changed || forgotten_changed;
     }
     s_memory.items_generation++;
+    if (strstr(replacement->tags, "pinned")) {
+        s_memory.pinned_hint = true;
+    }
 
     err = claw_memory_maybe_compact();
     free(replacement);

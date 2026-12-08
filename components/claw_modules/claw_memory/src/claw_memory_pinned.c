@@ -40,6 +40,8 @@ static void pinned_rebuild(void)
     s_pinned_built_generation = claw_memory_items_generation();
     s_pinned_built = true;
 
+    /* The first build after boot must scan even without a hint: pinned items
+     * may already exist on disk. */
     if (claw_memory_load_current_items(&items) != ESP_OK) {
         return;
     }
@@ -70,6 +72,7 @@ static void pinned_rebuild(void)
     claw_memory_item_list_free(&items);
     if (count == 0) {
         s_pinned_cache[0] = '\0';
+        claw_memory_set_pinned_hint(false);
     }
 }
 
@@ -87,7 +90,10 @@ static esp_err_t claw_memory_pinned_collect(const claw_core_request_t *request,
     if (!claw_memory_is_ready()) {
         return ESP_ERR_NOT_FOUND;
     }
-    if (!s_pinned_built || s_pinned_built_generation != claw_memory_items_generation()) {
+    if (!s_pinned_built) {
+        pinned_rebuild();
+    } else if (claw_memory_has_pinned_hint() &&
+               s_pinned_built_generation != claw_memory_items_generation()) {
         pinned_rebuild();
     }
     if (!s_pinned_cache[0]) {

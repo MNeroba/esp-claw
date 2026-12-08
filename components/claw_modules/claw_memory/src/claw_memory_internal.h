@@ -62,6 +62,8 @@ typedef struct {
     uint32_t next_memory_seq;
     /* Bumped whenever stored items change, so context providers can cache. */
     uint32_t items_generation;
+    /* True while at least one stored item may carry the "pinned" tag. */
+    bool pinned_hint;
 } claw_memory_state_t;
 
 typedef struct {

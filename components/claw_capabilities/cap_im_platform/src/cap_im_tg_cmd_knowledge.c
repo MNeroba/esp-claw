@@ -19,8 +19,6 @@
 #include "claw_memory.h"
 #include "esp_log.h"
 
-static const char *TAG = "cap_im_tg_know";
-
 #define CAP_IM_TG_SEARCH_MAX      3500
 #define CAP_IM_TG_SEARCH_BUF      4096
 #define CAP_IM_TG_RECALL_MAX      5

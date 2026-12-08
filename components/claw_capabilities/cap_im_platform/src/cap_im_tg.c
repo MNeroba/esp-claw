@@ -754,22 +754,6 @@ static bool cap_im_tg_queue_attachment(const char *chat_id,
     return true;
 }
 
-static bool cap_im_tg_command_mention_is_ours(char *command)
-{
-    char *at = strchr(command, '@');
-
-    if (!at) {
-        return true;
-    }
-    *at = '\0';
-    if (!s_tg.bot_username[0]) {
-        /* getMe has not answered yet: accept the command rather than dropping
-         * an administrator request. */
-        return true;
-    }
-    return strcasecmp(at + 1, s_tg.bot_username) == 0;
-}
-
 static void cap_im_tg_handle_callback_query(cJSON *query)
 {
     cJSON *id_json = cJSON_GetObjectItem(query, "id");
