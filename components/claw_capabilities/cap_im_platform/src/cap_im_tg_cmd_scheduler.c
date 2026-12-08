@@ -153,12 +153,13 @@ static cJSON *cap_im_tg_sched_get(const char *id)
     return root;
 }
 
-static void cap_im_tg_sched_send_details(const cap_im_tg_cmd_ctx_t *ctx, const char *id)
+static void cap_im_tg_sched_send_details(const cap_im_tg_cmd_ctx_t *ctx,
+                                         const char *id,
+                                         const char *note)
 {
     cJSON *snapshot;
     char text[640];
     char next[32];
-    char line[256];
 
     if (!id || !id[0]) {
         (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "task_missing"));
@@ -186,6 +187,11 @@ static void cap_im_tg_sched_send_details(const cap_im_tg_cmd_ctx_t *ctx, const c
                   next,
                   cJSON_IsNumber(runs_json) ? (int)runs_json->valuedouble : 0);
     cJSON_Delete(snapshot);
+    if (note && note[0]) {
+        size_t used = strlen(text);
+
+        snprintf(text + used, sizeof(text) - used, "\n\n%s", note);
+    }
 
     cJSON *keyboard = cap_im_tg_kb_new();
 
@@ -245,7 +251,7 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
     }
 
     if (action[0] && strcmp(action, "details") == 0) {
-        cap_im_tg_sched_send_details(ctx, id);
+        cap_im_tg_sched_send_details(ctx, id, NULL);
         return ESP_OK;
     }
     if (action[0] && (strcmp(action, "pause") == 0 || strcmp(action, "resume") == 0)) {
@@ -257,10 +263,12 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
 
         if (!ok) {
             cap_im_tg_fmt(text, sizeof(text), ctx->lang, "task_action_failed", output);
-            return cap_im_tg_ui_close(ctx, text);
+            /* Keep the menu: the action can be retried from it. */
+            cap_im_tg_sched_send_details(ctx, id, text);
+            return ESP_OK;
         }
         /* The details menu shows the new state immediately. */
-        cap_im_tg_sched_send_details(ctx, id);
+        cap_im_tg_sched_send_details(ctx, id, NULL);
         return ESP_OK;
     }
     if (action[0] && strcmp(action, "delete") == 0) {
@@ -493,7 +501,7 @@ void cap_im_tg_cmd_sched_callback(const cap_im_tg_cmd_ctx_t *ctx,
             (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pending_expired"));
             return;
         }
-        cap_im_tg_sched_send_details(ctx, id);
+        cap_im_tg_sched_send_details(ctx, id, NULL);
         return;
     }
     if (strcmp(verb, "p") == 0 || strcmp(verb, "r") == 0 || strcmp(verb, "del") == 0) {
