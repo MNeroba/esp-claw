@@ -405,6 +405,8 @@ esp_err_t claw_core_get_diagnostics(claw_core_handle_t core, claw_core_diagnosti
             core->diagnostics_model,
             sizeof(out_snapshot->model));
     out_snapshot->supports_vision = core->diagnostics_supports_vision;
+    out_snapshot->active_iterations = core->diagnostics_active_iterations;
+    out_snapshot->active_tool_calls = core->diagnostics_active_tool_calls;
     for (claw_core_pending_run_t *run = core->pending_runs; run; run = run->next) {
         bool seen = false;
         if (run->session_id && run->session_id[0]) {

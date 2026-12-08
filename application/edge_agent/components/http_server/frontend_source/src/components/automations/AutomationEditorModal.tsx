@@ -40,6 +40,7 @@ import { Modal } from '../ui/Modal';
 import { Switch } from '../ui/Switch';
 import { SelectInput, TextArea, TextInput } from '../ui/FormField';
 import { pushToast } from '../../state/toast';
+import { requestConfirm } from '../../state/confirm';
 import {
   automationInstruction,
   buildAutomationDefinition,
@@ -137,6 +138,7 @@ function scheduleSignature(form: AutomationForm): string {
 
 export const AutomationEditorModal: Component<EditorProps> = (props) => {
   const [form, setForm] = createSignal<AutomationForm>(emptyAutomationForm());
+  const [baseline, setBaseline] = createSignal<AutomationForm>(emptyAutomationForm());
   const [errors, setErrors] = createSignal<AutomationFormErrors>({});
   const [attempted, setAttempted] = createSignal(false);
   const [saveError, setSaveError] = createSignal<string | null>(null);
@@ -184,6 +186,7 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
         const isCopy = props.mode === 'duplicate';
         const next = detail ? formFromDetail(detail, isCopy) : emptyAutomationForm();
         setForm(next);
+        setBaseline(JSON.parse(JSON.stringify(next)) as AutomationForm);
         setErrors({});
         setAttempted(false);
         setSaveError(null);
@@ -228,7 +231,29 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
     const confirmed = AUTOMATION_ALLOWED_TOOLS.filter((id) => available.has(id));
     const fallback = AUTOMATION_ALLOWED_TOOLS.filter((id) => !available.has(id));
     return [...confirmed, ...fallback].map((id) => ({ id, label: automationToolLabel(id) }));
+  }
+  const selectedTools = () =>
+    new Set(
+      form()
+        .tools.split(',')
+        .map((value) => value.trim())
+        .filter(Boolean),
+    );
+  const allToolOptions = (): ToolOption[] => {
+    const known = toolOptions();
+    const ids = new Set(known.map((tool) => tool.id));
+    const unknown = [...selectedTools()]
+      .filter((id) => !ids.has(id))
+      .map((id) => ({ id, label: id }));
+    return [...known, ...unknown];
   };
+  const toggleTool = (id: string) => {
+    const next = selectedTools();
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    update({ tools: Array.from(next).join(',') });
+  };
+;
 
   const unsupportedCapability = () => {
     const value = form().capability.trim();
@@ -310,19 +335,34 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
   };
 
   const canShowError = () => saveError() ?? firstError();
+  const dirty = () => JSON.stringify(form()) !== JSON.stringify(baseline());
+
+  const requestClose = async () => {
+    if (saving()) return;
+    if (!dirty()) {
+      props.onClose();
+      return;
+    }
+    const discard = await requestConfirm({
+      title: t('unsavedTitle') as string,
+      message: t('unsavedConfirmLeave') as string,
+      confirmLabel: t('unsavedDiscard') as string,
+      cancelLabel: t('unsavedStay') as string,
+      tone: 'danger',
+    });
+    if (discard) props.onClose();
+  };
 
   return (
     <Modal
       open={props.open}
-      onClose={() => {
-        if (!saving()) props.onClose();
-      }}
+      onClose={() => void requestClose()}
       title={modeTitle()}
       subtitle={t('automationsEditorSubtitle') as string}
       widthClass="w-full max-w-3xl max-h-[calc(100vh-2rem)]"
       actions={
         <>
-          <Button variant="ghost" onClick={props.onClose} disabled={saving()}>
+          <Button variant="ghost" onClick={() => void requestClose()} disabled={saving()}>
             {t('automationsCancel')}
           </Button>
           <Button
@@ -759,14 +799,54 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
                     error={fieldError('maxRuns')}
                     onInput={(event) => update({ maxRuns: event.currentTarget.value })}
                   />
-                  <TextInput
-                    full
-                    label={t('automationsFieldTools')}
-                    hint={t('automationsFieldToolsHint') as string}
-                    value={form().tools}
-                    error={fieldError('tools')}
-                    onInput={(event) => update({ tools: event.currentTarget.value })}
-                  />
+                  <fieldset class="m-0 min-w-0 border-0 p-0 sm:col-span-2">
+                    <legend class="text-[0.8rem] font-medium text-[var(--color-text-secondary)]">
+                      {t('automationsFieldTools')}
+                    </legend>
+                    <p class="m-0 mt-1 text-[0.72rem] leading-snug text-[var(--color-text-muted)]">
+                      {t('automationsFieldToolsHint')}
+                    </p>
+                    <div class="mt-2 grid gap-1.5 sm:grid-cols-2">
+                      <For each={allToolOptions()}>
+                        {(tool) => {
+                          const checked = () => selectedTools().has(tool.id);
+                          const known = () => isAutomationAllowedTool(tool.id);
+                          return (
+                            <label
+                              class={[
+                                'flex min-w-0 cursor-pointer items-start gap-2 rounded-[var(--radius-sm)] border px-2.5 py-2 transition',
+                                checked()
+                                  ? 'border-[var(--color-border-strong)] bg-white/[0.04]'
+                                  : 'border-[var(--color-border-subtle)] hover:bg-white/[0.02]',
+                              ].join(' ')}
+                            >
+                              <input
+                                type="checkbox"
+                                class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--color-accent)]"
+                                checked={checked()}
+                                onChange={() => toggleTool(tool.id)}
+                              />
+                              <span class="min-w-0">
+                                <span class="block truncate text-[0.78rem] text-[var(--color-text-primary)]">
+                                  {known() ? automationToolLabel(tool.id) : tool.id}
+                                </span>
+                                <span class="block truncate font-mono text-[0.64rem] text-[var(--color-text-muted)]">
+                                  {known()
+                                    ? tool.id
+                                    : (t('automationsToolUnknown') as string)}
+                                </span>
+                              </span>
+                            </label>
+                          );
+                        }}
+                      </For>
+                    </div>
+                    <Show when={fieldError('tools')}>
+                      <p class="m-0 mt-1 text-[0.72rem] text-[var(--color-danger)]">
+                        {fieldError('tools')}
+                      </p>
+                    </Show>
+                  </fieldset>
                   <TextArea
                     full
                     label={t('automationsFieldInputJson')}

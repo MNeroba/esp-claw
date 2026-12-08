@@ -376,6 +376,10 @@ static esp_err_t execute_draft(const char *input_json,
 
     if (ctx && ctx->channel && strcmp(ctx->channel, "telegram") == 0) {
         owner = ctx->chat_id ? ctx->chat_id : "";
+    } else if (ctx && ctx->session_id && ctx->session_id[0]) {
+        /* Scope Web Chat drafts to the session that produced them. Older
+         * drafts without a session keep the legacy "web" owner. */
+        owner = ctx->session_id;
     }
     esp_err_t err = claw_automation_create_draft(def_json,
                                                  instruction ? instruction : "",

@@ -947,6 +947,7 @@ static void finish_execution(const claw_automation_def_t *def,
         strlcpy(exec->delivery, "unavailable", sizeof(exec->delivery));
         exec->notified = false;
         (void)claw_automation_store_write_execution(exec, result);
+        (void)claw_automation_store_record_last_execution(exec);
         cJSON_Delete(structured);
         cJSON_Delete(baseline);
         return;
@@ -971,6 +972,10 @@ static void finish_execution(const claw_automation_def_t *def,
         strlcpy(exec->delivery, "skipped", sizeof(exec->delivery));
     }
 
+    /* Record the compact last-execution snapshot before the final history
+     * write: a client that observes the terminal history state must never see
+     * a stale `last_execution` in the list response. */
+    (void)claw_automation_store_record_last_execution(exec);
     save_err = claw_automation_store_write_execution(exec, result);
     if (save_err != ESP_OK) {
         ESP_LOGE(TAG, "execution %s delivery status save failed: %s",
@@ -1008,6 +1013,7 @@ static void execute_item(const automation_queue_item_t *item)
         exec.finished_ms = automation_wall_ms();
         exec.duration_ms = (uint32_t)(automation_monotonic_ms() - started_mono);
         (void)claw_automation_store_write_execution(&exec, NULL);
+        (void)claw_automation_store_record_last_execution(&exec);
         automation_lock();
         s_run.active_exec_id[0] = '\0';
         s_run.active_automation_id[0] = '\0';
@@ -1025,6 +1031,7 @@ static void execute_item(const automation_queue_item_t *item)
         exec.finished_ms = automation_wall_ms();
         exec.duration_ms = (uint32_t)(automation_monotonic_ms() - started_mono);
         (void)claw_automation_store_write_execution(&exec, NULL);
+        (void)claw_automation_store_record_last_execution(&exec);
         automation_lock();
         s_run.active_exec_id[0] = '\0';
         s_run.active_automation_id[0] = '\0';
@@ -2035,6 +2042,59 @@ esp_err_t claw_automation_execution_json(const char *exec_id, char **out_json)
 esp_err_t claw_automation_summary_json(char **out_json)
 {
     return claw_automation_store_summary_json(out_json);
+}
+
+esp_err_t claw_automation_last_execution_json(const char *id, char **out_json)
+{
+    if (!id || !id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return claw_automation_store_last_execution_json(id, out_json);
+}
+
+esp_err_t claw_automation_runtime_json(char **out_json)
+{
+    cJSON *root = cJSON_CreateObject();
+    cJSON *active = cJSON_CreateObject();
+    cJSON *queue = cJSON_CreateArray();
+
+    *out_json = NULL;
+    if (!root || !active || !queue) {
+        cJSON_Delete(root);
+        cJSON_Delete(active);
+        cJSON_Delete(queue);
+        return ESP_ERR_NO_MEM;
+    }
+    automation_lock();
+    if (s_run.active_exec_id[0]) {
+        cJSON_AddStringToObject(active, "automation_id", s_run.active_automation_id);
+        cJSON_AddStringToObject(active, "exec_id", s_run.active_exec_id);
+        cJSON_AddItemToObject(root, "active", active);
+    } else {
+        cJSON_Delete(active);
+        cJSON_AddNullToObject(root, "active");
+    }
+    for (size_t i = 0; i < s_run.count; i++) {
+        const automation_queue_item_t *item =
+            &s_run.queue[(s_run.head + i) % CLAW_AUTOMATION_QUEUE_LEN];
+        cJSON *entry = cJSON_CreateObject();
+
+        if (!entry) {
+            continue;
+        }
+        cJSON_AddStringToObject(entry, "automation_id", item->automation_id);
+        cJSON_AddStringToObject(entry, "exec_id", item->exec_id);
+        cJSON_AddBoolToObject(entry, "manual", item->manual);
+        cJSON_AddNumberToObject(entry, "scheduled_ms", (double)item->scheduled_ms);
+        cJSON_AddItemToArray(queue, entry);
+    }
+    cJSON_AddNumberToObject(root, "queue_depth", s_run.count);
+    cJSON_AddBoolToObject(root, "slot_blocked", s_run.slot_blocked);
+    automation_unlock();
+    cJSON_AddItemToObject(root, "queue", queue);
+    *out_json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 size_t claw_automation_queue_depth(void)

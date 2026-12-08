@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount, type Component, type JSX } from 'solid-js';
+import { MoreHorizontal } from 'lucide-solid';
 import { t, tf, type TKey } from '../i18n';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -341,6 +342,43 @@ export const StatusPage: Component<{ onRestartRequest: () => void }> = (props) =
 
   const internet = () => internetState(network());
 
+  /** Only actionable warnings; normal Idle states stay neutral. */
+  const warnings = (): string[] => {
+    const list: string[] = [];
+    const ramPercent =
+      internalRam()?.used_percent ??
+      percentOf(internalRam()?.used_bytes, internalRam()?.total_bytes);
+    if (ramPercent !== null && ramPercent !== undefined && ramPercent >= 85) {
+      list.push(tf('statusWarningRam', { percent: formatPercent(ramPercent) }));
+    }
+    const fs = filesystem();
+    const fsPercent = fs?.used_percent ?? percentOf(fs?.used_bytes, fs?.total_bytes);
+    if (
+      (fsPercent !== null && fsPercent !== undefined && fsPercent >= 90) ||
+      (fs?.free_bytes !== null && fs?.free_bytes !== undefined && fs.free_bytes < 262144)
+    ) {
+      list.push(
+        tf('statusWarningStorage', {
+          free: formatBytes(fs?.free_bytes),
+          total: formatBytes(fs?.total_bytes),
+        }),
+      );
+    }
+    const system = storage()?.system_partition;
+    if (system?.status === 'warning') {
+      list.push(tf('statusWarningSystemPartition', { percent: formatPercent(system.used_percent) }));
+    }
+    if (llm()?.last_error || llm()?.last_request_status === 'error') {
+      list.push(tr('statusWarningLlm'));
+    }
+    for (const service of services()) {
+      if (service.state === 'error') {
+        list.push(tf('statusWarningService', { service: serviceTitle(service.name, service.id) }));
+      }
+    }
+    return list;
+  };
+
   return (
     <TabShell>
       <PageHeader
@@ -354,12 +392,42 @@ export const StatusPage: Component<{ onRestartRequest: () => void }> = (props) =
             <Button size="sm" variant="secondary" onClick={downloadReport} disabled={!current()}>
               {tr('statusDownloadReport')}
             </Button>
-            <Button size="sm" variant="secondary" onClick={() => setConfirmOpen(true)}>
-              {tr('sysInfoRestart')}
-            </Button>
+            <details class="relative">
+              <summary
+                class="inline-flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-text-secondary)] marker:hidden hover:bg-white/[0.05] hover:text-[var(--color-text-primary)]"
+                aria-label={tr('statusMoreActions')}
+                title={tr('statusMoreActions')}
+              >
+                <MoreHorizontal class="h-4 w-4" />
+              </summary>
+              <div class="absolute right-0 z-20 mt-1 w-48 rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] p-1 shadow-[0_18px_48px_rgba(0,0,0,0.45)]">
+                <button
+                  type="button"
+                  class="flex w-full items-center rounded-[var(--radius-sm)] px-2.5 py-2 text-left text-[0.8rem] text-[var(--color-danger)] hover:bg-[rgba(248,113,113,0.08)]"
+                  onClick={() => setConfirmOpen(true)}
+                >
+                  {tr('sysInfoRestart')}
+                </button>
+              </div>
+            </details>
           </>
         }
       />
+
+      <Show when={warnings().length > 0}>
+        <div class="border-b border-[rgba(246,173,85,0.25)] bg-[rgba(246,173,85,0.06)] px-4 py-2.5">
+          <ul class="m-0 flex list-none flex-col gap-1 p-0 text-[0.78rem] leading-snug text-[var(--color-orange)]">
+            <For each={warnings()}>
+              {(warning) => (
+                <li class="flex items-start gap-2">
+                  <span class="mt-[0.35rem] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-orange)]" />
+                  <span class="status-wrap">{warning}</span>
+                </li>
+              )}
+            </For>
+          </ul>
+        </div>
+      </Show>
 
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border-subtle)] px-4 py-2">
         <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--color-text-secondary)]">

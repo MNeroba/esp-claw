@@ -4,9 +4,11 @@ import { For, Show, type Component } from 'solid-js';
 import type { AutomationDraft } from '../../api/client';
 import { t, tf } from '../../i18n';
 import {
+  AUTOMATION_ALLOWED_TOOLS,
   automationToolLabel,
   automationTypeLabel,
   deliveryChannelLabel,
+  formatDateTimeMs,
   formatSchedule,
   notifyPolicyLabel,
 } from '../../utils/automations';
@@ -20,6 +22,7 @@ type DraftCardsProps = {
   drafts: AutomationDraft[];
   busyId: string | null;
   feedback: Record<string, DraftFeedback>;
+  nextRuns?: Record<string, number>;
   onConfirm: (draft: AutomationDraft) => void;
   onCancel: (draft: AutomationDraft) => void;
 };
@@ -53,7 +56,10 @@ function draftDestination(draft: AutomationDraft): string {
 
 function draftTools(draft: AutomationDraft): string {
   const tools = (draft.def.tools ?? []).filter(Boolean);
-  return tools.length > 0 ? tools.join(', ') : (t('automationsDraftNoTools') as string);
+  if (tools.length > 0) return tools.map(automationToolLabel).join(', ');
+  // The backend allows exactly this read-only set when a task has no explicit
+  // list. Show it instead of implying that no tools are available.
+  return `${AUTOMATION_ALLOWED_TOOLS.map(automationToolLabel).join(', ')} ${t('automationsDraftDefaultTools')}`;
 }
 
 /**
@@ -142,6 +148,14 @@ export const AutomationDraftCards: Component<DraftCardsProps> = (props) => (
                   value={formatSchedule(draft.def.schedule)}
                 />
                 <Meta
+                  label={t('automationsDraftNextRun') as string}
+                  value={
+                    (props.nextRuns?.[draft.id] ?? 0) > 0
+                      ? formatDateTimeMs(props.nextRuns![draft.id], false)
+                      : (t('automationsDraftNextUnknown') as string)
+                  }
+                />
+                <Meta
                   label={t('automationsDraftDestination') as string}
                   value={draftDestination(draft)}
                 />
@@ -164,6 +178,26 @@ export const AutomationDraftCards: Component<DraftCardsProps> = (props) => (
                   value={formatDuration(draft.def.limits?.timeout_ms ?? 0)}
                 />
                 <Meta label={t('automationsDraftTools') as string} value={draftTools(draft)} />
+                <Meta
+                  label={t('automationsDraftMaxIterations') as string}
+                  value={
+                    (draft.def.limits?.max_iterations ?? 0) > 0
+                      ? formatCount(draft.def.limits.max_iterations)
+                      : (t('automationsDraftUnlimited') as string)
+                  }
+                />
+                <Meta
+                  label={t('automationsDraftMaxToolCalls') as string}
+                  value={
+                    (draft.def.limits?.max_tool_calls ?? 0) > 0
+                      ? formatCount(draft.def.limits.max_tool_calls)
+                      : (t('automationsDraftUnlimited') as string)
+                  }
+                />
+                <Meta
+                  label={t('automationsDraftRetries') as string}
+                  value={formatCount(draft.def.limits?.retries ?? 0)}
+                />
               </div>
 
               <Show when={feedback()}>

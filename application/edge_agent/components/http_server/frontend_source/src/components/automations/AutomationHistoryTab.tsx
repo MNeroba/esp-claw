@@ -93,15 +93,28 @@ export const AutomationHistoryTab: Component<HistoryTabProps> = (props) => {
     }
     const selected = filterId();
     try {
+      const limit = reset && quiet ? Math.min(100, Math.max(PAGE_SIZE, items().length)) : PAGE_SIZE;
       const response = await fetchAutomationHistory(
         selected === 'all' ? undefined : selected,
         reset ? 0 : items().length,
-        PAGE_SIZE,
+        limit,
       );
       if (seq !== requestSeq) return;
       const page = Array.isArray(response.items) ? response.items : [];
-      setItems(reset ? page : [...items(), ...page]);
-      setHasMore(page.length === PAGE_SIZE);
+      if (reset && quiet) {
+        // Merge a fresh head into the loaded pages instead of resetting the
+        // list: pagination, scroll position and the open detail modal survive.
+        const merged = [...page];
+        const seen = new Set(page.map((execution) => execution.id));
+        for (const execution of items()) {
+          if (!seen.has(execution.id)) merged.push(execution);
+        }
+        setItems(merged);
+        setHasMore(page.length === limit && (hasMore() || merged.length > page.length));
+      } else {
+        setItems(reset ? page : [...items(), ...page]);
+        setHasMore(page.length === limit);
+      }
     } catch (err) {
       if (seq !== requestSeq) return;
       setError(automationErrorText(err, t('automationsRequestFailed') as string));
@@ -145,11 +158,11 @@ export const AutomationHistoryTab: Component<HistoryTabProps> = (props) => {
   );
 
   createEffect(() => {
-    if (activeCount() === 0) return;
-    if (items().length > PAGE_SIZE) return;
+    // Refresh the head even after several pages were loaded. This keeps new and
+    // active executions current without discarding older history.
     const timer = window.setInterval(() => {
       if (!document.hidden) void loadHistory(true, true);
-    }, HISTORY_POLL_MS);
+    }, activeCount() > 0 ? HISTORY_POLL_MS : HISTORY_POLL_MS * 2);
     onCleanup(() => window.clearInterval(timer));
   });
 

@@ -1212,6 +1212,30 @@ esp_err_t cap_scheduler_get_counts(uint32_t *out_total, uint32_t *out_enabled)
     return ESP_OK;
 }
 
+esp_err_t cap_scheduler_get_capacity(uint32_t *out_used,
+                                     uint32_t *out_max,
+                                     uint32_t *out_managed)
+{
+    uint32_t used = 0;
+    uint32_t managed = 0;
+
+    if (!out_used || !out_max || !out_managed) return ESP_ERR_INVALID_ARG;
+    if (!s_cap_scheduler.initialized) return ESP_ERR_INVALID_STATE;
+
+    cap_scheduler_lock();
+    for (size_t i = 0; i < s_cap_scheduler.max_items; i++) {
+        const cap_scheduler_entry_t *entry = &s_cap_scheduler.entries[i];
+        if (!entry->occupied) continue;
+        if (used < UINT32_MAX) used++;
+        if (strncmp(entry->item.id, "auto_", 5) == 0 && managed < UINT32_MAX) managed++;
+    }
+    *out_max = s_cap_scheduler.max_items;
+    cap_scheduler_unlock();
+    *out_used = used;
+    *out_managed = managed;
+    return ESP_OK;
+}
+
 esp_err_t cap_scheduler_preview_next(const cap_scheduler_item_t *item,
                                      int64_t anchor_ms,
                                      size_t count,

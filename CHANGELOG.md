@@ -2,6 +2,49 @@
 
 ## 2026-12-08
 
+### Web UI 2.0 — navigation, Web Chat, status and Skills
+
+* New Agent / Device / Settings navigation with a persisted collapsed state,
+  Settings flyout in collapsed mode, last-route restore and Chat as the default
+  route. Top bar shows web/Wi-Fi/agent/model/queue and keeps IP/storage out.
+* Web Chat 2.0: full-height workspace, session search and Web/Telegram/Automation
+  filters, per-session drafts and scroll, dialog header with global model setup,
+  real Agent Core lifecycle (queued → context → LLM → tool → result → response),
+  elapsed time/model/iterations/tool calls, and per-session Stop that waits for the
+  terminal state.
+* Composer: auto-grow, IME-safe Enter, image paste/drag-and-drop, previews with
+  size and removal, pre-upload limits, localized errors and no half-uploaded files.
+* Messages: copy response/code, Retry with confirmation, Continue, timestamps when
+  present, existing DOMPurify/Markdown pipeline. Automation drafts are scoped to
+  the source session, show the next run and the real default tool set.
+* Automations: visible Run Now/Stop, tools checkbox editor, container-query table
+  vs cards, history head merge that keeps pagination/scroll/detail state.
+* System Status: actionable warning strip and Restart in the actions menu.
+* Skills: read-only `/api/skills` catalog backed by the device registry; Lua
+  Modules remain separate.
+* Accessibility: modal focus trap, initial/restore focus, Escape and
+  `aria-labelledby`; shared unsaved-change confirmation.
+* Bundle 204 997 B gzip; firmware 3 290 800 B; no new permanent task, no DATA
+  format and no NVS/partition-table change.
+
+### Web UI 2.0 — Stage A: truthful automation data
+
+* Automation list and summary now expose the real last execution and live worker
+  queue instead of scheduler publication status: separate definition, execution
+  and delivery states, compact `last_execution` in state, `runtime` snapshot.
+* KPI: Total / Scheduled / Running / Queued / Paused / Failed last run / Next run,
+  each an interactive list filter; one-shot completed tasks no longer count as
+  active.
+* Scheduler capacity is read from the scheduler (`used/max/managed/legacy/free`),
+  no hard-coded 32; creation warnings explain full/near-full limits.
+* Automations summary and task list refresh together (active/idle intervals,
+  visibility, CRUD, cross-tab revision); stale responses are ignored and last good
+  data stays visible.
+* Unsaved-change protection: shared confirm dialog, guarded route changes and
+  Memory/Files/automation editor reloads; the automation editor no longer closes
+  silently with edits.
+* Web UI bundle 193 750 B gzip; firmware 3 275 424 B.
+
 ### Reconciliation lock microfix
 
 * Acquire the automation recursive mutex before the `txn_checked`/`txn_dirty`

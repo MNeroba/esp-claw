@@ -855,6 +855,28 @@ static cJSON *build_llm(const status_snapshot_t *snapshot)
 /* agent                                                                     */
 /* ------------------------------------------------------------------------- */
 
+static const char *agent_phase_name(const status_snapshot_t *snapshot)
+{
+    if (!snapshot->core_available) return "unavailable";
+    switch (snapshot->core.phase) {
+    case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_BUILD_ITERATION_CONTEXT:
+    case CLAW_CORE_AGENT_LOOP_PHASE_BUILDING_ITERATION_CONTEXT:
+        return "preparing_context";
+    case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_LLM_HTTP:
+    case CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP:
+        return "waiting_llm";
+    case CLAW_CORE_AGENT_LOOP_PHASE_AFTER_LLM_BEFORE_TOOL:
+        return "processing_result";
+    case CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL:
+        return "executing_tool";
+    case CLAW_CORE_AGENT_LOOP_PHASE_FINALIZING:
+        return "generating_response";
+    case CLAW_CORE_AGENT_LOOP_PHASE_IDLE:
+    default:
+        return "idle";
+    }
+}
+
 static const char *agent_state_name(const status_snapshot_t *snapshot)
 {
     if (!snapshot->core_available) return "Unavailable";
@@ -877,6 +899,24 @@ static cJSON *build_agent(const status_snapshot_t *snapshot)
 
     if (!agent) return NULL;
     cJSON_AddStringToObject(agent, "state", agent_state_name(snapshot));
+    cJSON_AddStringToObject(agent, "phase", agent_phase_name(snapshot));
+    if (snapshot->core.active_session_id[0]) {
+        cJSON_AddStringToObject(agent, "active_session_id", snapshot->core.active_session_id);
+    } else {
+        cJSON_AddNullToObject(agent, "active_session_id");
+    }
+    if (snapshot->core.phase == CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL &&
+            snapshot->core.current_tool[0]) {
+        cJSON_AddStringToObject(agent, "current_tool", snapshot->core.current_tool);
+    } else {
+        cJSON_AddNullToObject(agent, "current_tool");
+    }
+    cJSON_AddStringToObject(agent, "model", snapshot->core.model);
+    cJSON_AddBoolToObject(agent, "supports_vision", snapshot->core.supports_vision);
+    json_add_u64(agent, "active_iterations", snapshot->core.active_iterations,
+                 snapshot->core_available);
+    json_add_u64(agent, "active_tool_calls", snapshot->core.active_tool_calls,
+                 snapshot->core_available);
     json_add_u64(agent, "active_sessions", snapshot->core.active_sessions,
                  snapshot->core_available);
     processed_messages = snapshot->core.successful_runs;

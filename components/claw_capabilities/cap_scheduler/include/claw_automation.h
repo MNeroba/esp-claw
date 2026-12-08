@@ -214,6 +214,10 @@ esp_err_t claw_automation_preview_json(const claw_automation_def_t *def,
 
 /** Aggregated counters for the Automations page header and settings tab. */
 esp_err_t claw_automation_summary_json(char **out_json);
+/** Live worker state: the active execution and the queued automation ids. */
+esp_err_t claw_automation_runtime_json(char **out_json);
+/** Compact last-execution snapshot stored with the automation state. */
+esp_err_t claw_automation_last_execution_json(const char *id, char **out_json);
 size_t claw_automation_queue_depth(void);
 
 /** Called by the `automation_dispatch` capability (event router action). */

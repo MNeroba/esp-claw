@@ -57,6 +57,10 @@ typedef struct {
     char model[CLAW_CORE_MODEL_NAME_SIZE];
     /** True when the active endpoint/model accepts image input. */
     bool supports_vision;
+    /** Completed tool rounds in the in-flight request. */
+    uint32_t active_iterations;
+    /** Tool calls issued by the in-flight request. */
+    uint32_t active_tool_calls;
 } claw_core_diagnostics_t;
 
 #define CLAW_CORE_REQUEST_FLAG_PUBLISH_OUT_MESSAGE (1U << 0)

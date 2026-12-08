@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onCleanup } from 'solid-js';
 import { t } from '../i18n';
+import { requestConfirm } from './confirm';
 
 export type TabId =
   | 'status'
@@ -12,7 +13,8 @@ export type TabId =
   | 'capabilities'
   | 'skills'
   | 'files'
-  | 'automations';
+  | 'automations'
+  | 'skillcatalog';
 
 const [dirtyTabs, setDirtyTabs] = createSignal<Record<TabId, boolean>>({
   status: false,
@@ -26,6 +28,7 @@ const [dirtyTabs, setDirtyTabs] = createSignal<Record<TabId, boolean>>({
   skills: false,
   files: false,
   automations: false,
+  skillcatalog: false,
 });
 
 export function isDirty(tab: TabId) {
@@ -62,8 +65,13 @@ export function installUnsavedGuard() {
   });
 }
 
-export function confirmTabSwitch() {
+export async function confirmTabSwitch() {
   if (!anyDirty()) return true;
-  const message = t('unsavedConfirmLeave') as string;
-  return window.confirm(message);
+  return requestConfirm({
+    title: t('unsavedTitle') as string,
+    message: t('unsavedConfirmLeave') as string,
+    confirmLabel: t('unsavedDiscard') as string,
+    cancelLabel: t('unsavedStay') as string,
+    tone: 'danger',
+  });
 }

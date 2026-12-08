@@ -26,6 +26,7 @@ const { values } = parseArgs({
     port: { type: 'string', default: '4199' },
     debugPort: { type: 'string', default: '9333' },
     page: { type: 'string', default: 'status' },
+    route: { type: 'string' },
     dist: { type: 'string' },
     'live-url': { type: 'string' },
     cookie: { type: 'string' },
@@ -161,7 +162,8 @@ for (const viewport of VIEWPORTS) {
       mobile: viewport.width < 700,
     });
     const origin = values['live-url'] ? values['live-url'].replace(/\/$/, '') : `http://127.0.0.1:${values.port}`;
-    const url = `${origin}/?lang=${lang}${values.page !== 'status' ? `#${values.page}` : ''}`;
+    const route = values.route ?? (values.page !== 'status' ? values.page : null);
+    const url = `${origin}/?lang=${lang}${route ? `#${route}` : ''}`;
     await cdp.send('Page.navigate', { url });
     await sleep(Number(values['settle-ms']));
     // Expand every collapsible section so the whole page is visible.

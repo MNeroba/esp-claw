@@ -1093,9 +1093,31 @@ export type WebImSession = {
   chat_id: string;
   alias: string;
   activity_order: number;
+  /** Device timestamp of the last message, when the catalog provides it. */
+  updated_at?: number;
+  delivery_state?: string;
+  agent_id?: number;
   reply_channel: string;
   can_send: boolean;
   run_state: 'idle' | 'queued' | 'running';
+};
+
+export type WebImPhase =
+  | 'idle'
+  | 'preparing_context'
+  | 'waiting_llm'
+  | 'executing_tool'
+  | 'processing_result'
+  | 'generating_response';
+
+export type WebImProgress = {
+  active: boolean;
+  phase: WebImPhase;
+  tool: string | null;
+  model: string;
+  iterations: number;
+  tool_calls: number;
+  queue_depth: number;
 };
 export type WebImSessionPage = { items: WebImSession[]; has_more: boolean; next_cursor: number; boot_id: string };
 export type WebImHistory = { delivery_state?: string; messages: WebImMessage[]; total: number; revision: number; has_more: boolean; next_before: number; run_state: WebImSession['run_state']; boot_id: string };
@@ -1105,6 +1127,25 @@ export function fetchWebimSessions(source = 'all', cursor = 0) {
 }
 export function fetchWebimSession(id: string) {
   return request<WebImSession>(`/api/webim/sessions/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(10000) }, 'Conversation unavailable');
+}
+export function fetchWebimProgress(session: string) {
+  return request<WebImProgress>(
+    `/api/webim/progress?session=${encodeURIComponent(session)}`,
+    { signal: AbortSignal.timeout(4000) },
+    'Could not read request progress',
+  );
+}
+export function cancelWebimRequest(session: string) {
+  return request<{ ok: boolean; error?: string }>(
+    '/api/webim/cancel',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session }),
+      signal: AbortSignal.timeout(8000),
+    },
+    'Could not stop the request',
+  );
 }
 export function fetchWebimHistory(id: string, before = 0) {
   return request<WebImHistory>(`/api/webim/sessions/${encodeURIComponent(id)}/messages?before=${before}`, { signal: AbortSignal.timeout(10000) }, 'Could not load history');
@@ -1124,6 +1165,27 @@ export function sendWebimMessage(session: string, messageId: string, text: strin
     body: JSON.stringify({ session, client_message_id: messageId, text, files }),
     signal: AbortSignal.timeout(15000),
   }, 'Could not send message');
+}
+
+/* ── /api/skills ─────────────────────────────────────────────────────────── */
+
+export type SkillCatalogItem = {
+  id: string;
+  summary: string;
+  file: string;
+  mode: 'system' | 'runtime';
+  runtime: boolean;
+  source: 'system' | 'data';
+  cap_groups: string[];
+};
+
+export async function fetchSkills() {
+  const data = await request<{ skills: SkillCatalogItem[]; count: number }>(
+    '/api/skills',
+    { signal: AbortSignal.timeout(8000) },
+    'Could not load the skills catalog',
+  );
+  return Array.isArray(data.skills) ? data.skills : [];
 }
 
 /* ── /api/automations ─────────────────────────────────────────────────────── */
@@ -1209,6 +1271,25 @@ export type AutomationDefinition = {
   tools: string[];
 };
 
+/** Compact snapshot of the last run, persisted beside the automation state.
+ *  Produced by the Automation Manager, not by the scheduler. */
+export type AutomationLastExecution = {
+  id: string;
+  state: AutomationExecutionState;
+  delivery: AutomationDeliveryState | '' | (string & {});
+  started_ms: number;
+  finished_ms: number;
+  duration_ms: number;
+  iterations: number;
+  tool_calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  changed: boolean;
+  usage_estimated: boolean;
+  summary: string;
+  error: string;
+};
+
 /** Runtime counters added by the list endpoint. */
 export type AutomationRuntime = {
   /** The list endpoint omits some counters when the scheduler has no snapshot
@@ -1220,10 +1301,32 @@ export type AutomationRuntime = {
   /** cap_scheduler_status_t: -1 unknown, 0 scheduled, 1 paused, 2 running,
    *  3 completed, 4 error, 5 disabled. */
   scheduler_status: number;
+  /** Last completed attempt; absent until the first run. */
+  last_execution?: AutomationLastExecution | null;
 };
 
 export type AutomationItem = AutomationDefinition & AutomationRuntime;
 export type AutomationDetail = AutomationDefinition & { instruction?: string };
+
+/** Live worker state, independent of the scheduler snapshot. */
+export type AutomationWorkerActive = {
+  automation_id: string;
+  exec_id: string;
+};
+
+export type AutomationWorkerQueueEntry = {
+  automation_id: string;
+  exec_id: string;
+  manual: boolean;
+  scheduled_ms: number;
+};
+
+export type AutomationWorkerRuntime = {
+  active: AutomationWorkerActive | null;
+  queue: AutomationWorkerQueueEntry[];
+  queue_depth: number;
+  slot_blocked: boolean;
+};
 
 /** A natural-language automation proposal created from Web Chat or IM.
  *  Drafts expire after 15 minutes and must be confirmed or cancelled. */
@@ -1231,6 +1334,7 @@ export type AutomationDraft = {
   id: string;
   def: AutomationDefinition;
   instruction: string;
+  /** Web session id, Telegram chat id, or legacy "web". */
   owner: string;
   created_ms: number;
   expires_ms: number;
@@ -1240,6 +1344,7 @@ export type AutomationListResponse = {
   items: AutomationItem[];
   offset: number;
   limit: number;
+  runtime?: AutomationWorkerRuntime | null;
 };
 
 export type AutomationHistoryResponse = {
@@ -1276,10 +1381,21 @@ export type AutomationExecution = {
 
 export type AutomationSummary = {
   total: number;
+  /** Raw `enabled` flags, including paused definitions. */
   enabled: number;
+  /** Enabled, not paused and not a finished one-shot task. */
+  active?: number;
+  disabled?: number;
   paused: number;
+  /** Finished one-shot definitions. */
+  completed?: number;
+  /** Active definitions with a future fire time. */
+  scheduled?: number;
   running: number;
+  queued?: number;
   failed: number;
+  timed_out?: number;
+  interrupted?: number;
   next_ms: number;
   history_bytes: number;
   defs_bytes: number;
@@ -1291,8 +1407,17 @@ export type AutomationSummary = {
   storage_free_bytes?: number | null;
   /** Device-computed low-storage flag (history pruning may run). */
   storage_warning?: boolean | null;
-  /** Scheduler capacity (currently 32). */
+  /** Real scheduler slot usage reported by the scheduler. */
+  scheduler_used?: number | null;
+  scheduler_max?: number | null;
+  scheduler_managed?: number | null;
+  scheduler_legacy?: number | null;
+  scheduler_free?: number | null;
+  scheduler_full?: boolean | null;
+  /** Legacy diagnostics fields kept for older firmware. */
   scheduler_max_items?: number | null;
+  scheduler_total?: number | null;
+  runtime?: AutomationWorkerRuntime | null;
 };
 
 export type AutomationSettings = {
@@ -1485,9 +1610,10 @@ export function fetchAutomationLegacy() {
 }
 
 /** Drafts proposed by the agent from a natural-language request. */
-export async function fetchAutomationDrafts(signal?: AbortSignal) {
+export async function fetchAutomationDrafts(session?: string, signal?: AbortSignal) {
+  const query = session ? `?session=${encodeURIComponent(session)}` : '';
   const data = await request<{ items: AutomationDraft[] }>(
-    '/api/automations/drafts',
+    `/api/automations/drafts${query}`,
     { signal: signal ?? AbortSignal.timeout(8000) },
     'Could not load automation drafts',
   );
@@ -1497,13 +1623,17 @@ export async function fetchAutomationDrafts(signal?: AbortSignal) {
 export type AutomationDraftAction = 'confirm' | 'cancel';
 
 /** Confirm (create the automation) or cancel a pending draft. */
-export async function runAutomationDraftAction(id: string, action: AutomationDraftAction) {
+export async function runAutomationDraftAction(
+  id: string,
+  action: AutomationDraftAction,
+  session?: string,
+) {
   const response = await request<AutomationOk & { id?: string }>(
     '/api/automations/drafts/action',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, action }),
+      body: JSON.stringify({ id, action, ...(session ? { session } : {}) }),
       signal: AbortSignal.timeout(15000),
     },
     'Could not update the automation draft',

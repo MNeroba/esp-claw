@@ -1,37 +1,90 @@
 import { DropdownMenu } from '@kobalte/core/dropdown-menu';
-import { For, Show, createEffect, createSignal, onCleanup, onMount, type Component } from 'solid-js';
-import { ChevronDown, ImagePlus, LoaderCircle, MessageSquare, MoreHorizontal, PanelLeft, Plus, SendHorizontal, X } from 'lucide-solid';
+import {
+  Copy,
+  LoaderCircle,
+  MessageSquare,
+  MoreHorizontal,
+  PanelLeft,
+  Plus,
+  Search,
+  SendHorizontal,
+  Square,
+  X,
+} from 'lucide-solid';
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  onCleanup,
+  onMount,
+  type Component,
+} from 'solid-js';
+
 import {
   createFolder,
+  deletePath,
   fetchAutomationDrafts,
+  previewAutomationSchedule,
   runAutomationDraftAction,
   uploadFile,
   type AutomationDraft,
+  type WebImMessage,
   type WebImSession,
 } from '../api/client';
 import { createWebChat } from '../state/webim';
 import { t, tf } from '../i18n';
 import {
   automationDraftActionErrorText,
+  formatDateTimeMs,
   isDraftGone,
 } from '../utils/automations';
+import { formatBytes, formatDuration } from '../utils/format';
 import { requestAutomationsRefresh } from '../state/automations';
 import { pushToast } from '../state/toast';
+import { requestConfirm } from '../state/confirm';
+import {
+  appConfig,
+  appStatus,
+  ensureConfigGroups,
+  reloadStatus,
+  saveConfig,
+} from '../state/config';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
-import { MarkdownMessage, loadMarkdownRuntime } from '../components/webim/MarkdownMessage';
+import { ChatMessage } from '../components/webim/ChatMessage';
+import { ChatComposer, type AttachmentMeta } from '../components/webim/ChatComposer';
+import { ChatProgress } from '../components/webim/ChatProgress';
+import { loadMarkdownRuntime } from '../components/webim/MarkdownMessage';
 import {
   AutomationDraftCards,
   type DraftFeedback,
 } from '../components/automations/AutomationDraftCards';
 
-/** Pending natural-language automation drafts are polled while chat is open. */
 const DRAFT_POLL_MS = 5000;
+const PROGRESS_POLL_MS = 1000;
+const MAX_IMAGES = 4;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+type SessionFilter = 'all' | 'web' | 'telegram' | 'automation';
+
+function sourceKind(source: string): string {
+  return source === 'local' ? 'web' : source;
+}
+
+function sourceLabel(source: string): string {
+  const kind = sourceKind(source);
+  if (kind === 'web') return t('chatFilterWeb') as string;
+  if (kind === 'telegram') return t('chatFilterTelegram') as string;
+  if (kind === 'automation') return t('chatFilterAutomation') as string;
+  return source;
+}
 
 export const WebImPage: Component = () => {
   const chat = createWebChat();
   const [sidebar, setSidebar] = createSignal(true);
-  const [markdown, setMarkdown] = createSignal(false);
+  const [search, setSearch] = createSignal('');
+  const [sourceFilter, setSourceFilter] = createSignal<SessionFilter>('all');
   const [menu, setMenu] = createSignal('');
   const [dialog, setDialog] = createSignal<{ kind: 'rename' | 'delete'; session: WebImSession }>();
   const [title, setTitle] = createSignal('');
@@ -39,61 +92,256 @@ export const WebImPage: Component = () => {
   const [saving, setSaving] = createSignal(false);
   const [uploading, setUploading] = createSignal(false);
   const [newMessages, setNewMessages] = createSignal(false);
+  const [markdown, setMarkdown] = createSignal(false);
   const [drafts, setDrafts] = createSignal<AutomationDraft[]>([]);
   const [draftBusyId, setDraftBusyId] = createSignal<string | null>(null);
   const [draftFeedback, setDraftFeedback] = createSignal<Record<string, DraftFeedback>>({});
+  const [draftResult, setDraftResult] = createSignal('');
+  const [nextRuns, setNextRuns] = createSignal<Record<string, number>>({});
+  const [attachmentMeta, setAttachmentMeta] = createSignal<Record<string, AttachmentMeta>>({});
+  const [modelOpen, setModelOpen] = createSignal(false);
+  const [modelDraft, setModelDraft] = createSignal('');
+  const [modelSaving, setModelSaving] = createSignal(false);
+  const [modelError, setModelError] = createSignal('');
+  const [cancelNotice, setCancelNotice] = createSignal('');
+  const [now, setNow] = createSignal(Date.now());
   let draftTimer: number | undefined;
+  let progressTimer: number | undefined;
+  let clockTimer: number | undefined;
   let draftBusy = false;
   let draftRefreshPending = false;
   let draftDisposed = false;
-  let messagesEl: HTMLDivElement | undefined, inputEl: HTMLTextAreaElement | undefined, fileEl: HTMLInputElement | undefined;
-  let renderedSession = '', renderedCount = 0;
-  const label = (s?: WebImSession) => s?.title || (s?.source && s.source !== 'web' ? `${s.source} · ${s.alias}` : t('chatNew') as string);
-  const repliesToSource = () => !!chat.session()?.reply_channel && chat.session()!.reply_channel !== 'web';
+  let draftResultTimer: number | undefined;
+  let messagesEl: HTMLDivElement | undefined;
+  let modelRef: HTMLDivElement | undefined;
+  let renderedSession = '';
+  let renderedCount = 0;
+  const previewed = new Set<string>();
+  const previewBusy = new Set<string>();
+
+  const label = (session?: WebImSession) =>
+    session?.title || (session?.source && sourceKind(session.source) !== 'web'
+      ? `${sourceLabel(session.source)} · ${session.alias}`
+      : (t('chatNew') as string));
   const pending = () => chat.thread().pending;
-  const running = () => chat.thread().run !== 'idle';
-  const canSend = () => chat.online() && (!chat.active() || chat.session()?.can_send) && !uploading() && !running() && pending()?.state !== 'sending';
-  const bottom = () => { if (messagesEl) { messagesEl.scrollTop = messagesEl.scrollHeight; chat.scroll(messagesEl.scrollTop); } setNewMessages(false); };
-  const select = (id: string) => { setMenu(''); if (window.innerWidth < 768) setSidebar(false); setNewMessages(false); void chat.select(id); };
-  const fresh = () => { chat.fresh(); if (window.innerWidth < 768) setSidebar(false); setMenu(''); inputEl?.focus(); };
-  const openDialog = (kind: 'rename' | 'delete', session: WebImSession) => { setDialog({ kind, session }); setTitle(label(session)); setMenu(''); setActionError(''); };
+  const running = () => chat.thread().run === 'running';
+  const queued = () =>
+    chat.thread().run === 'queued' ||
+    (chat.thread().run === 'idle' && pending()?.state === 'accepted');
+  const cancelling = () => chat.thread().cancelling === true;
+  const busy = () =>
+    running() || queued() || cancelling() || pending()?.state === 'sending';
+  const canSend = () =>
+    chat.online() &&
+    (!chat.active() || !!chat.session()?.can_send) &&
+    !uploading() &&
+    !busy() &&
+    pending()?.state !== 'sending';
+  const elapsed = () => {
+    const started = chat.thread().runStartedAt;
+    return started > 0 ? Math.max(0, now() - started) : 0;
+  };
+  const currentModel = () => appStatus()?.llm?.model || appConfig().llm_model || '';
+  const provider = () => appStatus()?.llm?.provider || '—';
+  const reasoning = () => appConfig().llm_reasoning_effort || '—';
+  const agentState = () => {
+    if (!chat.online()) return t('agentOffline') as string;
+    const state = appStatus()?.agent?.state;
+    if (state === 'Error') return t('agentError') as string;
+    if (state === 'Idle') return t('agentIdle') as string;
+    return t('agentRunning') as string;
+  };
+
+  const visibleSessions = () => {
+    const keyword = search().trim().toLowerCase();
+    const filter = sourceFilter();
+    return chat.sessions().filter((session) => {
+      const kind = sourceKind(session.source);
+      if (filter === 'automation') {
+        if (kind !== 'automation') return false;
+      } else if (filter === 'web') {
+        if (kind !== 'web') return false;
+      } else if (filter === 'telegram') {
+        if (kind !== 'telegram') return false;
+      } else if (kind === 'automation') {
+        // Autonomous sessions are opt-in; they must not clutter normal chats.
+        return false;
+      }
+      if (!keyword) return true;
+      return `${session.title} ${session.alias} ${session.session}`.toLowerCase().includes(keyword);
+    });
+  };
+
+  const bottom = () => {
+    if (messagesEl) {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      chat.scroll(messagesEl.scrollTop);
+    }
+    setNewMessages(false);
+  };
+  const select = (id: string) => {
+    setMenu('');
+    if (window.innerWidth < 768) setSidebar(false);
+    setNewMessages(false);
+    setActionError('');
+    void chat.select(id);
+  };
+  const fresh = () => {
+    chat.fresh();
+    if (window.innerWidth < 768) setSidebar(false);
+    setMenu('');
+    setActionError('');
+  };
+  const openDialog = (kind: 'rename' | 'delete', session: WebImSession) => {
+    setDialog({ kind, session });
+    setTitle(label(session));
+    setMenu('');
+    setActionError('');
+  };
   const commit = async () => {
-    const current = dialog(); if (!current || saving()) return;
-    setSaving(true); setActionError('');
+    const current = dialog();
+    if (!current || saving()) return;
+    setSaving(true);
+    setActionError('');
     try {
       if (current.kind === 'rename') await chat.rename(current.session.session, title().trim());
       else await chat.remove(current.session.session);
       setDialog(undefined);
-    } catch (e) { setActionError((e as Error).message); }
-    finally { setSaving(false); }
-  };
-  const upload = async (event: Event) => {
-    const target = event.currentTarget as HTMLInputElement, file = target.files?.[0];
-    if (!file) return;
-    const id = chat.active();
-    const path = `/inbox/webim/${Date.now().toString(36)}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-    setUploading(true); setActionError('');
-    try { await createFolder('/inbox/webim'); await uploadFile(path, file); chat.files(id, [...(chat.threads[id]?.files ?? []), path]); }
-    catch (e) { setActionError((e as Error).message); }
-    finally { setUploading(false); target.value = ''; }
+    } catch (e) {
+      setActionError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
   };
 
-  /** Poll pending drafts; a failure is silent so an older firmware without the
-   *  endpoint never disturbs the chat. */
+  const uploadMany = async (files: File[]) => {
+    if (uploading() || busy()) return;
+    setActionError('');
+    const current = chat.thread().files.length;
+    if (current + files.length > MAX_IMAGES) {
+      setActionError(tf('chatAttachmentLimit', { max: MAX_IMAGES }));
+      return;
+    }
+    for (const file of files) {
+      if (!file.type.startsWith('image/')) {
+        setActionError(t('chatAttachmentType') as string);
+        return;
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        setActionError(
+          tf('chatAttachmentTooLarge', {
+            size: formatBytes(file.size),
+            max: formatBytes(MAX_IMAGE_BYTES),
+          }),
+        );
+        return;
+      }
+    }
+    setUploading(true);
+    const added: string[] = [];
+    try {
+      await createFolder('/inbox/webim').catch(() => undefined);
+      const id = chat.active();
+      const meta: Record<string, AttachmentMeta> = { ...attachmentMeta() };
+      for (const [index, file] of files.entries()) {
+        const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const path = `/inbox/webim/${Date.now().toString(36)}_${index}_${safe}`;
+        await uploadFile(path, file);
+        added.push(path);
+        meta[path] = { name: file.name, size: file.size };
+      }
+      setAttachmentMeta(meta);
+      chat.files(id, [...(chat.threads[id]?.files ?? []), ...added]);
+    } catch (e) {
+      // Never leave half-uploaded files in DATA when the attachment set failed.
+      for (const path of added) void deletePath(path).catch(() => undefined);
+      setActionError(
+        tf('chatUploadFailed', { error: (e as Error).message || t('automationsRequestFailed') }),
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const removeAttachment = (path: string) => {
+    const id = chat.active();
+    chat.files(id, (chat.threads[id]?.files ?? []).filter((item) => item !== path));
+    const meta = { ...attachmentMeta() };
+    delete meta[path];
+    setAttachmentMeta(meta);
+    void deletePath(path).catch(() => undefined);
+  };
+
+  const sendMessage = async (retry = false) => {
+    bottom();
+    await chat.send(retry);
+    await loadDrafts();
+  };
+
+  const stop = async () => {
+    if (chat.thread().cancelling) return;
+    const ok = await chat.cancel();
+    if (ok) {
+      setCancelNotice(t('chatStopped') as string);
+      window.setTimeout(() => setCancelNotice(''), 4000);
+    } else {
+      pushToast(t('chatStopFailed') as string, 'error', 5000);
+    }
+  };
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      pushToast(t('chatCopied') as string, 'success', 1800);
+    } catch {
+      pushToast(t('chatCopy') as string, 'error', 2500);
+    }
+  };
+
+  const previousUser = (message: WebImMessage): WebImMessage | undefined => {
+    const messages = chat.thread().messages;
+    const index = messages.findIndex((item) => item.seq === message.seq);
+    for (let i = index - 1; i >= 0; i--) {
+      if (messages[i]?.role === 'user') return messages[i];
+    }
+    return undefined;
+  };
+
+  const retryMessage = async (message: WebImMessage) => {
+    const user = previousUser(message);
+    if (!user || busy()) return;
+    const ok = await requestConfirm({
+      title: t('chatRetryConfirmTitle') as string,
+      message: t('chatRetryConfirmBody') as string,
+      confirmLabel: t('chatRetryAction') as string,
+      cancelLabel: t('automationsCancel') as string,
+    });
+    if (!ok) return;
+    bottom();
+    await chat.replay(user.text);
+  };
+
+  const continueMessage = async () => {
+    if (busy()) return;
+    bottom();
+    await chat.replay(t('chatContinuePrompt') as string);
+  };
+
   const loadDrafts = async () => {
     if (draftDisposed) return;
     if (draftBusy) {
       draftRefreshPending = true;
       return;
     }
+    const session = chat.active();
+    if (!session) {
+      setDrafts([]);
+      return;
+    }
     draftBusy = true;
     try {
-      const items = await fetchAutomationDrafts();
-      if (draftDisposed) return;
-      // The device already drops expired drafts; comparing expires_ms with the
-      // browser clock would be wrong when the two clocks differ. Keep existing
-      // objects for unchanged ids so polling does not rebuild the cards (and
-      // reset the instruction scroll position) every 5 seconds.
+      const items = await fetchAutomationDrafts(session);
+      if (draftDisposed || chat.active() !== session) return;
       setDrafts((prev) => {
         const byId = new Map(prev.map((draft) => [draft.id, draft]));
         const next = items.map((item) => byId.get(item.id) ?? item);
@@ -103,7 +351,7 @@ export const WebImPage: Component = () => {
         return next;
       });
     } catch {
-      /* Keep the current cards; the next poll retries. */
+      /* Keep current cards on a transient failure. */
     } finally {
       draftBusy = false;
       if (draftRefreshPending && !draftDisposed) {
@@ -111,13 +359,6 @@ export const WebImPage: Component = () => {
         void loadDrafts();
       }
     }
-  };
-
-  const sendMessage = async (retry = false) => {
-    bottom();
-    await chat.send(retry);
-    // A send may have produced a new draft; refresh immediately.
-    await loadDrafts();
   };
 
   const actOnDraft = async (draft: AutomationDraft, action: 'confirm' | 'cancel') => {
@@ -129,30 +370,28 @@ export const WebImPage: Component = () => {
       return next;
     });
     try {
-      const response = await runAutomationDraftAction(draft.id, action);
+      const response = await runAutomationDraftAction(draft.id, action, chat.active());
       setDrafts((prev) => prev.filter((item) => item.id !== draft.id));
       const name = draft.def.name?.trim() || draft.id;
-      pushToast(
+      setDraftResult(
         action === 'confirm'
-          ? tf('automationsDraftConfirmed', { name, id: response.id ?? '—' })
-          : tf('automationsDraftCancelled', { name }),
-        'success',
-        4500,
+          ? tf('automationsDraftCreatedShort', { name })
+          : tf('automationsDraftCancelledShort', { name }),
       );
+      if (draftResultTimer !== undefined) window.clearTimeout(draftResultTimer);
+      draftResultTimer = window.setTimeout(() => setDraftResult(''), 5000);
       requestAutomationsRefresh();
       void loadDrafts();
+      if (action === 'confirm' && response.id) {
+        pushToast(tf('automationsDraftConfirmed', { name, id: response.id }), 'success', 4000);
+      }
     } catch (error) {
       const message = automationDraftActionErrorText(
         error,
         t('automationsRequestFailed') as string,
       );
-      setDraftFeedback((prev) => ({
-        ...prev,
-        [draft.id]: { kind: 'error', text: message },
-      }));
-      pushToast(message, 'error', 6000);
+      setDraftFeedback((prev) => ({ ...prev, [draft.id]: { kind: 'error', text: message } }));
       if (isDraftGone(error)) {
-        // Expired or already used: the card can no longer be actioned.
         setDrafts((prev) => prev.filter((item) => item.id !== draft.id));
         requestAutomationsRefresh();
       }
@@ -161,129 +400,547 @@ export const WebImPage: Component = () => {
     }
   };
 
+  const openModelMenu = () => {
+    setModelDraft(currentModel());
+    setModelError('');
+    setModelOpen(!modelOpen());
+  };
+
+  const applyModel = async () => {
+    const value = modelDraft().trim();
+    if (!value) {
+      setModelError(t('chatModelEmpty') as string);
+      return;
+    }
+    if (busy()) return;
+    setModelSaving(true);
+    setModelError('');
+    try {
+      await ensureConfigGroups(['llm']);
+      await saveConfig({ llm_model: value });
+      await reloadStatus();
+      setModelOpen(false);
+      pushToast(t('saveSuccess') as string, 'success');
+    } catch (e) {
+      setModelError((e as Error).message);
+    } finally {
+      setModelSaving(false);
+    }
+  };
+
   onMount(() => {
     if (window.innerWidth < 768) setSidebar(false);
     void chat.start();
+    void ensureConfigGroups(['llm']).catch(() => undefined);
     void loadDrafts();
     draftTimer = window.setInterval(() => {
       if (!document.hidden) void loadDrafts();
     }, DRAFT_POLL_MS);
+    progressTimer = window.setInterval(() => {
+      if (!document.hidden && running()) void chat.refreshProgress();
+    }, PROGRESS_POLL_MS);
+    clockTimer = window.setInterval(() => {
+      if (!document.hidden && busy()) setNow(Date.now());
+    }, 1000);
     const onVisibility = () => {
-      if (!document.hidden) void loadDrafts();
+      if (!document.hidden) {
+        void loadDrafts();
+        if (running()) void chat.refreshProgress();
+      }
     };
     document.addEventListener('visibilitychange', onVisibility);
     onCleanup(() => {
       draftDisposed = true;
       if (draftTimer !== undefined) window.clearInterval(draftTimer);
+      if (progressTimer !== undefined) window.clearInterval(progressTimer);
+      if (clockTimer !== undefined) window.clearInterval(clockTimer);
+      if (draftResultTimer !== undefined) window.clearTimeout(draftResultTimer);
       document.removeEventListener('visibilitychange', onVisibility);
     });
-    void loadMarkdownRuntime().then(() => setMarkdown(true)).catch(() => { /* Plain text remains available offline. */ });
+    void loadMarkdownRuntime().then(() => setMarkdown(true)).catch(() => undefined);
   });
+
+  // Drafts are owned by the current session; switching conversations must not
+  // show a card that belongs to another request.
   createEffect(() => {
-    const id = chat.active(), count = chat.thread().messages.length, savedScroll = chat.thread().scroll;
-    const switched = renderedSession !== id;
-    const added = count > renderedCount;
-    renderedSession = id; renderedCount = count;
-    requestAnimationFrame(() => {
-      if (!messagesEl) return;
-      if (switched) { messagesEl.scrollTop = savedScroll < 0 ? messagesEl.scrollHeight : savedScroll; setNewMessages(false); }
-      else if (added && (savedScroll < 0 || messagesEl.scrollHeight - messagesEl.clientHeight - savedScroll < 180)) bottom();
-      else if (added) setNewMessages(true);
+    void chat.active();
+    void loadDrafts();
+  });
+
+  createEffect(() => {
+    if (!modelOpen()) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (modelRef?.contains(event.target as Node)) return;
+      setModelOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setModelOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    onCleanup(() => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
     });
   });
+
+  createEffect(() => {
+    for (const draft of drafts()) {
+      if (previewed.has(draft.id) || previewBusy.has(draft.id)) continue;
+      previewBusy.add(draft.id);
+      void previewAutomationSchedule(draft.def, 1)
+        .then((result) => {
+          previewed.add(draft.id);
+          if (result.next?.[0]) {
+            setNextRuns((prev) => ({ ...prev, [draft.id]: result.next[0]! }));
+          }
+        })
+        .catch(() => previewed.add(draft.id))
+        .finally(() => previewBusy.delete(draft.id));
+    }
+  });
+
+  createEffect(() => {
+    const id = chat.active();
+    const count = chat.thread().messages.length;
+    const savedScroll = chat.thread().scroll;
+    const switched = renderedSession !== id;
+    const added = count > renderedCount;
+    renderedSession = id;
+    renderedCount = count;
+    requestAnimationFrame(() => {
+      if (!messagesEl) return;
+      if (switched) {
+        messagesEl.scrollTop = savedScroll < 0 ? messagesEl.scrollHeight : savedScroll;
+        setNewMessages(false);
+      } else if (added && (savedScroll < 0 || messagesEl.scrollHeight - messagesEl.clientHeight - savedScroll < 180)) {
+        bottom();
+      } else if (added) {
+        setNewMessages(true);
+      }
+    });
+  });
+
   const older = async () => {
     if (!messagesEl) return;
-    const id = chat.active(), height = messagesEl.scrollHeight, top = messagesEl.scrollTop;
+    const id = chat.active();
+    const height = messagesEl.scrollHeight;
+    const top = messagesEl.scrollTop;
     await chat.load(id, true);
-    requestAnimationFrame(() => { if (messagesEl && chat.active() === id) { messagesEl.scrollTop = top + messagesEl.scrollHeight - height; chat.scroll(messagesEl.scrollTop); } });
+    requestAnimationFrame(() => {
+      if (messagesEl && chat.active() === id) {
+        messagesEl.scrollTop = top + messagesEl.scrollHeight - height;
+        chat.scroll(messagesEl.scrollTop);
+      }
+    });
+  };
+
+  const lastAssistantSeq = () => {
+    const messages = chat.thread().messages;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role !== 'user') return messages[i]!.seq;
+    }
+    return -1;
   };
 
   return (
-    <div class="web-chat relative flex h-[calc(100dvh-5.5rem)] min-h-[420px] overflow-hidden rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] sm:h-[calc(100dvh-6.5rem)]">
+    <div class="web-chat relative flex h-full min-h-0 overflow-hidden rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-bg-card)]">
       <Show when={sidebar()}>
-        <button class="absolute inset-0 z-20 bg-black/45 md:hidden" aria-label={t('chatCancel')} onClick={() => setSidebar(false)} />
-        <aside class="absolute inset-y-0 left-0 z-30 flex w-60 shrink-0 flex-col border-r border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] md:relative md:z-auto">
+        <button
+          class="absolute inset-0 z-20 bg-black/45 md:hidden"
+          aria-label={t('chatCancel') as string}
+          onClick={() => setSidebar(false)}
+        />
+        <aside class="absolute inset-y-0 left-0 z-30 flex w-64 shrink-0 flex-col border-r border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] md:relative md:z-auto">
           <div class="flex items-center justify-between px-3 pt-3">
-            <Button class="flex-1 justify-start" variant="ghost" onClick={fresh}><Plus size={17} />{t('chatNew')}</Button>
-            <Button variant="ghost" size="xs" aria-label={t('chatSessions')} onClick={() => setSidebar(false)}><PanelLeft size={17} /></Button>
+            <Button class="flex-1 justify-start" variant="ghost" onClick={fresh}>
+              <Plus size={17} />
+              {t('chatNew')}
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              aria-label={t('chatSessions') as string}
+              onClick={() => setSidebar(false)}
+            >
+              <PanelLeft size={17} />
+            </Button>
           </div>
-          <div class="px-4 py-4"><select aria-label={t('chatAll')} class="w-full bg-transparent text-xs text-[var(--color-text-muted)] outline-none" value={chat.source()} onChange={e => void chat.filter(e.currentTarget.value).catch(err => setActionError(err.message))}>
-            <option value="all">{t('chatAll')}</option>
-            <For each={[...new Set(['web', 'telegram', ...chat.sessions().map(s => s.source).filter(source => source === 'web' || source === 'telegram')])]}>{source => <option value={source}>{source === 'web' ? 'Web' : source}</option>}</For>
-          </select></div>
-          <nav class="min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label={t('chatSessions')}>
-            <Show when={!chat.sessions().length}><p class="px-3 text-xs leading-6 text-[var(--color-text-muted)]">{t('chatEmptyList')}</p></Show>
-            <For each={chat.sessions().filter(s => chat.source() === 'all' || s.source === chat.source())}>{s => (
-              <div class="relative mb-1">
-                <div class={`flex items-center rounded-lg transition ${chat.active() === s.session ? 'bg-white/8' : 'hover:bg-white/4'}`}>
-                  <button class="min-w-0 flex-1 px-3 py-3 text-left" onClick={() => select(s.session)} aria-current={chat.active() === s.session ? 'page' : undefined}>
-                    <div class="truncate text-[0.82rem] text-[var(--color-text-primary)]">{label(s)}</div>
-                    <div class="mt-1 flex items-center gap-1.5 text-[0.68rem] text-[var(--color-text-muted)]"><span>{s.source === 'web' ? 'Web' : s.source}</span><Show when={s.run_state !== 'idle'}><LoaderCircle size={10} class="animate-spin" /></Show></div>
+
+          <div class="px-3 pt-3">
+            <label class="relative block">
+              <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--color-text-muted)]" />
+              <input
+                type="search"
+                class="w-full py-1.5 pl-8 text-[0.76rem]"
+                placeholder={t('chatSearchSessions') as string}
+                value={search()}
+                onInput={(event) => setSearch(event.currentTarget.value)}
+              />
+            </label>
+            <div class="mt-2 flex flex-wrap gap-1">
+              <For each={[
+                ['all', t('chatFilterAll')],
+                ['web', t('chatFilterWeb')],
+                ['telegram', t('chatFilterTelegram')],
+                ['automation', t('chatFilterAutomation')],
+              ] as const}>
+                {([value, text]) => (
+                  <button
+                    type="button"
+                    class={[
+                      'rounded-full border px-2 py-0.5 text-[0.66rem] transition',
+                      sourceFilter() === value
+                        ? 'border-[var(--color-border-strong)] bg-white/[0.07] text-[var(--color-text-primary)]'
+                        : 'border-transparent text-[var(--color-text-muted)] hover:bg-white/[0.04] hover:text-[var(--color-text-secondary)]',
+                    ].join(' ')}
+                    aria-pressed={sourceFilter() === value}
+                    onClick={() => setSourceFilter(value)}
+                  >
+                    {text}
                   </button>
-                  <DropdownMenu open={menu() === s.session} onOpenChange={open => setMenu(open ? s.session : '')} placement="bottom-end" gutter={4} modal={false}>
-                    <DropdownMenu.Trigger as={Button} size="xs" variant="ghost" class="mr-1" aria-label={t('chatActions')}><MoreHorizontal size={16} /></DropdownMenu.Trigger>
-                    <DropdownMenu.Portal>
-                      <DropdownMenu.Content class="z-50 min-w-36 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] p-1 text-xs shadow-lg outline-none">
-                        <DropdownMenu.Item class="cursor-pointer rounded px-3 py-2 outline-none data-[highlighted]:bg-white/5" onSelect={() => openDialog('rename', s)}>{t('chatRename')}</DropdownMenu.Item>
-                        <DropdownMenu.Item class="cursor-pointer rounded px-3 py-2 text-red-400 outline-none data-[highlighted]:bg-white/5" onSelect={() => openDialog('delete', s)}>{t('chatDelete')}</DropdownMenu.Item>
-                      </DropdownMenu.Content>
-                    </DropdownMenu.Portal>
-                  </DropdownMenu>
+                )}
+              </For>
+            </div>
+          </div>
+
+          <nav class="min-h-0 flex-1 overflow-y-auto px-2 py-2" aria-label={t('chatSessions') as string}>
+            <Show when={!visibleSessions().length}>
+              <p class="px-3 text-xs leading-6 text-[var(--color-text-muted)]">
+                {search().trim() ? (t('chatNoSessionsMatch') as string) : (t('chatEmptyList') as string)}
+              </p>
+            </Show>
+            <For each={visibleSessions()}>
+              {(session) => (
+                <div class="relative mb-1">
+                  <div
+                    class={[
+                      'flex items-center rounded-lg transition',
+                      chat.active() === session.session ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]',
+                    ].join(' ')}
+                  >
+                    <button
+                      class="min-w-0 flex-1 px-2.5 py-2 text-left"
+                      onClick={() => select(session.session)}
+                      aria-current={chat.active() === session.session ? 'page' : undefined}
+                      title={session.updated_at ? tf('chatLastActivity', {
+                        time: formatDateTimeMs(session.updated_at, false),
+                      }) : undefined}
+                    >
+                      <div class="truncate text-[0.8rem] text-[var(--color-text-primary)]">
+                        {label(session)}
+                      </div>
+                      <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[0.64rem] text-[var(--color-text-muted)]">
+                        <span class="rounded bg-white/[0.05] px-1 py-px">{sourceLabel(session.source)}</span>
+                        <Show when={session.updated_at}>
+                          <span class="truncate tabular-nums">
+                            {formatDateTimeMs(session.updated_at, false)}
+                          </span>
+                        </Show>
+                        <Show when={session.run_state !== 'idle'}>
+                          <LoaderCircle size={10} class="shrink-0 animate-spin text-[var(--color-accent-soft)]" />
+                        </Show>
+                      </div>
+                    </button>
+                    <DropdownMenu
+                      open={menu() === session.session}
+                      onOpenChange={(open) => setMenu(open ? session.session : '')}
+                      placement="bottom-end"
+                      gutter={4}
+                      modal={false}
+                    >
+                      <DropdownMenu.Trigger
+                        as={Button}
+                        size="xs"
+                        variant="ghost"
+                        class="mr-1"
+                        aria-label={t('chatActions') as string}
+                      >
+                        <MoreHorizontal size={16} />
+                      </DropdownMenu.Trigger>
+                      <DropdownMenu.Portal>
+                        <DropdownMenu.Content class="z-50 min-w-36 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] p-1 text-xs shadow-lg outline-none">
+                          <DropdownMenu.Item
+                            class="cursor-pointer rounded px-3 py-2 outline-none data-[highlighted]:bg-white/5"
+                            onSelect={() => openDialog('rename', session)}
+                          >
+                            {t('chatRename')}
+                          </DropdownMenu.Item>
+                          <DropdownMenu.Item
+                            class="cursor-pointer rounded px-3 py-2 text-red-400 outline-none data-[highlighted]:bg-white/5"
+                            onSelect={() => openDialog('delete', session)}
+                          >
+                            {t('chatDelete')}
+                          </DropdownMenu.Item>
+                        </DropdownMenu.Content>
+                      </DropdownMenu.Portal>
+                    </DropdownMenu>
+                  </div>
                 </div>
-              </div>
-            )}</For>
-            <Show when={chat.more()}><Button variant="ghost" size="sm" class="w-full" onClick={() => void chat.loadMore().catch(e => setActionError(e.message))}>{t('chatMore')}</Button></Show>
+              )}
+            </For>
+            <Show when={chat.more()}>
+              <Button
+                variant="ghost"
+                size="sm"
+                class="w-full"
+                onClick={() => void chat.loadMore().catch((e) => setActionError(e.message))}
+              >
+                {t('chatMore')}
+              </Button>
+            </Show>
           </nav>
         </aside>
       </Show>
+
       <main class="flex min-w-0 flex-1 flex-col">
-        <header class="flex h-14 shrink-0 items-center gap-3 border-b border-[var(--color-border-subtle)] px-4">
-          <Show when={!sidebar()}><Button variant="ghost" size="xs" aria-label={t('chatSessions')} onClick={() => setSidebar(true)}><PanelLeft size={18} /></Button></Show>
-          <h2 class="m-0 min-w-0 flex-1 truncate text-sm font-medium">{label(chat.session())}</h2>
-          <Show when={!chat.online()}><span class="text-xs text-amber-400">{t('chatDisconnected')}</span></Show>
+        <header class="flex h-14 shrink-0 items-center gap-2 border-b border-[var(--color-border-subtle)] px-3 sm:px-4">
+          <Show when={!sidebar()}>
+            <Button
+              variant="ghost"
+              size="xs"
+              aria-label={t('chatSessions') as string}
+              onClick={() => setSidebar(true)}
+            >
+              <PanelLeft size={18} />
+            </Button>
+          </Show>
+          <div class="min-w-0 flex-1">
+            <h2 class="m-0 truncate text-sm font-medium">{label(chat.session())}</h2>
+            <div class="flex min-w-0 items-center gap-1.5 text-[0.66rem] text-[var(--color-text-muted)]">
+              <Show when={chat.session()}>
+                <span class="rounded bg-white/[0.04] px-1 py-px">{sourceLabel(chat.session()!.source)}</span>
+              </Show>
+              <span class="truncate">{agentState()}</span>
+            </div>
+          </div>
+          <Show when={!chat.online()}>
+            <span class="text-xs text-[var(--color-orange)]">{t('chatDisconnected')}</span>
+          </Show>
+          <div class="relative" ref={modelRef}>
+            <button
+              type="button"
+              class="inline-flex max-w-[15rem] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] px-2 py-1 text-[0.7rem] text-[var(--color-text-secondary)] transition hover:bg-white/[0.04]"
+              aria-haspopup="dialog"
+              aria-expanded={modelOpen()}
+              onClick={openModelMenu}
+            >
+              <span class="truncate font-mono">{currentModel() || '—'}</span>
+            </button>
+            <Show when={modelOpen()}>
+              <div
+                class="absolute right-0 top-full z-50 mt-2 w-80 rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] p-3 shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
+                role="dialog"
+                aria-label={t('chatModelSettings') as string}
+              >
+                <div class="text-[0.72rem] font-semibold text-[var(--color-text-primary)]">
+                  {t('chatModelSettings')}
+                </div>
+                <p class="m-0 mt-1 text-[0.68rem] leading-snug text-[var(--color-text-muted)]">
+                  {t('chatModelGlobalNote')}
+                </p>
+                <div class="mt-2 grid grid-cols-2 gap-x-2 gap-y-1 text-[0.68rem]">
+                  <div class="text-[var(--color-text-muted)]">{t('chatProvider')}</div>
+                  <div class="truncate text-[var(--color-text-secondary)]">{provider()}</div>
+                  <div class="text-[var(--color-text-muted)]">{t('chatReasoning')}</div>
+                  <div class="truncate text-[var(--color-text-secondary)]">{reasoning()}</div>
+                  <div class="text-[var(--color-text-muted)]">{t('chatAgentStatus')}</div>
+                  <div class="truncate text-[var(--color-text-secondary)]">{agentState()}</div>
+                </div>
+                <input
+                  class="mt-2 w-full py-1.5 text-[0.78rem]"
+                  aria-label={t('topbarModel') as string}
+                  value={modelDraft()}
+                  onInput={(event) => setModelDraft(event.currentTarget.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') void applyModel();
+                  }}
+                />
+                <Show when={modelError()}>
+                  <p role="alert" class="m-0 mt-1 text-[0.7rem] text-[var(--color-danger)]">
+                    {modelError()}
+                  </p>
+                </Show>
+                <div class="mt-2 flex justify-end gap-2">
+                  <Button size="xs" variant="ghost" onClick={() => setModelOpen(false)}>
+                    {t('automationsCancel')}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    disabled={modelSaving() || busy()}
+                    onClick={() => void applyModel()}
+                  >
+                    {modelSaving() ? '…' : t('chatModelApply')}
+                  </Button>
+                </div>
+              </div>
+            </Show>
+          </div>
         </header>
-        <div ref={messagesEl} class="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8" onScroll={() => { if (messagesEl) chat.scroll(messagesEl.scrollTop); }}>
+
+        <div
+          ref={messagesEl}
+          class="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8"
+          onScroll={() => {
+            if (messagesEl) chat.scroll(messagesEl.scrollTop);
+          }}
+        >
           <div class="mx-auto flex min-h-full max-w-[760px] flex-col gap-6">
-            <Show when={chat.thread().more}><Button variant="ghost" size="sm" class="mx-auto" disabled={chat.thread().loading} onClick={() => void older()}>{t('chatEarlier')}</Button></Show>
-            <Show when={chat.thread().loading && !chat.thread().loaded}><div class="flex items-center gap-2 text-sm text-[var(--color-text-muted)]"><LoaderCircle size={15} class="animate-spin" />{t('chatLoading')}</div></Show>
-            <Show when={!chat.thread().loading && !chat.thread().messages.length && !pending()}><div class="my-auto flex flex-col items-center gap-3 py-16 text-center"><MessageSquare size={28} class="text-[var(--color-text-muted)]" /><h3 class="m-0 text-xl font-medium">{t('chatWelcome')}</h3><p class="m-0 text-sm text-[var(--color-text-muted)]">{t('chatWelcomeHint')}</p></div></Show>
-            <For each={chat.thread().messages}>{message => <article class={`min-w-0 text-[0.9rem] leading-7 ${message.role === 'user' ? 'max-w-[88%] self-end rounded-2xl bg-white/7 px-4 py-2.5' : 'w-full self-start'}`} data-role={message.role}>
-              <MarkdownMessage preview={markdown()} text={message.text} />
-            </article>}</For>
-            <Show when={pending()}><div class="rounded-lg border border-[var(--color-border-subtle)] px-3 py-2 text-xs text-[var(--color-text-muted)]"><span>{pending()?.state === 'sending' ? t('chatSending') : pending()?.state === 'accepted' ? t('chatAccepted') : t('chatUnknown')}</span><Show when={pending()?.state === 'failed'}><Button size="xs" variant="ghost" onClick={() => void sendMessage(true)} disabled={!canSend()}>{t('chatRetry')}</Button></Show></div></Show>
-            <Show when={repliesToSource() && chat.thread().delivery === 'failed'}><p role="alert" class="text-xs text-amber-400">{t('chatDeliveryFailed')}</p></Show>
-            <Show when={running()}><div class="flex items-center gap-2 text-xs text-[var(--color-text-muted)]"><LoaderCircle size={14} class="animate-spin" />{chat.thread().run === 'queued' ? t('chatQueued') : t('chatRunning')}</div></Show>
-            <Show when={chat.thread().error || actionError() || chat.error()}><div role="alert" class="rounded-lg bg-red-400/8 px-3 py-2 text-xs text-red-300">{chat.thread().error || actionError() || chat.error()}<Button variant="ghost" size="xs" onClick={() => void chat.refresh()}>{t('chatRetry')}</Button></div></Show>
+            <Show when={chat.thread().more}>
+              <Button variant="ghost" size="sm" class="mx-auto" disabled={chat.thread().loading} onClick={() => void older()}>
+                {t('chatEarlier')}
+              </Button>
+            </Show>
+            <Show when={chat.thread().loading && !chat.thread().loaded}>
+              <div class="flex items-center gap-2 text-sm text-[var(--color-text-muted)]">
+                <LoaderCircle size={15} class="animate-spin" />
+                {t('chatLoading')}
+              </div>
+            </Show>
+            <Show when={!chat.thread().loading && !chat.thread().messages.length && !pending()}>
+              <div class="my-auto flex flex-col items-center gap-3 py-16 text-center">
+                <MessageSquare size={28} class="text-[var(--color-text-muted)]" />
+                <h3 class="m-0 text-xl font-medium">{t('chatWelcome')}</h3>
+                <p class="m-0 text-sm text-[var(--color-text-muted)]">{t('chatWelcomeHint')}</p>
+              </div>
+            </Show>
+            <For each={chat.thread().messages}>
+              {(message) => (
+                <ChatMessage
+                  message={message}
+                  isLastAssistant={message.seq === lastAssistantSeq()}
+                  busy={busy() || !chat.online()}
+                  onCopy={(text) => void copyText(text)}
+                  onCopyCode={(code) => void copyText(code)}
+                  onRetry={(item) => void retryMessage(item)}
+                  onContinue={() => void continueMessage()}
+                />
+              )}
+            </For>
+            <Show when={pending() && pending()?.state !== 'accepted'}>
+              <div class="rounded-lg border border-[var(--color-border-subtle)] px-3 py-2 text-xs text-[var(--color-text-muted)]">
+                <span>
+                  {pending()?.state === 'sending' ? t('chatSending') : pending()?.state === 'failed' ? t('chatUnknown') : t('chatAccepted')}
+                </span>
+                <Show when={pending()?.state === 'failed'}>
+                  <Button size="xs" variant="ghost" onClick={() => void sendMessage(true)} disabled={!canSend()}>
+                    {t('chatRetry')}
+                  </Button>
+                </Show>
+              </div>
+            </Show>
+            <Show when={chat.thread().delivery === 'failed'}>
+              <p role="alert" class="m-0 text-xs text-[var(--color-orange)]">
+                {t('chatDeliveryFailed')}
+              </p>
+            </Show>
+            <Show when={chat.thread().error || actionError() || chat.error()}>
+              <div role="alert" class="flex items-center gap-2 rounded-lg bg-[rgba(248,113,113,0.08)] px-3 py-2 text-xs text-[var(--color-danger)]">
+                <span class="min-w-0 flex-1 break-words">
+                  {chat.thread().error || actionError() || chat.error()}
+                </span>
+                <Button variant="ghost" size="xs" onClick={() => void chat.refresh()}>
+                  {t('chatRetry')}
+                </Button>
+              </div>
+            </Show>
           </div>
         </div>
-        <Show when={newMessages()}><Button variant="secondary" size="sm" class="mx-auto mb-2" onClick={bottom}><ChevronDown size={14} />{t('chatNewMessages')}</Button></Show>
+
+        <Show when={newMessages()}>
+          <Button variant="secondary" size="sm" class="mx-auto mb-2" onClick={bottom}>
+            {t('chatNewMessages')}
+          </Button>
+        </Show>
+
+        <Show when={draftResult()}>
+          <div class="mx-auto mb-1 w-full max-w-[824px] px-4 text-[0.72rem] text-[var(--color-green)] sm:px-8">
+            {draftResult()}
+          </div>
+        </Show>
         <Show when={drafts().length > 0}>
-          <div class="mx-auto w-full max-w-[824px] shrink-0 px-4 pb-2 sm:px-8">
+          <div class="mx-auto w-full max-w-[824px] shrink-0 px-4 pb-1 sm:px-8">
             <AutomationDraftCards
               drafts={drafts()}
               busyId={draftBusyId()}
               feedback={draftFeedback()}
+              nextRuns={nextRuns()}
               onConfirm={(draft) => void actOnDraft(draft, 'confirm')}
               onCancel={(draft) => void actOnDraft(draft, 'cancel')}
             />
           </div>
         </Show>
-        <div class="mx-auto w-full max-w-[824px] px-4 pb-4 sm:px-8">
-          <div class="mb-2 truncate text-[0.7rem] text-[var(--color-text-muted)]">{repliesToSource() ? `${t('chatReplyTo')} ${chat.session()!.reply_channel} · ${chat.session()!.chat_id}` : chat.session()?.source && chat.session()!.source !== 'web' ? t('chatDeviceLocal') : t('chatLocal')}</div>
-          <Show when={chat.session() && !chat.session()!.can_send}><p class="text-xs text-amber-400">{t('chatUnavailable')}</p></Show>
-          <div class="rounded-xl border border-[var(--color-border-strong)] bg-white/3 p-3 focus-within:border-[var(--color-accent)]">
-            <textarea ref={inputEl} aria-label={t('webimPlaceholder')} class="block min-h-16 w-full resize-none border-0 bg-transparent text-sm leading-6 outline-none" placeholder={t('webimPlaceholder')} value={chat.thread().draft} onInput={e => chat.draft(e.currentTarget.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (canSend()) { void sendMessage(); } } }} />
-            <Show when={chat.thread().files.length}><div class="mb-2 flex flex-wrap gap-2"><For each={chat.thread().files}>{file => <span class="flex items-center gap-1 rounded bg-white/5 px-2 py-1 text-xs">{file.split('/').pop()}<button aria-label={t('chatAttachRemove')} onClick={() => chat.files(chat.active(), chat.thread().files.filter(p => p !== file))}><X size={12} /></button></span>}</For></div></Show>
-            <div class="flex items-center justify-between">
-              <input ref={fileEl} type="file" accept="image/*" class="hidden" onChange={e => void upload(e)} />
-              <Button variant="ghost" size="xs" aria-label={t('webimAttach')} disabled={uploading() || chat.thread().files.length >= 4} onClick={() => fileEl?.click()}><Show when={uploading()} fallback={<ImagePlus size={18} />}><LoaderCircle size={18} class="animate-spin" /></Show></Button>
-              <Button variant="primary" size="sm" aria-label={t('webimSend')} disabled={!canSend() || (!chat.thread().draft.trim() && !chat.thread().files.length)} onClick={() => void sendMessage()}><SendHorizontal size={17} />{t('webimSend')}</Button>
-            </div>
+        <Show when={cancelNotice()}>
+          <div class="mx-auto w-full max-w-[824px] px-4 text-[0.72rem] text-[var(--color-text-muted)] sm:px-8">
+            {cancelNotice()}
           </div>
-        </div>
+        </Show>
+        <ChatProgress
+          queued={queued()}
+          running={running()}
+          cancelling={cancelling()}
+          progress={chat.thread().progress}
+          elapsedMs={elapsed()}
+          model={currentModel()}
+        />
+        <ChatComposer
+          draft={chat.thread().draft}
+          files={chat.thread().files}
+          meta={attachmentMeta()}
+          online={chat.online()}
+          canSend={canSend()}
+          running={running()}
+          queued={queued()}
+          cancelling={cancelling()}
+          uploading={uploading()}
+          error={actionError()}
+          onDraft={(value) => chat.draft(value)}
+          onSend={() => void sendMessage()}
+          onStop={() => void stop()}
+          onFiles={(files) => void uploadMany(files)}
+          onRemove={removeAttachment}
+        />
       </main>
-      <Modal open={!!dialog()} onClose={() => { if (!saving()) setDialog(undefined); }} title={dialog()?.kind === 'rename' ? t('chatRename') : t('chatDelete')} widthClass="w-full max-w-md" actions={<><Button onClick={() => setDialog(undefined)} disabled={saving()}>{t('chatCancel')}</Button><Button variant="primary" disabled={saving() || (dialog()?.kind === 'rename' && !title().trim())} onClick={() => void commit()}>{dialog()?.kind === 'rename' ? t('chatSave') : t('chatDelete')}</Button></>}>
-        <div class="px-5 py-3"><Show when={dialog()?.kind === 'rename'} fallback={<p class="text-sm leading-6">{t('chatDeleteHint')}</p>}><input aria-label={t('chatTitle')} class="w-full rounded border border-[var(--color-border-strong)] bg-transparent p-2 text-sm" value={title()} onInput={e => setTitle(e.currentTarget.value)} /></Show><Show when={actionError()}><p role="alert" class="text-xs text-red-300">{actionError()}</p></Show></div>
+
+      <Modal
+        open={!!dialog()}
+        onClose={() => {
+          if (!saving()) setDialog(undefined);
+        }}
+        title={dialog()?.kind === 'rename' ? (t('chatRename') as string) : (t('chatDelete') as string)}
+        widthClass="w-full max-w-md"
+        actions={
+          <>
+            <Button onClick={() => setDialog(undefined)} disabled={saving()}>
+              {t('chatCancel')}
+            </Button>
+            <Button
+              variant={dialog()?.kind === 'delete' ? 'danger-ghost' : 'primary'}
+              disabled={saving() || (dialog()?.kind === 'rename' && !title().trim())}
+              onClick={() => void commit()}
+            >
+              {dialog()?.kind === 'rename' ? t('chatSave') : t('chatDelete')}
+            </Button>
+          </>
+        }
+      >
+        <div class="px-5 py-3">
+          <Show
+            when={dialog()?.kind === 'rename'}
+            fallback={<p class="m-0 text-sm leading-6">{t('chatDeleteHint')}</p>}
+          >
+            <input
+              aria-label={t('chatTitle') as string}
+              class="w-full rounded border border-[var(--color-border-strong)] bg-transparent p-2 text-sm"
+              value={title()}
+              onInput={(event) => setTitle(event.currentTarget.value)}
+            />
+          </Show>
+          <Show when={actionError()}>
+            <p role="alert" class="m-0 mt-1 text-xs text-[var(--color-danger)]">{actionError()}</p>
+          </Show>
+        </div>
       </Modal>
     </div>
   );

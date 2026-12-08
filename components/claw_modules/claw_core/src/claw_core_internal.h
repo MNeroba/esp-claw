@@ -133,6 +133,8 @@ struct claw_core_state {
     char diagnostics_current_tool[CLAW_CORE_CURRENT_TOOL_NAME_SIZE];
     char diagnostics_model[CLAW_CORE_MODEL_NAME_SIZE];
     bool diagnostics_supports_vision;
+    uint32_t diagnostics_active_iterations;
+    uint32_t diagnostics_active_tool_calls;
     volatile bool inflight_abort;
     claw_core_control_abort_reason_t inflight_abort_reason;
     claw_core_inbox_item_t run_inbox[CLAW_CORE_RUN_INBOX_CAPACITY];

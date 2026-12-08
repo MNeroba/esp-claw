@@ -51,11 +51,14 @@
   кэшированные токены и стоимость;
 - System Status API переведён на схему v2 (физический объём памяти, состояние
   OTA/system/FATFS, провайдер, сервисы, метаданные снимка);
-- Web UI переработан: адаптивная сетка, единые форматтеры, корректные переносы,
-  осмысленные статусы и цвета индикаторов;
+- Web UI 2.0: навигация Agent / Device / Settings, полноценный Web Chat с
+  сессиями, live-progress и остановкой конкретного запроса, честные статусы и
+  KPI автоматизаций, реальная ёмкость планировщика, каталог навыков и
+  адаптивные рабочие области;
 - добавлены регрессии на хосте (ASan/UBSan) и проверки на плате.
 
 Детали и результаты замеров:
+[`docs/development/web-ui-2-progress.md`](docs/development/web-ui-2-progress.md),
 [`docs/development/diagnostics-stabilization-progress.md`](docs/development/diagnostics-stabilization-progress.md),
 контракт API — [`docs/development/status-api-schema.md`](docs/development/status-api-schema.md),
 аудит перед возможной миграцией на Rust —

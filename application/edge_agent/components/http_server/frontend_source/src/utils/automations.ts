@@ -11,6 +11,7 @@ import {
   type AutomationExecutionState,
   type AutomationItem,
   type AutomationMisfirePolicy,
+  type AutomationWorkerRuntime,
   type AutomationNotifyPolicy,
   type AutomationSchedule,
   type AutomationType,
@@ -269,65 +270,106 @@ export function misfirePolicyLabel(policy: AutomationMisfirePolicy): string {
   return word(policy === 'run_once' ? 'automationsMisfireRunOnce' : 'automationsMisfireSkip');
 }
 
-export type TaskState =
-  | 'scheduled'
-  | 'paused'
-  | 'running'
-  | 'completed'
-  | 'error'
-  | 'disabled'
-  | 'unknown';
+export type DefinitionState = 'enabled' | 'disabled' | 'paused';
 
-/** Derive the task state from its definition and scheduler snapshot. */
-export function taskState(item: AutomationItem): TaskState {
-  if (!item.enabled || item.scheduler_status === 5) return 'disabled';
-  if (item.paused || item.scheduler_status === 1) return 'paused';
-  if (item.scheduler_status === 2) return 'running';
-  if (item.scheduler_status === 4) return 'error';
-  if (item.scheduler_status === 3) return 'completed';
-  if (item.scheduler_status === 0) return 'scheduled';
-  return 'unknown';
+/** One-shot tasks that the scheduler has already completed. They stay
+ *  enabled in storage but must not count as active or scheduled. */
+export function isCompletedOnce(item: AutomationItem): boolean {
+  return item.schedule.kind === 'once' && item.scheduler_status === 3;
 }
 
-export function taskStateKey(state: TaskState): TKey {
+/** Definition state is independent from the last execution and delivery. */
+export function definitionState(item: AutomationItem): DefinitionState {
+  if (item.paused) return 'paused';
+  if (!item.enabled) return 'disabled';
+  return 'enabled';
+}
+
+export function definitionStateKey(state: DefinitionState): TKey {
   switch (state) {
     case 'paused':
       return 'automationsStatusPaused';
-    case 'running':
-      return 'automationsStatusRunning';
-    case 'completed':
-      return 'automationsStatusCompleted';
-    case 'error':
-      return 'automationsStatusError';
     case 'disabled':
       return 'automationsStatusDisabled';
-    case 'unknown':
-      return 'automationsStatusUnknown';
-    case 'scheduled':
+    case 'enabled':
     default:
-      return 'automationsStatusScheduled';
+      return 'automationsStatusEnabled';
   }
 }
 
-export function taskStateLabel(state: TaskState): string {
-  return word(taskStateKey(state));
+export function definitionStateLabel(state: DefinitionState): string {
+  return word(definitionStateKey(state));
 }
 
-export type TaskStateFilter = 'all' | 'active' | 'running' | 'paused' | 'failed' | 'disabled';
+/** Execution state for the current run or the last finished run. */
+export type TaskExecutionState = AutomationExecutionState | 'scheduled';
 
-export function taskMatchesState(item: AutomationItem, filter: TaskStateFilter): boolean {
-  const state = taskState(item);
+export type TaskExecutionView = {
+  state: TaskExecutionState;
+  active: boolean;
+  queued: boolean;
+};
+
+export function taskExecution(
+  item: AutomationItem,
+  runtime?: AutomationWorkerRuntime | null,
+): TaskExecutionView {
+  if (runtime?.active?.automation_id === item.id) {
+    return { state: 'running', active: true, queued: false };
+  }
+  if (runtime?.queue?.some((entry) => entry.automation_id === item.id)) {
+    return { state: 'queued', active: true, queued: true };
+  }
+  const state = item.last_execution?.state;
+  if (state) return { state, active: state === 'running' || state === 'queued', queued: state === 'queued' };
+  return { state: 'scheduled', active: false, queued: false };
+}
+
+export function taskExecutionStateKey(state: TaskExecutionState): TKey {
+  return state === 'scheduled' ? 'automationsStatusScheduled' : executionStateKey(state);
+}
+
+export function taskExecutionStateLabel(state: TaskExecutionState): string {
+  return state === 'scheduled' ? word('automationsStatusScheduled') : executionStateLabel(state);
+}
+
+export type TaskStateFilter =
+  | 'all'
+  | 'active'
+  | 'scheduled'
+  | 'running'
+  | 'queued'
+  | 'paused'
+  | 'failed'
+  | 'disabled'
+  | 'completed';
+
+export function taskMatchesState(
+  item: AutomationItem,
+  filter: TaskStateFilter,
+  runtime?: AutomationWorkerRuntime | null,
+): boolean {
+  const definition = definitionState(item);
+  const completed = isCompletedOnce(item);
+  const execution = taskExecution(item, runtime).state;
+
   switch (filter) {
     case 'active':
-      return item.enabled && !item.paused;
+      return definition === 'enabled' && !completed;
+    case 'scheduled':
+      return definition === 'enabled' && !completed && (item.next_ms ?? 0) > 0;
     case 'running':
-      return state === 'running';
+      return execution === 'running';
+    case 'queued':
+      return execution === 'queued';
     case 'paused':
-      return state === 'paused';
+      return definition === 'paused';
     case 'failed':
-      return state === 'error';
+      return execution === 'failed' || execution === 'timeout';
     case 'disabled':
-      return state === 'disabled';
+      return definition === 'disabled';
+    case 'completed':
+      return completed;
     case 'all':
     default:
       return true;
@@ -362,6 +404,37 @@ export function executionStateKey(state: AutomationExecutionState): TKey {
 
 export function executionStateLabel(state: AutomationExecutionState): string {
   return word(executionStateKey(state));
+}
+
+/** Compact wording for table badges and mobile cards; the long form stays in
+ *  the execution history and detail modal. */
+export function executionStateShortKey(state: AutomationExecutionState): TKey {
+  switch (state) {
+    case 'success':
+      return 'automationsShortSuccess';
+    case 'no_changes':
+      return 'automationsShortNoChanges';
+    case 'failed':
+    case 'delivery_failed':
+      return 'automationsShortFailed';
+    case 'timeout':
+      return 'automationsShortTimeout';
+    case 'cancelled':
+      return 'automationsShortCancelled';
+    case 'skipped':
+      return 'automationsShortSkipped';
+    case 'interrupted':
+      return 'automationsShortInterrupted';
+    case 'running':
+      return 'automationsStatusRunning';
+    case 'queued':
+    default:
+      return 'automationsHistoryStateQueued';
+  }
+}
+
+export function executionStateShortLabel(state: AutomationExecutionState): string {
+  return word(executionStateShortKey(state));
 }
 
 export function isActiveExecution(state: AutomationExecutionState): boolean {

@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Square,
   Trash2,
 } from 'lucide-solid';
 import {
@@ -35,6 +36,7 @@ import {
   type AutomationDetail,
   type AutomationItem,
   type AutomationType,
+  type AutomationWorkerRuntime,
 } from '../../api/client';
 import { t, tf } from '../../i18n';
 import {
@@ -46,23 +48,33 @@ import {
   formatDateTimeMs,
   formatSchedule,
   notifyPolicyLabel,
+  taskExecution,
   taskMatchesState,
-  taskState,
   type TaskStateFilter,
 } from '../../utils/automations';
-import { formatCount } from '../../utils/format';
+import { formatCount, formatDuration } from '../../utils/format';
 import { markDirty } from '../../state/dirty';
 import { pushToast } from '../../state/toast';
 import { Banner } from '../ui/Banner';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { AutomationEditorModal, type AutomationEditorMode } from './AutomationEditorModal';
-import { EmptyState, InlineMeta, TaskStateBadge } from './shared';
+import {
+  DeliveryBadge,
+  EmptyState,
+  ExecutionStateBadge,
+  InlineMeta,
+  TaskExecutionBadge,
+  TaskStateBadge,
+} from './shared';
 
 type TasksTabProps = {
   items: AutomationItem[];
   loading: boolean;
   error: string | null;
+  runtime?: AutomationWorkerRuntime | null;
+  stateFilter?: TaskStateFilter;
+  onStateFilterChange?: (filter: TaskStateFilter) => void;
   onReload: () => void;
   onChanged: () => void;
   onViewHistory: (id: string) => void;
@@ -88,10 +100,13 @@ const TYPE_FILTERS: TypeFilter[] = [
 const STATE_FILTERS: TaskStateFilter[] = [
   'all',
   'active',
+  'scheduled',
   'running',
+  'queued',
   'paused',
   'failed',
   'disabled',
+  'completed',
 ];
 
 const EMPTY_EDITOR: EditorState = {
@@ -103,12 +118,16 @@ const EMPTY_EDITOR: EditorState = {
 
 const STATE_RANK: Record<string, number> = {
   running: 0,
-  error: 1,
-  paused: 2,
-  scheduled: 3,
-  completed: 4,
-  disabled: 5,
-  unknown: 6,
+  queued: 1,
+  failed: 2,
+  timeout: 3,
+  cancelled: 4,
+  skipped: 5,
+  scheduled: 6,
+  success: 7,
+  no_changes: 8,
+  interrupted: 9,
+  disabled: 10,
 };
 
 const MenuItem: Component<{
@@ -151,14 +170,20 @@ function stateFilterLabel(filter: TaskStateFilter): string {
       return t('automationsFilterAllStates') as string;
     case 'active':
       return t('automationsFilterActive') as string;
+    case 'scheduled':
+      return t('automationsStatusScheduled') as string;
     case 'running':
       return t('automationsStatusRunning') as string;
+    case 'queued':
+      return t('automationsHistoryStateQueued') as string;
     case 'paused':
       return t('automationsStatusPaused') as string;
     case 'failed':
       return t('automationsStatusError') as string;
     case 'disabled':
       return t('automationsStatusDisabled') as string;
+    case 'completed':
+      return t('automationsStatusCompleted') as string;
     default:
       return filter;
   }
@@ -167,8 +192,13 @@ function stateFilterLabel(filter: TaskStateFilter): string {
 export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
   const [search, setSearch] = createSignal('');
   const [typeFilter, setTypeFilter] = createSignal<TypeFilter>('all');
-  const [stateFilter, setStateFilter] = createSignal<TaskStateFilter>('all');
+  const [localStateFilter, setLocalStateFilter] = createSignal<TaskStateFilter>('all');
   const [sortKey, setSortKey] = createSignal<SortKey>('next');
+  const stateFilter = () => props.stateFilter ?? localStateFilter();
+  const setStateFilter = (filter: TaskStateFilter) => {
+    if (props.onStateFilterChange) props.onStateFilterChange(filter);
+    else setLocalStateFilter(filter);
+  };
   const [sortAsc, setSortAsc] = createSignal(true);
   const [menuOpen, setMenuOpen] = createSignal<string | null>(null);
   const [menuPosition, setMenuPosition] = createSignal({ left: 0, top: 0 });
@@ -218,7 +248,7 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
     const state = stateFilter();
     const list = props.items.filter((item) => {
       if (type !== 'all' && item.type !== type) return false;
-      if (!taskMatchesState(item, state)) return false;
+      if (!taskMatchesState(item, state, props.runtime)) return false;
       if (!keyword) return true;
       return [item.name, item.description, item.capability, item.id]
         .join(' ')
@@ -231,8 +261,10 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
       if (sortKey() === 'name') {
         result = a.name.localeCompare(b.name);
       } else if (sortKey() === 'state') {
+        const execA = taskExecution(a, props.runtime).state;
+        const execB = taskExecution(b, props.runtime).state;
         result =
-          (STATE_RANK[taskState(a)] ?? 99) - (STATE_RANK[taskState(b)] ?? 99) ||
+          (STATE_RANK[execA] ?? 99) - (STATE_RANK[execB] ?? 99) ||
           a.name.localeCompare(b.name);
       } else {
         const nextA = (a.next_ms ?? 0) > 0 ? (a.next_ms ?? 0) : Number.MAX_SAFE_INTEGER;
@@ -334,21 +366,61 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
     }
   };
 
-  const renderLastResult = (item: AutomationItem) => (
-    <Show
-      when={(item.last_fire_ms ?? 0) > 0}
-      fallback={
-        <span class="text-[0.78rem] text-[var(--color-text-muted)]">{t('automationsNever')}</span>
-      }
-    >
-      <span class="block text-[0.78rem] text-[var(--color-text-secondary)] tabular-nums">
-        {formatDateTimeMs(item.last_fire_ms, false)}
-      </span>
-      <span class="block text-[0.7rem] text-[var(--color-text-muted)]">
-        {tf('automationsRunCount', { count: formatCount(item.run_count ?? 0) })}
-      </span>
-    </Show>
-  );
+  const executionIdOf = (item: AutomationItem): string | null => {
+    const active = props.runtime?.active;
+    if (active?.automation_id === item.id) return active.exec_id;
+    const queued = props.runtime?.queue?.find((entry) => entry.automation_id === item.id);
+    return queued?.exec_id ?? null;
+  };
+
+  const stopExecution = async (item: AutomationItem) => {
+    const executionId = executionIdOf(item);
+    if (!executionId || busyId() === item.id) return;
+    setBusyId(item.id);
+    try {
+      await runAutomationAction('cancel', { execution_id: executionId });
+      pushToast(t('automationsActionDone') as string, 'success');
+      props.onChanged();
+    } catch (error) {
+      pushToast(
+        tf('automationsActionFailed', {
+          error: automationActionErrorText(
+            error,
+            'cancel',
+            t('automationsRequestFailed') as string,
+          ),
+        }),
+        'error',
+        5500,
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const renderLastResult = (item: AutomationItem) => {
+    const exec = item.last_execution;
+    return (
+      <Show
+        when={exec}
+        fallback={
+          <span class="text-[0.78rem] text-[var(--color-text-muted)]">
+            {t('automationsNever')}
+          </span>
+        }
+      >
+        <span class="block text-[0.78rem] text-[var(--color-text-secondary)] tabular-nums">
+          {formatDateTimeMs(exec!.finished_ms || exec!.started_ms, false)}
+        </span>
+        <span class="mt-1 inline-flex flex-wrap gap-1">
+          <ExecutionStateBadge state={exec!.state} short />
+        </span>
+        <Show when={exec!.duration_ms > 0}>
+          <InlineMeta>{formatDuration(exec!.duration_ms)}</InlineMeta>
+        </Show>
+      </Show>
+    );
+  };
 
   const openRowMenu = (item: AutomationItem, event: MouseEvent) => {
     const button = event.currentTarget as HTMLElement | null;
@@ -370,7 +442,39 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
   };
 
   const renderActions = (item: AutomationItem) => (
-    <div class="relative inline-flex justify-end" data-automation-menu>
+    <div class="relative inline-flex items-center justify-end gap-0.5" data-automation-menu>
+      <Show
+        when={taskExecution(item, props.runtime).active}
+        fallback={
+          <Button
+            variant="ghost"
+            size="xs"
+            aria-label={t('automationsRunNow') as string}
+            title={t('automationsRunNow') as string}
+            disabled={busyId() === item.id}
+            onClick={(event) => {
+              event.stopPropagation();
+              void applyAction(item, 'run');
+            }}
+          >
+            <Play class="h-3.5 w-3.5" />
+          </Button>
+        }
+      >
+        <Button
+          variant="danger-ghost"
+          size="xs"
+          aria-label={t('automationsStop') as string}
+          title={t('automationsStop') as string}
+          disabled={busyId() === item.id}
+          onClick={(event) => {
+            event.stopPropagation();
+            void stopExecution(item);
+          }}
+        >
+          <Square class="h-3.5 w-3.5" />
+        </Button>
+      </Show>
       <Button
         variant="ghost"
         size="xs"
@@ -391,7 +495,7 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
   );
 
   return (
-    <div class="flex flex-col">
+    <div class="tasks-viewport flex min-w-0 flex-col">
       <div class="flex flex-col gap-3 border-b border-[var(--color-border-subtle)] p-4">
         <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
           <div class="relative min-w-0 flex-1">
@@ -475,12 +579,12 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
       </div>
 
       <Show when={props.error}>
-        <div class="p-4">
+        <div class="min-w-0 p-4">
           <Banner kind="error" message={props.error ?? undefined} />
         </div>
       </Show>
 
-      <div class="p-4">
+      <div class="min-w-0 p-4">
         <Show
           when={props.items.length > 0}
           fallback={
@@ -507,33 +611,33 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
             fallback={<EmptyState>{t('automationsNoMatch')}</EmptyState>}
           >
             {/* Desktop table */}
-            <div class="hidden overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] md:block">
-              <table class="w-full min-w-[980px] border-collapse text-left">
+            <div class="tasks-table min-w-0 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border-subtle)]">
+              <table class="w-full min-w-[820px] table-fixed border-collapse text-left">
                 <thead>
                   <tr class="bg-[var(--color-bg-card)]">
-                    <th class="px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[24%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColName')}
                     </th>
-                    <th class="w-[8.5rem] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[10%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColType')}
                     </th>
-                    <th class="px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[16%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColSchedule')}
                     </th>
-                    <th class="w-[7.5rem] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[12%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColState')}
                     </th>
-                    <th class="w-[9rem] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[10%] px-2 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColNext')}
                     </th>
-                    <th class="w-[9.5rem] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[11%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColLast')}
                     </th>
-                    <th class="w-[8rem] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[12%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColDelivery')}
                     </th>
-                    <th class="w-[3rem] px-2 py-2.5 text-right text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
-                      {t('automationsColActions')}
+                    <th class="w-[5%] px-2 py-2.5 text-right">
+                      <span class="sr-only">{t('automationsColActions')}</span>
                     </th>
                   </tr>
                 </thead>
@@ -541,7 +645,7 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
                   <For each={filtered()}>
                     {(item) => (
                       <tr class="border-t border-[var(--color-border-subtle)] align-top transition hover:bg-white/[0.02]">
-                        <td class="max-w-[20rem] px-3 py-2.5">
+                        <td class="max-w-0 px-3 py-2.5">
                           <button
                             type="button"
                             class="block max-w-full truncate text-left text-[0.86rem] font-semibold text-[var(--color-text-primary)] hover:text-[var(--color-accent-soft)]"
@@ -566,11 +670,16 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
                             <InlineMeta class="font-mono">{item.capability}</InlineMeta>
                           </Show>
                         </td>
-                        <td class="px-3 py-2.5 text-[0.8rem] text-[var(--color-text-secondary)]">
-                          {formatSchedule(item.schedule)}
+                        <td class="px-3 py-2.5 text-[0.76rem] leading-snug text-[var(--color-text-secondary)]">
+                          <span class="break-words">{formatSchedule(item.schedule)}</span>
                         </td>
                         <td class="px-3 py-2.5">
-                          <TaskStateBadge item={item} />
+                          <div class="flex flex-col items-start gap-1">
+                            <TaskStateBadge item={item} />
+                            <Show when={taskExecution(item, props.runtime).active}>
+                              <TaskExecutionBadge item={item} runtime={props.runtime} />
+                            </Show>
+                          </div>
                         </td>
                         <td class="px-3 py-2.5 text-[0.78rem] text-[var(--color-text-secondary)] tabular-nums">
                           <Show
@@ -586,8 +695,20 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
                         </td>
                         <td class="px-3 py-2.5">{renderLastResult(item)}</td>
                         <td class="px-3 py-2.5 text-[0.8rem] text-[var(--color-text-secondary)]">
-                          {deliveryChannelLabel(item.delivery.channel)}
-                          <InlineMeta>{notifyPolicyLabel(item.delivery.policy)}</InlineMeta>
+                          <Show
+                            when={item.last_execution?.delivery}
+                            fallback={
+                              <span class="text-[var(--color-text-muted)]">
+                                {t('automationsNever')}
+                              </span>
+                            }
+                          >
+                            <DeliveryBadge state={item.last_execution!.delivery} />
+                          </Show>
+                          <InlineMeta>
+                            {deliveryChannelLabel(item.delivery.channel)} ·{' '}
+                            {notifyPolicyLabel(item.delivery.policy)}
+                          </InlineMeta>
                         </td>
                         <td class="px-2 py-2.5 text-right">{renderActions(item)}</td>
                       </tr>
@@ -598,7 +719,7 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
             </div>
 
             {/* Mobile cards */}
-            <div class="flex flex-col gap-2 md:hidden">
+            <div class="tasks-cards flex-col gap-2">
               <For each={filtered()}>
                 {(item) => (
                   <div class="rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] p-3">
@@ -610,7 +731,12 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
                       >
                         {item.name}
                       </button>
-                      <TaskStateBadge item={item} />
+                      <span class="flex shrink-0 flex-col items-end gap-1">
+                        <TaskStateBadge item={item} />
+                        <Show when={taskExecution(item, props.runtime).active}>
+                          <TaskExecutionBadge item={item} runtime={props.runtime} />
+                        </Show>
+                      </span>
                     </div>
                     <Show when={item.description}>
                       <p class="m-0 mt-1 line-clamp-2 text-[0.76rem] text-[var(--color-text-muted)]">
@@ -651,26 +777,50 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
                         <div class="text-[0.66rem] uppercase tracking-wide text-[var(--color-text-muted)]">
                           {t('automationsColLast')}
                         </div>
-                        <div class="truncate text-[0.78rem] text-[var(--color-text-secondary)] tabular-nums">
-                          {(item.last_fire_ms ?? 0) > 0
-                            ? formatDateTimeMs(item.last_fire_ms, false)
-                            : t('automationsNever')}
-                        </div>
+                        <Show
+                          when={item.last_execution}
+                          fallback={
+                            <div class="text-[0.78rem] text-[var(--color-text-muted)]">
+                              {t('automationsNever')}
+                            </div>
+                          }
+                        >
+                          <div class="truncate text-[0.78rem] text-[var(--color-text-secondary)] tabular-nums">
+                            {formatDateTimeMs(
+                              item.last_execution!.finished_ms ||
+                                item.last_execution!.started_ms,
+                              false,
+                            )}
+                          </div>
+                          <div class="mt-1 flex flex-wrap gap-1">
+                            <ExecutionStateBadge state={item.last_execution!.state} short />
+                          </div>
+                        </Show>
                       </div>
                       <div class="min-w-0">
                         <div class="text-[0.66rem] uppercase tracking-wide text-[var(--color-text-muted)]">
                           {t('automationsColDelivery')}
                         </div>
-                        <div class="truncate text-[0.78rem] text-[var(--color-text-secondary)]">
-                          {deliveryChannelLabel(item.delivery.channel)}
-                        </div>
+                        <Show
+                          when={item.last_execution?.delivery}
+                          fallback={
+                            <div class="text-[0.78rem] text-[var(--color-text-muted)]">
+                              {t('automationsNever')}
+                            </div>
+                          }
+                        >
+                          <DeliveryBadge state={item.last_execution!.delivery} />
+                          <InlineMeta>{deliveryChannelLabel(item.delivery.channel)}</InlineMeta>
+                        </Show>
                       </div>
                       <div class="min-w-0">
                         <div class="text-[0.66rem] uppercase tracking-wide text-[var(--color-text-muted)]">
-                          {t('automationsRunCountShort')}
+                          {t('automationsHistoryColDuration')}
                         </div>
                         <div class="text-[0.78rem] text-[var(--color-text-secondary)] tabular-nums">
-                          {formatCount(item.run_count ?? 0)}
+                          {item.last_execution && item.last_execution.duration_ms > 0
+                            ? formatDuration(item.last_execution.duration_ms)
+                            : t('automationsNever')}
                         </div>
                       </div>
                     </div>
@@ -706,12 +856,6 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
                 icon={<Pencil />}
                 disabled={busyId() === item().id}
                 onClick={() => void openEditorFor(item(), 'edit')}
-              />
-              <MenuItem
-                label={t('automationsRunNow') as string}
-                icon={<Play />}
-                disabled={busyId() === item().id}
-                onClick={() => void applyAction(item(), 'run')}
               />
               <MenuItem
                 label={

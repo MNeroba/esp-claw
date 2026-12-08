@@ -63,6 +63,9 @@ esp_err_t claw_automation_store_mark_interrupted(void);
 
 esp_err_t claw_automation_store_load_state(const char *id, cJSON **out_state);
 esp_err_t claw_automation_store_save_state(const char *id, cJSON *state);
+/** Merge a compact `last_execution` object into the persisted state. */
+esp_err_t claw_automation_store_record_last_execution(const claw_automation_execution_t *exec);
+esp_err_t claw_automation_store_last_execution_json(const char *id, char **out_json);
 
 esp_err_t claw_automation_store_save_draft(const char *draft_id,
                                            const char *draft_json,

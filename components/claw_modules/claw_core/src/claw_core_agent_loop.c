@@ -204,6 +204,8 @@ void claw_core_agent_loop_task(void *arg)
             core->agent_loop_phase = CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_BUILD_ITERATION_CONTEXT;
             core->inflight_abort = false;
             core->inflight_abort_reason = CLAW_CORE_CONTROL_ABORT_REASON_NONE;
+            core->diagnostics_active_iterations = 0;
+            core->diagnostics_active_tool_calls = 0;
             claw_core_ingress_clear_run_inbox_locked(core);
             xSemaphoreGive(core->inflight_lock);
         }
@@ -315,6 +317,10 @@ void claw_core_agent_loop_task(void *arg)
             messages = NULL;
 
             claw_core_control_set_phase(core, CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_BUILD_ITERATION_CONTEXT);
+            if (xSemaphoreTake(core->inflight_lock, portMAX_DELAY) == pdTRUE) {
+                core->diagnostics_active_iterations = iteration + 1;
+                xSemaphoreGive(core->inflight_lock);
+            }
             {
                 bool drained = false;
 
@@ -601,6 +607,12 @@ void claw_core_agent_loop_task(void *arg)
                 } else {
                     core->diagnostics_tool_calls += llm_response.tool_call_count;
                 }
+                if (UINT32_MAX - core->diagnostics_active_tool_calls <
+                        llm_response.tool_call_count) {
+                    core->diagnostics_active_tool_calls = UINT32_MAX;
+                } else {
+                    core->diagnostics_active_tool_calls += llm_response.tool_call_count;
+                }
                 xSemaphoreGive(core->inflight_lock);
             }
             for (size_t tc = 0; tc < llm_response.tool_call_count; tc++) {
@@ -714,6 +726,8 @@ finish_request:
             core->inflight_request_id = 0;
             core->inflight_session_id[0] = '\0';
             core->agent_loop_phase = CLAW_CORE_AGENT_LOOP_PHASE_IDLE;
+            core->diagnostics_active_iterations = 0;
+            core->diagnostics_active_tool_calls = 0;
             core->inflight_abort = false;
             core->inflight_abort_reason = CLAW_CORE_CONTROL_ABORT_REASON_NONE;
             claw_core_ingress_clear_run_inbox_locked(core);

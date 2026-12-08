@@ -8,6 +8,7 @@ import { CollapsibleConfigBlock } from '../components/ui/ConfigBlocks';
 import { Button } from '../components/ui/Button';
 import { Banner } from '../components/ui/Banner';
 import { markDirty } from '../state/dirty';
+import { requestConfirm } from '../state/confirm';
 import { pushToast } from '../state/toast';
 
 type MemoryFile = {
@@ -62,7 +63,19 @@ export const MemoryPage: Component = () => {
 
   onCleanup(() => markDirty('memory', false));
 
-  const loadAll = async () => {
+  const confirmDiscard = async (message?: string) => {
+    if (!isDirty()) return true;
+    return requestConfirm({
+      title: t('unsavedTitle') as string,
+      message: (message ?? t('unsavedRefreshBody')) as string,
+      confirmLabel: t('unsavedDiscard') as string,
+      cancelLabel: t('unsavedStay') as string,
+      tone: 'danger',
+    });
+  };
+
+  const loadAll = async (force = false) => {
+    if (!force && !(await confirmDiscard())) return;
     setGlobalError(null);
     setRefreshing(true);
     try {
@@ -101,6 +114,17 @@ export const MemoryPage: Component = () => {
   };
 
   const refreshOne = async (path: string) => {
+    const item = state[path]!;
+    if (item.current !== item.baseline) {
+      const ok = await requestConfirm({
+        title: t('unsavedTitle') as string,
+        message: t('unsavedRefreshBody') as string,
+        confirmLabel: t('unsavedDiscard') as string,
+        cancelLabel: t('unsavedStay') as string,
+        tone: 'danger',
+      });
+      if (!ok) return;
+    }
     setState(path, 'loading', true);
     setState(path, 'error', null);
     try {
@@ -154,7 +178,7 @@ export const MemoryPage: Component = () => {
         title={t('memoryTitle') as string}
         description={t('memoryDescription') as string}
         actions={
-          <Button size="sm" variant="secondary" onClick={loadAll} disabled={refreshing()}>
+          <Button size="sm" variant="secondary" onClick={() => void loadAll()} disabled={refreshing()}>
             {t('memoryRefreshAll')}
           </Button>
         }
@@ -177,7 +201,7 @@ export const MemoryPage: Component = () => {
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => refreshOne(file.path)}
+                    onClick={() => void refreshOne(file.path)}
                     disabled={data().loading}
                   >
                     {t('memoryRefresh')}

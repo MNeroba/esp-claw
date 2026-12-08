@@ -940,6 +940,86 @@ esp_err_t claw_automation_store_save_state(const char *id, cJSON *state)
     return err;
 }
 
+/* Compact execution snapshot kept in the state file. The Automations list and
+ * the summary use it instead of walking every history directory on each poll. */
+static cJSON *execution_compact_json(const claw_automation_execution_t *exec)
+{
+    cJSON *root = cJSON_CreateObject();
+
+    if (!root) {
+        return NULL;
+    }
+    cJSON_AddStringToObject(root, "id", exec->id);
+    cJSON_AddStringToObject(root, "state", claw_automation_state_name(exec->state));
+    cJSON_AddStringToObject(root, "delivery", exec->delivery);
+    cJSON_AddNumberToObject(root, "started_ms", (double)exec->started_ms);
+    cJSON_AddNumberToObject(root, "finished_ms", (double)exec->finished_ms);
+    cJSON_AddNumberToObject(root, "duration_ms", exec->duration_ms);
+    cJSON_AddNumberToObject(root, "iterations", exec->iterations);
+    cJSON_AddNumberToObject(root, "tool_calls", exec->tool_calls);
+    cJSON_AddNumberToObject(root, "prompt_tokens", exec->prompt_tokens);
+    cJSON_AddNumberToObject(root, "completion_tokens", exec->completion_tokens);
+    cJSON_AddBoolToObject(root, "changed", exec->changed);
+    cJSON_AddBoolToObject(root, "usage_estimated", exec->usage_estimated);
+    cJSON_AddStringToObject(root, "summary", exec->summary);
+    cJSON_AddStringToObject(root, "error", exec->error);
+    return root;
+}
+
+esp_err_t claw_automation_store_record_last_execution(const claw_automation_execution_t *exec)
+{
+    cJSON *state = NULL;
+    cJSON *compact;
+
+    if (!exec || !exec->automation_id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (claw_automation_store_load_state(exec->automation_id, &state) != ESP_OK ||
+            !cJSON_IsObject(state)) {
+        cJSON_Delete(state);
+        state = cJSON_CreateObject();
+    }
+    if (!state) {
+        return ESP_ERR_NO_MEM;
+    }
+    compact = execution_compact_json(exec);
+    if (!compact) {
+        cJSON_Delete(state);
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_DeleteItemFromObjectCaseSensitive(state, "last_execution");
+    cJSON_AddItemToObject(state, "last_execution", compact);
+    esp_err_t err = claw_automation_store_save_state(exec->automation_id, state);
+
+    cJSON_Delete(state);
+    return err;
+}
+
+esp_err_t claw_automation_store_last_execution_json(const char *id, char **out_json)
+{
+    cJSON *state = NULL;
+
+    *out_json = NULL;
+    if (claw_automation_store_load_state(id, &state) != ESP_OK) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    cJSON *last = cJSON_GetObjectItemCaseSensitive(state, "last_execution");
+
+    if (!cJSON_IsObject(last)) {
+        cJSON_Delete(state);
+        return ESP_ERR_NOT_FOUND;
+    }
+    cJSON *copy = cJSON_Duplicate(last, true);
+
+    cJSON_Delete(state);
+    if (!copy) {
+        return ESP_ERR_NO_MEM;
+    }
+    *out_json = cJSON_PrintUnformatted(copy);
+    cJSON_Delete(copy);
+    return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
 /* ---------------------------------------------------------------------- */
 /* Executions                                                             */
 /* ---------------------------------------------------------------------- */
@@ -1460,8 +1540,14 @@ esp_err_t claw_automation_store_summary_json(char **out_json)
     cJSON *root = cJSON_CreateObject();
     int total = 0;
     int enabled = 0;
+    int active = 0;
+    int disabled = 0;
     int paused = 0;
+    int completed_once = 0;
+    int scheduled = 0;
     int failed = 0;
+    int timed_out = 0;
+    int interrupted = 0;
     int running = 0;
     int64_t next_ms = 0;
 
@@ -1500,32 +1586,66 @@ esp_err_t claw_automation_store_summary_json(char **out_json)
                 continue;
             }
             memset(&def, 0, sizeof(def));
-            if (claw_automation_def_from_json(item, &def) == ESP_OK) {
-                total++;
-                if (def.enabled) {
-                    enabled++;
-                }
-                if (def.paused) {
-                    paused++;
-                }
+            if (claw_automation_def_from_json(item, &def) != ESP_OK) {
+                cJSON_Delete(item);
+                continue;
             }
             cJSON_Delete(item);
+            total++;
+            if (def.enabled) {
+                enabled++;
+            } else {
+                disabled++;
+            }
+            if (def.paused) {
+                paused++;
+            }
 
             char sched_id[CAP_SCHEDULER_ID_LEN];
             cap_scheduler_snapshot_t snapshot;
+            bool has_snapshot = false;
 
             snprintf(sched_id, sizeof(sched_id), "auto_%s", id);
             if (cap_scheduler_get_snapshot(sched_id, &snapshot) == ESP_OK) {
-                if (snapshot.status == CAP_SCHEDULER_STATUS_RUNNING) {
+                has_snapshot = true;
+            }
+            bool once_completed = def.schedule_kind == CLAW_AUTOMATION_SCHEDULE_ONCE &&
+                                  has_snapshot &&
+                                  snapshot.status == CAP_SCHEDULER_STATUS_COMPLETED;
+
+            if (once_completed) {
+                completed_once++;
+            }
+            bool is_active = def.enabled && !def.paused && !once_completed;
+
+            if (is_active) {
+                active++;
+                if (has_snapshot && snapshot.next_fire_ms > 0) {
+                    scheduled++;
+                    if (next_ms == 0 || snapshot.next_fire_ms < next_ms) {
+                        next_ms = snapshot.next_fire_ms;
+                    }
+                }
+            }
+
+            cJSON *state = NULL;
+
+            if (claw_automation_store_load_state(id, &state) == ESP_OK) {
+                cJSON *last = cJSON_GetObjectItemCaseSensitive(state, "last_execution");
+                const char *last_state = cJSON_GetStringValue(
+                                             cJSON_GetObjectItemCaseSensitive(last, "state"));
+
+                if (last_state && strcmp(last_state, "failed") == 0) {
+                    failed++;
+                } else if (last_state && strcmp(last_state, "timeout") == 0) {
+                    failed++;
+                    timed_out++;
+                } else if (last_state && strcmp(last_state, "interrupted") == 0) {
+                    interrupted++;
+                } else if (last_state && strcmp(last_state, "running") == 0) {
                     running++;
                 }
-                if (snapshot.next_fire_ms > 0 &&
-                        (next_ms == 0 || snapshot.next_fire_ms < next_ms)) {
-                    next_ms = snapshot.next_fire_ms;
-                }
-                if (snapshot.status == CAP_SCHEDULER_STATUS_ERROR) {
-                    failed++;
-                }
+                cJSON_Delete(state);
             }
         }
         closedir(handle);
@@ -1540,9 +1660,16 @@ esp_err_t claw_automation_store_summary_json(char **out_json)
               "instructions");
     cJSON_AddNumberToObject(root, "total", total);
     cJSON_AddNumberToObject(root, "enabled", enabled);
+    cJSON_AddNumberToObject(root, "active", active);
+    cJSON_AddNumberToObject(root, "disabled", disabled);
     cJSON_AddNumberToObject(root, "paused", paused);
+    cJSON_AddNumberToObject(root, "completed", completed_once);
+    cJSON_AddNumberToObject(root, "scheduled", scheduled);
     cJSON_AddNumberToObject(root, "running", running);
+    cJSON_AddNumberToObject(root, "queued", 0);
     cJSON_AddNumberToObject(root, "failed", failed);
+    cJSON_AddNumberToObject(root, "timed_out", timed_out);
+    cJSON_AddNumberToObject(root, "interrupted", interrupted);
     cJSON_AddNumberToObject(root, "next_ms", (double)next_ms);
     cJSON_AddNumberToObject(root, "history_bytes", directory_size(history_path));
     cJSON_AddNumberToObject(root, "defs_bytes", directory_size(defs_path) +
@@ -1557,7 +1684,24 @@ esp_err_t claw_automation_store_summary_json(char **out_json)
         cJSON_AddNumberToObject(root, "storage_free_bytes", (double)free_space);
         cJSON_AddBoolToObject(root, "storage_warning", free_space < 256 * 1024);
     }
-    cJSON_AddNumberToObject(root, "scheduler_max_items", 32);
+    uint32_t scheduler_used = 0;
+    uint32_t scheduler_max = 0;
+    uint32_t scheduler_managed = 0;
+
+    if (cap_scheduler_get_capacity(&scheduler_used, &scheduler_max,
+                                   &scheduler_managed) == ESP_OK) {
+        cJSON_AddNumberToObject(root, "scheduler_used", scheduler_used);
+        cJSON_AddNumberToObject(root, "scheduler_max", scheduler_max);
+        cJSON_AddNumberToObject(root, "scheduler_managed", scheduler_managed);
+        cJSON_AddNumberToObject(root, "scheduler_legacy",
+                                scheduler_used > scheduler_managed ?
+                                scheduler_used - scheduler_managed : 0);
+        cJSON_AddNumberToObject(root, "scheduler_free",
+                                scheduler_used < scheduler_max ?
+                                scheduler_max - scheduler_used : 0);
+        cJSON_AddBoolToObject(root, "scheduler_full",
+                              scheduler_max > 0 && scheduler_used >= scheduler_max);
+    }
     *out_json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
@@ -1627,6 +1771,24 @@ esp_err_t claw_automation_store_mark_interrupted(void)
             if (rendered) {
                 (void)write_atomic(files[i].path, rendered, strlen(rendered));
                 free(rendered);
+            }
+            const char *automation_id = cJSON_GetStringValue(
+                                            cJSON_GetObjectItem(root, "automation_id"));
+            claw_automation_execution_t exec = {0};
+
+            if (automation_id && automation_id[0]) {
+                strlcpy(exec.automation_id, automation_id, sizeof(exec.automation_id));
+                const char *exec_id = cJSON_GetStringValue(
+                                          cJSON_GetObjectItem(root, "id"));
+
+                if (exec_id) {
+                    strlcpy(exec.id, exec_id, sizeof(exec.id));
+                }
+                exec.state = CLAW_AUTOMATION_STATE_INTERRUPTED;
+                exec.started_ms = json_int64(root, "started_ms", 0);
+                exec.finished_ms = json_int64(root, "finished_ms", 0);
+                strlcpy(exec.error, "interrupted by reboot", sizeof(exec.error));
+                (void)claw_automation_store_record_last_execution(&exec);
             }
         }
         cJSON_Delete(root);

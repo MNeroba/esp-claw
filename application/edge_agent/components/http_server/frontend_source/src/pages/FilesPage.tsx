@@ -18,6 +18,7 @@ import { Button } from '../components/ui/Button';
 import { Banner } from '../components/ui/Banner';
 import { Modal } from '../components/ui/Modal';
 import { markDirty } from '../state/dirty';
+import { requestConfirm } from '../state/confirm';
 import { pushToast } from '../state/toast';
 
 const EDITABLE_EXT = ['.md', '.json', '.txt', '.jsonl', '.jsonc', '.lua', '.log'];
@@ -162,9 +163,15 @@ export const FilesPage: Component = () => {
     loadList();
   });
 
-  const toggleDevMode = () => {
+  const toggleDevMode = async () => {
     if (!devMode()) {
-      if (!window.confirm(t('fileDevModeConfirm') as string)) return;
+      const ok = await requestConfirm({
+        title: t('fileDevMode') as string,
+        message: t('fileDevModeConfirm') as string,
+        confirmLabel: t('fileDevMode') as string,
+        cancelLabel: t('automationsCancel') as string,
+      });
+      if (!ok) return;
     }
     setDevMode(!devMode());
   };
@@ -221,7 +228,14 @@ export const FilesPage: Component = () => {
       pushToast(t('fileDevModeRequired') as string, 'error');
       return;
     }
-    if (!window.confirm(tf('fileDeleteConfirm', { path: entry.path }))) return;
+    const ok = await requestConfirm({
+      title: t('fileDelete') as string,
+      message: tf('fileDeleteConfirm', { path: entry.path }),
+      confirmLabel: t('fileDelete') as string,
+      cancelLabel: t('automationsCancel') as string,
+      tone: 'danger',
+    });
+    if (!ok) return;
     try {
       await deletePath(entry.path);
       pushToast(t('fileDeleteComplete') as string, 'success');
@@ -229,7 +243,14 @@ export const FilesPage: Component = () => {
     } catch (err) {
       const msg = (err as Error).message;
       if (entry.is_dir && msg.includes('directory_not_empty')) {
-        if (window.confirm(tf('fileDeleteDirNotEmpty', { path: entry.path }))) {
+        const recursive = await requestConfirm({
+          title: t('fileDelete') as string,
+          message: tf('fileDeleteDirNotEmpty', { path: entry.path }),
+          confirmLabel: t('fileDelete') as string,
+          cancelLabel: t('automationsCancel') as string,
+          tone: 'danger',
+        });
+        if (recursive) {
           try {
             await deletePath(entry.path, { recursive: true });
             pushToast(t('fileDeleteComplete') as string, 'success');
@@ -291,17 +312,18 @@ export const FilesPage: Component = () => {
       return;
     }
     const basePath = currentPath();
-    if (
-      !window.confirm(
-        tf('fileFolderUploadConfirm', {
-          name: folderUploadName(),
-          count: items.length,
-          size: humanSize(folderUploadSize()),
-          path: basePath,
-        }),
-      )
-    )
-      return;
+    const confirmed = await requestConfirm({
+      title: t('fileUploadFolder') as string,
+      message: tf('fileFolderUploadConfirm', {
+        name: folderUploadName(),
+        count: items.length,
+        size: humanSize(folderUploadSize()),
+        path: basePath,
+      }),
+      confirmLabel: t('fileUpload') as string,
+      cancelLabel: t('automationsCancel') as string,
+    });
+    if (!confirmed) return;
 
     let started = false;
     let succeeded = false;
@@ -433,6 +455,16 @@ export const FilesPage: Component = () => {
   const reloadEditor = async () => {
     const state = editor();
     if (!state.path) return;
+    if (dirtyEditor()) {
+      const ok = await requestConfirm({
+        title: t('unsavedTitle') as string,
+        message: t('unsavedRefreshBody') as string,
+        confirmLabel: t('unsavedDiscard') as string,
+        cancelLabel: t('unsavedStay') as string,
+        tone: 'danger',
+      });
+      if (!ok) return;
+    }
     setEditor({ ...state, loading: true, error: null });
     try {
       const { content } = await fetchFileContent(state.path);
@@ -466,9 +498,16 @@ export const FilesPage: Component = () => {
     }
   };
 
-  const closeEditor = () => {
-    if (dirtyEditor() && !window.confirm(t('unsavedConfirmLeave') as string)) {
-      return;
+  const closeEditor = async () => {
+    if (dirtyEditor()) {
+      const ok = await requestConfirm({
+        title: t('unsavedTitle') as string,
+        message: t('unsavedConfirmLeave') as string,
+        confirmLabel: t('unsavedDiscard') as string,
+        cancelLabel: t('unsavedStay') as string,
+        tone: 'danger',
+      });
+      if (!ok) return;
     }
     setEditor(initialEditor);
   };
@@ -485,7 +524,7 @@ export const FilesPage: Component = () => {
               size="sm"
               variant="secondary"
               active={devMode()}
-              onClick={toggleDevMode}
+              onClick={() => void toggleDevMode()}
               disabled={folderUploading()}
             >
               {devMode() ? t('fileDevModeOn') : t('fileDevMode')}
@@ -740,9 +779,9 @@ export const FilesPage: Component = () => {
       <FileEditorModal
         state={editor}
         writeBusy={folderUploading()}
-        onClose={closeEditor}
+        onClose={() => void closeEditor()}
         onContentChange={(value) => setEditor((prev) => ({ ...prev, content: value }))}
-        onReload={reloadEditor}
+        onReload={() => void reloadEditor()}
         onSave={saveEditor}
       />
       <FolderDownloadPopup state={folderDownload} onCancel={cancelFolderDownload} />

@@ -14,10 +14,15 @@ import {
   fetchAutomationSummary,
   type AutomationItem,
   type AutomationSummary,
+  type AutomationWorkerRuntime,
 } from '../api/client';
 import { t, tf, type TKey } from '../i18n';
 import { formatBytes, formatCount } from '../utils/format';
-import { automationErrorText, formatDateTimeMs } from '../utils/automations';
+import {
+  automationErrorText,
+  formatDateTimeMs,
+  type TaskStateFilter,
+} from '../utils/automations';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Banner } from '../components/ui/Banner';
@@ -27,11 +32,11 @@ import { AutomationTasksTab } from '../components/automations/AutomationTasksTab
 import { StatCard } from '../components/automations/shared';
 import { automationsRevision } from '../state/automations';
 
-const SUMMARY_POLL_MS = 10_000;
+const ACTIVE_POLL_MS = 3_000;
+const IDLE_POLL_MS = 15_000;
 const TASK_LIMIT = 100;
 /** Warn before the scheduler runs out of slots. */
-const SCHEDULER_WARNING_RATIO = 0.9;
-const DEFAULT_SCHEDULER_MAX_ITEMS = 32;
+const SCHEDULER_WARNING_RATIO = 0.85;
 
 type SectionTab = 'tasks' | 'history' | 'settings';
 
@@ -50,40 +55,51 @@ export const AutomationsPage: Component = () => {
   const [summary, setSummary] = createSignal<AutomationSummary | null>(null);
   const [summaryError, setSummaryError] = createSignal<string | null>(null);
   const [tasks, setTasks] = createSignal<AutomationItem[]>([]);
+  const [runtime, setRuntime] = createSignal<AutomationWorkerRuntime | null>(null);
   const [tasksLoading, setTasksLoading] = createSignal(true);
   const [tasksError, setTasksError] = createSignal<string | null>(null);
+  const [stateFilter, setStateFilter] = createSignal<TaskStateFilter>('all');
   const [historyFocus, setHistoryFocus] = createSignal<HistoryFocus>({
     automationId: null,
     nonce: 0,
   });
   let summaryBusy = false;
+  let tasksBusy = false;
+  let summarySeq = 0;
   let tasksSeq = 0;
   let mounted = true;
+  let pollTimer: number | null = null;
 
   const loadSummary = async () => {
     if (summaryBusy) return;
     summaryBusy = true;
+    const seq = ++summarySeq;
     try {
       const response = await fetchAutomationSummary();
-      if (!mounted) return;
+      if (!mounted || seq !== summarySeq) return;
       setSummary(response);
       setSummaryError(null);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || seq !== summarySeq) return;
+      // Keep the last known KPIs visible; the page marks them stale instead of
+      // replacing the dashboard with zeros on a transient network failure.
       setSummaryError(automationErrorText(error, t('automationsRequestFailed') as string));
     } finally {
       summaryBusy = false;
     }
   };
 
-  const loadTasks = async () => {
+  const loadTasks = async (options?: { initial?: boolean }) => {
+    if (tasksBusy) return;
+    tasksBusy = true;
     const seq = ++tasksSeq;
-    setTasksLoading(true);
-    setTasksError(null);
+    if (options?.initial) setTasksLoading(true);
     try {
       const response = await fetchAutomations({ offset: 0, limit: TASK_LIMIT });
       if (seq !== tasksSeq || !mounted) return;
       setTasks(Array.isArray(response.items) ? response.items : []);
+      setRuntime(response.runtime ?? null);
+      setTasksError(null);
     } catch (error) {
       if (seq !== tasksSeq || !mounted) return;
       setTasksError(automationErrorText(error, t('automationsRequestFailed') as string));
@@ -92,46 +108,74 @@ export const AutomationsPage: Component = () => {
     }
   };
 
-  const refreshAll = () => {
-    void loadSummary();
-    void loadTasks();
+  const refreshAll = async (options?: { initial?: boolean }) => {
+    await Promise.allSettled([loadSummary(), loadTasks(options)]);
+  };
+
+  const schedulePoll = () => {
+    if (pollTimer !== null) window.clearTimeout(pollTimer);
+    const active =
+      (summary()?.running ?? 0) > 0 ||
+      (summary()?.queued ?? 0) > 0 ||
+      (runtime()?.queue_depth ?? 0) > 0;
+    pollTimer = window.setTimeout(async () => {
+      if (!document.hidden) await refreshAll();
+      if (mounted) schedulePoll();
+    }, active ? ACTIVE_POLL_MS : IDLE_POLL_MS);
   };
 
   const handleChanged = () => {
-    refreshAll();
+    void refreshAll();
   };
-
-  const schedulerMax = () => summary()?.scheduler_max_items ?? DEFAULT_SCHEDULER_MAX_ITEMS;
 
   const schedulerUsed = () => {
     const current = summary();
     if (!current) return 0;
-    return Math.max(current.total, current.enabled);
+    return current.scheduler_used ?? current.scheduler_total ??
+      Math.max(current.total, current.enabled);
   };
 
-  const schedulerLimitReached = () => {
+  const schedulerMax = () => {
+    const current = summary();
+    if (!current) return 0;
+    return current.scheduler_max ?? current.scheduler_max_items ?? 0;
+  };
+
+  const schedulerFree = () => {
+    const current = summary();
+    if (!current) return 0;
+    const free = current.scheduler_free;
+    return typeof free === 'number' ? free : Math.max(0, schedulerMax() - schedulerUsed());
+  };
+
+  const schedulerManaged = () => summary()?.scheduler_managed ?? summary()?.total ?? 0;
+
+  const schedulerLegacy = () =>
+    summary()?.scheduler_legacy ?? Math.max(0, schedulerUsed() - schedulerManaged());
+
+  const schedulerFull = () => {
     const max = schedulerMax();
     return max > 0 && schedulerUsed() >= max;
   };
 
-  const schedulerLimitNear = () => {
+  const schedulerNear = () => {
     const max = schedulerMax();
-    if (max <= 0 || schedulerLimitReached()) return false;
+    if (max <= 0 || schedulerFull()) return false;
     return schedulerUsed() >= Math.ceil(max * SCHEDULER_WARNING_RATIO);
   };
 
-  const schedulerLimitText = () => {
-    const current = summary();
-    if (!current) return '';
-    const vars = {
-      total: formatCount(current.total),
-      enabled: formatCount(current.enabled),
+  const schedulerCapacityText = () =>
+    tf('automationsSchedulerCapacity', {
+      used: formatCount(schedulerUsed()),
       max: formatCount(schedulerMax()),
-    };
-    return schedulerLimitReached()
-      ? tf('automationsSchedulerLimitReached', vars)
-      : tf('automationsSchedulerLimitNear', vars);
-  };
+    });
+
+  const schedulerCapacityDetail = () =>
+    tf('automationsSchedulerCapacityDetail', {
+      managed: formatCount(schedulerManaged()),
+      legacy: formatCount(schedulerLegacy()),
+      free: formatCount(schedulerFree()),
+    });
 
   const storageWarning = () => summary()?.storage_warning === true;
 
@@ -146,7 +190,7 @@ export const AutomationsPage: Component = () => {
     on(
       automationsRevision,
       () => {
-        if (mounted) refreshAll();
+        if (mounted) void refreshAll();
       },
       { defer: true },
     ),
@@ -165,6 +209,12 @@ export const AutomationsPage: Component = () => {
     setActiveTab('history');
   };
 
+  const applyFilter = (filter: TaskStateFilter) => {
+    setStateFilter((current) => (current === filter && filter !== 'all' ? 'all' : filter));
+    setActiveTab('tasks');
+    void loadTasks();
+  };
+
   const statValue = (value: number | undefined) => (value === undefined ? '—' : formatCount(value));
 
   const nextValue = () => {
@@ -172,16 +222,22 @@ export const AutomationsPage: Component = () => {
     return nextMs > 0 ? formatDateTimeMs(nextMs, false) : '—';
   };
 
+  const stale = () => (tasksError() !== null || summaryError() !== null) && tasks().length > 0;
+
   onMount(() => {
-    refreshAll();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void loadSummary();
-    }, SUMMARY_POLL_MS);
-    onCleanup(() => window.clearInterval(timer));
+    void refreshAll({ initial: true }).then(() => schedulePoll());
+    const onVisibility = () => {
+      if (document.hidden) return;
+      void refreshAll();
+      schedulePoll();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    onCleanup(() => document.removeEventListener('visibilitychange', onVisibility));
   });
 
   onCleanup(() => {
     mounted = false;
+    if (pollTimer !== null) window.clearTimeout(pollTimer);
   });
 
   return (
@@ -192,44 +248,94 @@ export const AutomationsPage: Component = () => {
           description={t('automationsDescription') as string}
         />
 
-        <Show when={storageWarning() || schedulerLimitReached() || schedulerLimitNear()}>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--color-border-subtle)] px-4 py-2 text-[0.72rem]">
+          <span class="font-medium text-[var(--color-text-secondary)]">{schedulerCapacityText()}</span>
+          <span class="text-[var(--color-text-muted)]">{schedulerCapacityDetail()}</span>
+          <Show when={stale()}>
+            <span class="ml-auto text-[var(--color-orange)]">{t('automationsStaleData')}</span>
+          </Show>
+        </div>
+
+        <Show when={storageWarning() || schedulerFull() || schedulerNear()}>
           <div class="flex flex-col gap-2 border-b border-[var(--color-border-subtle)] px-4 py-3">
             <Show when={storageWarning()}>
               <Banner kind="warning" message={storageWarningText()} />
             </Show>
-            <Show when={schedulerLimitReached() || schedulerLimitNear()}>
-              <Banner kind="warning" message={schedulerLimitText()} />
+            <Show when={schedulerFull()}>
+              <Banner
+                kind="warning"
+                message={tf('automationsSchedulerFull', {
+                  used: formatCount(schedulerUsed()),
+                  max: formatCount(schedulerMax()),
+                })}
+              />
+            </Show>
+            <Show when={schedulerNear()}>
+              <Banner
+                kind="warning"
+                message={tf('automationsSchedulerNear', {
+                  free: formatCount(schedulerFree()),
+                  max: formatCount(schedulerMax()),
+                })}
+              />
             </Show>
           </div>
         </Show>
 
         <div class="border-b border-[var(--color-border-subtle)] p-4">
-          <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+          <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-7">
             <StatCard
               label={t('automationsStatTotal') as string}
               value={statValue(summary()?.total)}
+              hint={t('automationsStatTotalHint') as string}
+              onClick={() => applyFilter('all')}
+              active={stateFilter() === 'all' && activeTab() === 'tasks'}
             />
             <StatCard
-              label={t('automationsStatActive') as string}
-              value={statValue(summary()?.enabled)}
-              tone={(summary()?.enabled ?? 0) > 0 ? 'good' : 'neutral'}
+              label={t('automationsStatScheduled') as string}
+              value={statValue(summary()?.scheduled ?? summary()?.active)}
+              tone={(summary()?.scheduled ?? 0) > 0 ? 'good' : 'neutral'}
+              hint={t('automationsStatScheduledHint') as string}
+              onClick={() => applyFilter('scheduled')}
+              active={stateFilter() === 'scheduled' && activeTab() === 'tasks'}
             />
             <StatCard
               label={t('automationsStatRunning') as string}
               value={statValue(summary()?.running)}
               tone={(summary()?.running ?? 0) > 0 ? 'warn' : 'neutral'}
+              hint={t('automationsStatRunningHint') as string}
+              onClick={() => applyFilter('running')}
+              active={stateFilter() === 'running' && activeTab() === 'tasks'}
+            />
+            <StatCard
+              label={t('automationsStatQueued') as string}
+              value={statValue(summary()?.queued ?? summary()?.queue_depth)}
+              tone={(summary()?.queued ?? 0) > 0 ? 'warn' : 'neutral'}
+              hint={t('automationsStatQueuedHint') as string}
+              onClick={() => applyFilter('queued')}
+              active={stateFilter() === 'queued' && activeTab() === 'tasks'}
             />
             <StatCard
               label={t('automationsStatPaused') as string}
               value={statValue(summary()?.paused)}
               tone={(summary()?.paused ?? 0) > 0 ? 'warn' : 'neutral'}
+              hint={t('automationsStatPausedHint') as string}
+              onClick={() => applyFilter('paused')}
+              active={stateFilter() === 'paused' && activeTab() === 'tasks'}
             />
             <StatCard
               label={t('automationsStatFailed') as string}
               value={statValue(summary()?.failed)}
               tone={(summary()?.failed ?? 0) > 0 ? 'bad' : 'neutral'}
+              hint={t('automationsStatFailedHint') as string}
+              onClick={() => applyFilter('failed')}
+              active={stateFilter() === 'failed' && activeTab() === 'tasks'}
             />
-            <StatCard label={t('automationsStatNext') as string} value={nextValue()} />
+            <StatCard
+              label={t('automationsStatNext') as string}
+              value={nextValue()}
+              hint={t('automationsStatNextHint') as string}
+            />
           </div>
           <Show when={summaryError()}>
             <p
@@ -241,13 +347,13 @@ export const AutomationsPage: Component = () => {
           </Show>
         </div>
 
-        <div class="flex flex-wrap gap-1 border-b border-[var(--color-border-subtle)] px-3">
+        <div class="flex flex-nowrap gap-1 overflow-x-auto border-b border-[var(--color-border-subtle)] px-3">
           <For each={TABS}>
             {(tab) => (
               <button
                 type="button"
                 class={[
-                  '-mb-px inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-[0.82rem] font-medium transition',
+                  '-mb-px inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5 text-[0.82rem] font-medium transition',
                   activeTab() === tab.id
                     ? 'border-[var(--color-accent)] text-[var(--color-text-primary)]'
                     : 'border-transparent text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]',
@@ -270,7 +376,10 @@ export const AutomationsPage: Component = () => {
           <AutomationTasksTab
             items={tasks()}
             loading={tasksLoading()}
-            error={tasksError()}
+            error={tasks().length === 0 ? tasksError() : null}
+            runtime={runtime()}
+            stateFilter={stateFilter()}
+            onStateFilterChange={setStateFilter}
             onReload={() => void loadTasks()}
             onChanged={handleChanged}
             onViewHistory={handleViewHistory}

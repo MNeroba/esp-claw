@@ -103,6 +103,16 @@ esp_err_t cap_scheduler_get_snapshot(const char *id, cap_scheduler_snapshot_t *o
 esp_err_t cap_scheduler_list_json(char *buf, size_t size);
 /** Read the number of registered schedules without allocating or rendering JSON. */
 esp_err_t cap_scheduler_get_counts(uint32_t *out_total, uint32_t *out_enabled);
+/**
+ * @brief Read real slot usage.
+ *
+ * @param out_used     Occupied scheduler slots (managed + legacy entries).
+ * @param out_max      Configured slot capacity.
+ * @param out_managed  Occupied slots owned by the Automation Manager (`auto_*`).
+ */
+esp_err_t cap_scheduler_get_capacity(uint32_t *out_used,
+                                     uint32_t *out_max,
+                                     uint32_t *out_managed);
 esp_err_t cap_scheduler_get_state_json(const char *id, char *buf, size_t size);
 /**
  * @brief Compute the next @p count fire times for an item without storing it.

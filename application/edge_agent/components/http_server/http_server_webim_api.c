@@ -9,6 +9,8 @@
 #include <string.h>
 #include "cap_im_local.h"
 #include "claw_session_mgr.h"
+#include "claw_agent_mgr.h"
+#include "claw_core.h"
 #include "claw_event_router.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -101,6 +103,104 @@ static esp_err_t status_handler(httpd_req_t *req)
     return http_server_send_json_response(req, root);
 }
 
+static const char *webim_phase_name(claw_core_agent_loop_phase_t phase)
+{
+    switch (phase) {
+    case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_BUILD_ITERATION_CONTEXT:
+    case CLAW_CORE_AGENT_LOOP_PHASE_BUILDING_ITERATION_CONTEXT:
+        return "preparing_context";
+    case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_LLM_HTTP:
+    case CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP:
+        return "waiting_llm";
+    case CLAW_CORE_AGENT_LOOP_PHASE_AFTER_LLM_BEFORE_TOOL:
+        return "processing_result";
+    case CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL:
+        return "executing_tool";
+    case CLAW_CORE_AGENT_LOOP_PHASE_FINALIZING:
+        return "generating_response";
+    case CLAW_CORE_AGENT_LOOP_PHASE_IDLE:
+    default:
+        return "idle";
+    }
+}
+
+/** Lightweight per-session progress. Only reports that the request belongs to
+ *  the caller's session; no other session id or tool arguments are exposed. */
+static esp_err_t progress_handler(httpd_req_t *req)
+{
+    if (!http_server_auth_require(req)) return ESP_OK;
+    char session[CLAW_CORE_ACTIVE_SESSION_ID_SIZE];
+    if (http_server_query_get(req, "session", session, sizeof(session)) != ESP_OK ||
+            !session[0]) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "session required");
+    }
+    claw_session_info_t *info = calloc(1, sizeof(*info));
+    if (!info) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+    esp_err_t lookup = claw_session_mgr_catalog_get(session, info);
+    if (lookup != ESP_OK) {
+        free(info);
+        return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "session not found");
+    }
+    claw_core_handle_t core = claw_agent_mgr_get_root_core();
+    claw_core_diagnostics_t diag = {0};
+    if (!core || claw_core_get_diagnostics(core, &diag) != ESP_OK) {
+        free(info);
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "agent unavailable");
+    }
+    bool active = diag.active_session_id[0] &&
+                  strcmp(diag.active_session_id, info->session_id) == 0;
+    free(info);
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+    cJSON_AddBoolToObject(root, "active", active);
+    cJSON_AddStringToObject(root, "phase", active ? webim_phase_name(diag.phase) : "idle");
+    if (active && diag.phase == CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL && diag.current_tool[0]) {
+        cJSON_AddStringToObject(root, "tool", diag.current_tool);
+    } else {
+        cJSON_AddNullToObject(root, "tool");
+    }
+    cJSON_AddStringToObject(root, "model", diag.model);
+    cJSON_AddNumberToObject(root, "iterations", active ? diag.active_iterations : 0);
+    cJSON_AddNumberToObject(root, "tool_calls", active ? diag.active_tool_calls : 0);
+    cJSON_AddNumberToObject(root, "queue_depth", diag.queue_depth);
+    return http_server_send_json_response(req, root);
+}
+
+/** Cancel the in-flight request of one session only. */
+static esp_err_t cancel_handler(httpd_req_t *req)
+{
+    if (!http_server_auth_require(req)) return ESP_OK;
+    cJSON *body = NULL;
+    esp_err_t err = http_server_parse_json_body(req, &body);
+    const char *session = cJSON_GetStringValue(cJSON_GetObjectItem(body, "session"));
+    if (err == ESP_OK && (!session || strlen(session) < 16 || strlen(session) > 120)) {
+        err = ESP_ERR_INVALID_ARG;
+    }
+    claw_session_info_t *info = NULL;
+    if (err == ESP_OK) {
+        info = calloc(1, sizeof(*info));
+        if (!info) err = ESP_ERR_NO_MEM;
+        else err = claw_session_mgr_catalog_get(session, info);
+    }
+    claw_core_handle_t core = claw_agent_mgr_get_root_core();
+    if (err == ESP_OK && !core) err = ESP_ERR_INVALID_STATE;
+    if (err == ESP_OK) err = claw_core_cancel_session(core, info->session_id);
+    free(info);
+    cJSON *root = cJSON_CreateObject();
+    if (!root) { cJSON_Delete(body); return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory"); }
+    cJSON_AddBoolToObject(root, "ok", err == ESP_OK);
+    if (err != ESP_OK) {
+        cJSON_AddStringToObject(root, "error",
+                                err == ESP_ERR_NOT_FOUND ? "not_running" : esp_err_to_name(err));
+        httpd_resp_set_status(req, err == ESP_ERR_NOT_FOUND ? "409 Conflict" :
+                              err == ESP_ERR_INVALID_ARG ? "400 Bad Request" :
+                              "503 Service Unavailable");
+    }
+    cJSON_Delete(body);
+    return http_server_send_json_response(req, root);
+}
+
 static esp_err_t ws_handler(httpd_req_t *req)
 {
     if (!http_server_auth_require(req)) return ESP_OK;
@@ -153,6 +253,8 @@ esp_err_t http_server_register_webim_routes(httpd_handle_t server)
     static const httpd_uri_t routes[] = {
         {.uri = "/api/webim/status", .method = HTTP_GET, .handler = status_handler},
         {.uri = "/api/webim/send", .method = HTTP_POST, .handler = http_server_webim_send_session},
+        {.uri = "/api/webim/progress", .method = HTTP_GET, .handler = progress_handler},
+        {.uri = "/api/webim/cancel", .method = HTTP_POST, .handler = cancel_handler},
         {.uri = "/ws/webim", .method = HTTP_GET, .handler = ws_handler, .is_websocket = true},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {

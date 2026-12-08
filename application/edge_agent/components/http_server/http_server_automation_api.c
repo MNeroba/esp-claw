@@ -85,7 +85,7 @@ static int scheduler_status_number(cap_scheduler_status_t status)
     return (int)status;
 }
 
-/* Add next fire time and scheduler status to each listed definition. */
+/* Add next fire time, scheduler status and the compact last execution. */
 static void automation_enrich_list(cJSON *array)
 {
     cJSON *item = NULL;
@@ -111,7 +111,39 @@ static void automation_enrich_list(cJSON *array)
             cJSON_AddNumberToObject(item, "next_ms", 0);
             cJSON_AddNumberToObject(item, "scheduler_status", -1);
         }
+        char *last_json = NULL;
+
+        if (claw_automation_last_execution_json(id, &last_json) == ESP_OK && last_json) {
+            cJSON *last = cJSON_Parse(last_json);
+
+            if (cJSON_IsObject(last)) {
+                cJSON_AddItemToObject(item, "last_execution", last);
+            } else {
+                cJSON_Delete(last);
+            }
+        }
+        free(last_json);
     }
+}
+
+/* Attach the live worker snapshot. `running` in the summary must describe the
+ * actual Agent Core execution, not the scheduler publication moment. */
+static cJSON *automation_runtime_object(void)
+{
+    char *json = NULL;
+
+    if (claw_automation_runtime_json(&json) != ESP_OK || !json) {
+        free(json);
+        return NULL;
+    }
+    cJSON *runtime = cJSON_Parse(json);
+
+    free(json);
+    if (!cJSON_IsObject(runtime)) {
+        cJSON_Delete(runtime);
+        return NULL;
+    }
+    return runtime;
 }
 
 static esp_err_t automation_list_handler(httpd_req_t *req)
@@ -171,6 +203,11 @@ static esp_err_t automation_list_handler(httpd_req_t *req)
     cJSON_AddItemToObject(root, "items", array);
     cJSON_AddNumberToObject(root, "offset", offset);
     cJSON_AddNumberToObject(root, "limit", limit);
+    cJSON *runtime = automation_runtime_object();
+
+    if (runtime) {
+        cJSON_AddItemToObject(root, "runtime", runtime);
+    }
     return automation_send_json(req, root);
 }
 
@@ -482,7 +519,10 @@ static esp_err_t automation_drafts_handler(httpd_req_t *req)
         return ESP_OK;
     }
     char *json = NULL;
-    esp_err_t err = claw_automation_list_drafts_json("web", &json);
+    char session[80] = {0};
+
+    (void)http_server_query_get(req, "session", session, sizeof(session));
+    esp_err_t err = claw_automation_list_drafts_json(session[0] ? session : "web", &json);
 
     if (err != ESP_OK) {
         return automation_error(req, HTTPD_500_INTERNAL_SERVER_ERROR,
@@ -565,10 +605,13 @@ static esp_err_t automation_draft_action_handler(httpd_req_t *req)
     esp_err_t err = ESP_ERR_INVALID_ARG;
     char created[CLAW_AUTOMATION_ID_LEN] = {0};
 
+    const char *session = cJSON_GetStringValue(cJSON_GetObjectItem(root, "session"));
+    const char *owner = session && session[0] ? session : "web";
+
     if (id && action && strcmp(action, "confirm") == 0) {
-        err = claw_automation_confirm_draft(id, "web", created, sizeof(created));
+        err = claw_automation_confirm_draft(id, owner, created, sizeof(created));
     } else if (id && action && strcmp(action, "cancel") == 0) {
-        err = claw_automation_discard_draft(id, "web");
+        err = claw_automation_discard_draft(id, owner);
     }
     cJSON_Delete(root);
     cJSON *response = cJSON_CreateObject();
@@ -609,6 +652,22 @@ static esp_err_t automation_summary_handler(httpd_req_t *req)
     }
     cJSON_AddNumberToObject(root, "queue_depth", (double)claw_automation_queue_depth());
     cJSON_AddNumberToObject(root, "now_ms", (double)((int64_t)time(NULL) * 1000LL));
+    cJSON *runtime = automation_runtime_object();
+
+    if (runtime) {
+        cJSON *active = cJSON_GetObjectItem(runtime, "active");
+        cJSON *depth = cJSON_GetObjectItem(runtime, "queue_depth");
+        int active_count = cJSON_IsObject(active) ? 1 : 0;
+        int queued = cJSON_IsNumber(depth) ? depth->valueint : 0;
+
+        cJSON_ReplaceItemInObjectCaseSensitive(root, "running",
+                                               cJSON_CreateNumber(active_count));
+        cJSON_ReplaceItemInObjectCaseSensitive(root, "queue_depth",
+                                               cJSON_CreateNumber(queued));
+        cJSON_ReplaceItemInObjectCaseSensitive(root, "queued",
+                                               cJSON_CreateNumber(queued));
+        cJSON_AddItemToObject(root, "runtime", runtime);
+    }
     return automation_send_json(req, root);
 }
 
@@ -626,9 +685,13 @@ static esp_err_t automation_settings_handler(httpd_req_t *req)
     const char *tz = getenv("TZ");
     uint32_t total = 0;
     uint32_t enabled = 0;
+    uint32_t used = 0;
+    uint32_t max_items = 0;
+    uint32_t managed = 0;
     char *summary = NULL;
 
     (void)cap_scheduler_get_counts(&total, &enabled);
+    (void)cap_scheduler_get_capacity(&used, &max_items, &managed);
     if (claw_automation_summary_json(&summary) == ESP_OK) {
         cJSON *parsed = cJSON_Parse(summary);
 
@@ -652,8 +715,13 @@ static esp_err_t automation_settings_handler(httpd_req_t *req)
     cJSON_AddStringToObject(root, "timezone", tz ? tz : "UTC");
     cJSON_AddNumberToObject(root, "scheduler_total", total);
     cJSON_AddNumberToObject(root, "scheduler_enabled", enabled);
+    cJSON_AddNumberToObject(root, "scheduler_used", used);
+    cJSON_AddNumberToObject(root, "scheduler_max", max_items);
+    cJSON_AddNumberToObject(root, "scheduler_managed", managed);
+    cJSON_AddNumberToObject(root, "scheduler_legacy", used > managed ? used - managed : 0);
+    cJSON_AddNumberToObject(root, "scheduler_free", used < max_items ? max_items - used : 0);
     cJSON_AddNumberToObject(root, "queue_depth", (double)claw_automation_queue_depth());
-    cJSON_AddNumberToObject(root, "max_items", 32);
+    cJSON_AddNumberToObject(root, "max_items", max_items);
     cJSON_AddNumberToObject(root, "history_per_task", CLAW_AUTOMATION_HISTORY_PER_TASK);
     cJSON_AddNumberToObject(root, "history_limit_bytes", CLAW_AUTOMATION_HISTORY_TOTAL_BYTES);
     return automation_send_json(req, root);

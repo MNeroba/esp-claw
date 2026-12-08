@@ -1,11 +1,13 @@
 import { createSignal, onCleanup } from 'solid-js';
 import { createStore } from 'solid-js/store';
-import { createWebimSession, deleteWebimSession, fetchWebimHistory, fetchWebimSession, fetchWebimSessions, renameWebimSession, sendWebimMessage, webimWebSocketUrl, type WebImMessage, type WebImSession } from '../api/client';
+import { cancelWebimRequest, createWebimSession, deleteWebimSession, fetchWebimHistory, fetchWebimProgress, fetchWebimSession, fetchWebimSessions, renameWebimSession, sendWebimMessage, webimWebSocketUrl, type WebImMessage, type WebImProgress, type WebImSession } from '../api/client';
 import { t } from '../i18n';
 
-type Thread = { messages: WebImMessage[]; draft: string; files: string[]; before: number; more: boolean; loading: boolean; scroll: number; loaded: boolean; error: string; pending?: { id: string; text: string; files: string[]; state: 'sending' | 'accepted' | 'failed' }; run: WebImSession['run_state']; delivery: string };
-const emptyThread = (): Thread => ({ messages: [], draft: '', files: [], before: 0, more: false, loading: false, scroll: -1, loaded: false, error: '', run: 'idle', delivery: '' });
+type Thread = { messages: WebImMessage[]; draft: string; files: string[]; before: number; more: boolean; loading: boolean; scroll: number; loaded: boolean; error: string; pending?: { id: string; text: string; files: string[]; state: 'sending' | 'accepted' | 'failed' }; run: WebImSession['run_state']; delivery: string; runStartedAt: number; progress: WebImProgress | null; cancelling: boolean };
+const emptyThread = (): Thread => ({ messages: [], draft: '', files: [], before: 0, more: false, loading: false, scroll: -1, loaded: false, error: '', run: 'idle', delivery: '', runStartedAt: 0, progress: null, cancelling: false });
 const STORAGE_KEY = 'esp-claw-active-session';
+const DRAFT_KEY = (id: string) => `esp-claw-draft-${id}`;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function createWebChat() {
   const [sessions, setSessions] = createSignal<WebImSession[]>([]);
@@ -23,6 +25,17 @@ export function createWebChat() {
   const session = () => sessions().find(s => s.session === active());
   const ensure = (id: string) => { if (!threads[id]) setThreads(id, emptyThread()); };
   const remember = (id: string) => { try { localStorage.setItem(STORAGE_KEY, id); } catch { /* Storage can be disabled. */ } };
+  const rememberDraft = (id: string, value: string) => {
+    if (!id) return;
+    try {
+      if (value) localStorage.setItem(DRAFT_KEY(id), value);
+      else localStorage.removeItem(DRAFT_KEY(id));
+    } catch { /* Storage can be disabled. */ }
+  };
+  const savedDraft = (id: string) => {
+    if (!id) return '';
+    try { return localStorage.getItem(DRAFT_KEY(id)) ?? ''; } catch { return ''; }
+  };
   const checkBoot = (next: string) => {
     if (boot && boot !== next) {
       for (const id of Object.keys(threads)) {
@@ -66,6 +79,9 @@ export function createWebChat() {
         loaded: true, loading: false, error: '', run: page.run_state, delivery: page.delivery_state ?? '',
         ...(older || !threads[id]!.loaded ? { before: page.next_before, more: page.has_more } : {}),
         pending: pending?.state === 'accepted' && page.run_state === 'idle' ? undefined : pending,
+        ...(page.run_state === 'idle'
+          ? { runStartedAt: 0, progress: null, cancelling: false }
+          : { runStartedAt: threads[id]!.runStartedAt || Date.now() }),
       });
       setOnline(true);
     } catch (e) {
@@ -84,6 +100,10 @@ export function createWebChat() {
   };
   const select = async (id: string) => {
     ensure(id); setActive(id); remember(id);
+    if (!threads[id]!.draft) {
+      const saved = savedDraft(id);
+      if (saved) setThreads(id, 'draft', saved);
+    }
     await load(id);
   };
   const fresh = () => { setActive(''); remember(''); };
@@ -115,11 +135,12 @@ export function createWebChat() {
         if (active() === '') { setActive(id); remember(id); }
       }
       generations.set(id, (generations.get(id) ?? 0) + 1);
-      setThreads(id, { loading: false, draft: '', files: [], error: '', pending: { id: messageId, text, files, state: 'sending' } });
+      rememberDraft(id, '');
+      setThreads(id, { loading: false, draft: '', files: [], error: '', pending: { id: messageId, text, files, state: 'sending' }, runStartedAt: Date.now(), progress: null, cancelling: false });
       const receipt = await sendWebimMessage(id, messageId, text, files);
       if (disposed) return;
       checkBoot(receipt.boot_id);
-      setThreads(id, { run: 'queued', pending: { id: messageId, text, files, state: 'accepted' } });
+      setThreads(id, { run: 'queued', pending: { id: messageId, text, files, state: 'accepted' }, runStartedAt: Date.now() });
       await load(id);
     } catch (e) {
       if (!disposed) { ensure(id); setThreads(id, { ...(!threads[id]!.draft ? { draft: text, files } : {}), error: (e as Error).message, pending: { id: messageId, text, files, state: 'failed' } }); }
@@ -157,14 +178,78 @@ export function createWebChat() {
       connect();
     } catch (e) { setError((e as Error).message); setOnline(false); }
   };
+  const replay = async (text: string) => {
+    let id = active();
+    if (!id || disposed || runningBlocked()) return;
+    const messageId = globalThis.crypto?.randomUUID?.() ?? `w-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setThreads(id, {
+      error: '',
+      pending: { id: messageId, text, files: [], state: 'sending' },
+      runStartedAt: Date.now(),
+      progress: null,
+      cancelling: false,
+    });
+    try {
+      const receipt = await sendWebimMessage(id, messageId, text, []);
+      if (disposed) return;
+      checkBoot(receipt.boot_id);
+      setThreads(id, { run: 'queued', pending: { id: messageId, text, files: [], state: 'accepted' } });
+      await load(id);
+    } catch (e) {
+      if (!disposed) setThreads(id, { error: (e as Error).message, pending: undefined });
+    }
+  };
+  const runningBlocked = () => thread().run !== 'idle' || thread().pending?.state === 'sending';
+  const refreshProgress = async () => {
+    if (disposed) return;
+    const id = active();
+    const current = thread();
+    if (!id || current.run !== 'running' || current.cancelling) {
+      if (id && current.progress) setThreads(id, 'progress', null);
+      return;
+    }
+    try {
+      const progress = await fetchWebimProgress(id);
+      if (!disposed && active() === id && threads[id]?.run === 'running') {
+        setThreads(id, 'progress', progress);
+      }
+    } catch {
+      /* Progress is diagnostic; keep the last known stage. */
+    }
+  };
+  const cancel = async () => {
+    const id = active();
+    if (!id || disposed || thread().run === 'idle' || thread().cancelling) return false;
+    setThreads(id, 'cancelling', true);
+    try {
+      await cancelWebimRequest(id);
+    } catch (e) {
+      if (!disposed) {
+        setThreads(id, { error: (e as Error).message, cancelling: false });
+      }
+      return false;
+    }
+    const deadline = Date.now() + 15000;
+    while (!disposed && Date.now() < deadline) {
+      await load(id);
+      if (threads[id]?.run === 'idle') return true;
+      await sleep(400);
+    }
+    if (!disposed) setThreads(id, 'cancelling', false);
+    return false;
+  };
+
   const timer = setInterval(() => { connect(); void refresh(); }, 4000);
   const focus = () => void refresh();
   window.addEventListener('focus', focus);
   onCleanup(() => { disposed = true; clearInterval(timer); window.removeEventListener('focus', focus); socket?.close(); });
-  return { sessions, active, source, more, online, error, thread, session, threads, start, select, fresh, send, rename, remove, load, refresh,
+  return { sessions, active, source, more, online, error, thread, session, threads, start, select, fresh, send, replay, cancel, refreshProgress, rename, remove, load, refresh,
     loadMore: () => list(true),
     filter: async (value: string) => { setSource(value); await list(); },
-    draft: (value: string) => setThreads(active(), 'draft', value),
+    draft: (value: string) => {
+      setThreads(active(), 'draft', value);
+      rememberDraft(active(), value);
+    },
     files: (id: string, values: string[]) => { ensure(id); setThreads(id, 'files', values); },
     scroll: (value: number) => setThreads(active(), 'scroll', value),
   };

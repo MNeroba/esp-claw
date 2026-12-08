@@ -1,4 +1,5 @@
 import { createEffect, onCleanup, Show, type JSX, type ParentComponent } from 'solid-js';
+import { createUniqueId } from 'solid-js';
 import { Portal } from 'solid-js/web';
 
 type ModalProps = {
@@ -11,6 +12,33 @@ type ModalProps = {
 };
 
 export const Modal: ParentComponent<ModalProps> = (props) => {
+  let panel: HTMLDivElement | undefined;
+  let previousFocus: HTMLElement | null = null;
+  const titleId = createUniqueId();
+
+  const focusable = () => {
+    if (!panel) return [];
+    return Array.from(
+      panel.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((element) => element.offsetParent !== null);
+  };
+
+  createEffect(() => {
+    if (!props.open) return;
+    previousFocus = document.activeElement as HTMLElement | null;
+    queueMicrotask(() => {
+      const target =
+        panel?.querySelector<HTMLElement>('[autofocus]') ?? focusable()[0] ?? panel;
+      target?.focus();
+    });
+    onCleanup(() => {
+      previousFocus?.focus?.();
+      previousFocus = null;
+    });
+  });
+
   createEffect(() => {
     if (props.open) {
       document.body.style.overflow = 'hidden';
@@ -30,14 +58,33 @@ export const Modal: ParentComponent<ModalProps> = (props) => {
           onClick={(event) => {
             if (event.target === event.currentTarget) props.onClose();
           }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') props.onClose();
-          }}
           tabindex={-1}
           role="dialog"
           aria-modal="true"
+          aria-labelledby={props.title ? titleId : undefined}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              props.onClose();
+              return;
+            }
+            if (event.key !== 'Tab') return;
+            const items = focusable();
+            if (!items.length) return;
+            const first = items[0]!;
+            const last = items[items.length - 1]!;
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault();
+              last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first.focus();
+            }
+          }}
         >
           <div
+            ref={panel}
+            tabindex={-1}
             class={[
               'flex flex-col rounded-[var(--radius-lg)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] shadow-[0_24px_60px_rgba(0,0,0,0.35)] overflow-hidden',
               props.widthClass ?? 'w-full max-w-3xl max-h-[calc(100vh-3rem)]',
@@ -47,7 +94,7 @@ export const Modal: ParentComponent<ModalProps> = (props) => {
               <div class="flex items-start justify-between gap-4 p-5 pb-3 flex-wrap">
                 <div class="flex flex-col gap-1">
                   <Show when={props.title}>
-                    <h2 class="text-base font-bold text-[var(--color-text-primary)] m-0">
+                    <h2 id={titleId} class="text-base font-bold text-[var(--color-text-primary)] m-0">
                       {props.title}
                     </h2>
                   </Show>

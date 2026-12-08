@@ -1,7 +1,6 @@
 import { Show, createEffect, createSignal, onCleanup, type Component, type JSX } from 'solid-js';
 import { Sidebar } from './Sidebar';
 import { StatusBar } from './StatusBar';
-import { LanguageSwitcher } from './LanguageSwitcher';
 import { t } from '../../i18n';
 import { confirmTabSwitch, type TabId } from '../../state/dirty';
 
@@ -9,13 +8,26 @@ type LayoutProps = {
   currentTab: TabId;
   onSelectTab: (id: TabId) => void;
   onLogout: () => void;
-  /** System Status uses the wider content column; every other page keeps the default. */
-  wideContent?: boolean;
+  restarting?: boolean;
   children: JSX.Element;
 };
 
-const DEFAULT_CONTENT_WIDTH = 'max-w-5xl';
-const WIDE_CONTENT_WIDTH = 'max-w-[1240px]';
+/** Page-specific measure. Chat uses the full workspace, tables get more room,
+ *  settings stay in a readable column. */
+const PAGE_WIDTHS: Record<TabId, string> = {
+  status: 'max-w-[1440px]',
+  automations: 'max-w-[1440px]',
+  files: 'max-w-[1600px]',
+  memory: 'max-w-[1280px]',
+  capabilities: 'max-w-[1280px]',
+  skills: 'max-w-[1100px]',
+  skillcatalog: 'max-w-[1280px]',
+  basic: 'max-w-[1080px]',
+  llm: 'max-w-[1080px]',
+  im: 'max-w-[1080px]',
+  webreq: 'max-w-[1080px]',
+  webim: 'max-w-none',
+};
 
 const SIDEBAR_STORAGE_KEY = 'esp-claw-sidebar-collapsed';
 
@@ -48,15 +60,20 @@ export const Layout: Component<LayoutProps> = (props) => {
     onCleanup(() => document.removeEventListener('keydown', onKeyDown));
   });
 
-  const handleSelect = (next: TabId) => {
-    if (next === props.currentTab) return;
-    if (!confirmTabSwitch()) return;
+  const handleSelect = async (next: TabId) => {
+    if (next === props.currentTab) {
+      setMobileOpen(false);
+      return;
+    }
+    if (!(await confirmTabSwitch())) return;
     props.onSelectTab(next);
     setMobileOpen(false);
   };
 
+  const isChat = () => props.currentTab === 'webim';
+
   return (
-    <div class="flex h-screen min-h-screen overflow-hidden">
+    <div class="flex h-dvh min-h-screen overflow-hidden">
       <Show when={mobileOpen()}>
         <button
           type="button"
@@ -73,24 +90,20 @@ export const Layout: Component<LayoutProps> = (props) => {
         mobileOpen={mobileOpen()}
         onCloseMobile={() => setMobileOpen(false)}
       />
-      <Sidebar
-        current={props.currentTab}
-        onSelect={handleSelect}
-        collapsed={collapsed()}
-        onToggleCollapsed={() => setCollapsed(!collapsed())}
-      />
-      <div class="flex-1 flex flex-col min-w-0">
+      <div class="flex min-w-0 flex-1 flex-col">
         <StatusBar
+          restarting={props.restarting}
+          onLogout={props.onLogout}
           leadingSlot={
             <button
               type="button"
-              class="inline-flex lg:hidden items-center justify-center w-9 h-9 rounded-[var(--radius-sm)] text-[var(--color-text-muted)] hover:bg-white/5 hover:text-[var(--color-text-primary)] transition shrink-0"
+              class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-text-muted)] transition hover:bg-white/[0.05] hover:text-[var(--color-text-primary)] lg:hidden"
               aria-label={t('openMenu') as string}
               aria-expanded={mobileOpen()}
               onClick={() => setMobileOpen(true)}
             >
               <svg
-                class="w-5 h-5"
+                class="h-5 w-5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -104,24 +117,12 @@ export const Layout: Component<LayoutProps> = (props) => {
               </svg>
             </button>
           }
-          slot={() => (
-            <>
-              <LanguageSwitcher />
-              <button
-                type="button"
-                class="px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs text-[var(--color-text-secondary)] hover:bg-white/5 hover:text-[var(--color-text-primary)] transition"
-                onClick={props.onLogout}
-              >
-                {t('authLogout')}
-              </button>
-            </>
-          )}
         />
-        <main class="flex-1 overflow-auto">
+        <main class={isChat() ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto'}>
           <div
             class={[
-              'mx-auto w-full p-4 sm:p-6',
-              props.wideContent ? WIDE_CONTENT_WIDTH : DEFAULT_CONTENT_WIDTH,
+              'mx-auto w-full',
+              isChat() ? 'h-full' : ['px-3 py-3 sm:px-5 sm:py-5', PAGE_WIDTHS[props.currentTab]].join(' '),
             ].join(' ')}
           >
             {props.children}

@@ -1,6 +1,8 @@
-import { Show, type Component, type JSX } from 'solid-js';
-import { t } from '../../i18n';
+import { Bot, ChevronDown, Globe2, LoaderCircle, LogOut, Monitor, Wifi, WifiOff } from 'lucide-solid';
+import { createEffect, createSignal, For, onCleanup, Show, type Component, type JSX } from 'solid-js';
+import { currentLocale, LOCALES, setLocale, t, tf } from '../../i18n';
 import { appStatus, deviceConnected } from '../../state/config';
+import { LanguageSwitcher } from './LanguageSwitcher';
 
 export const Logo: Component<{ class?: string }> = (props) => (
   <svg
@@ -19,104 +21,246 @@ export const Logo: Component<{ class?: string }> = (props) => (
   </svg>
 );
 
-export const StatusSummary: Component<{ class?: string; compact?: boolean }> = (props) => {
-  const online = () => deviceConnected() && appStatus()?.wifi_connected === true;
-  const loading = () => appStatus() === null;
+type AgentTone = 'idle' | 'running' | 'error' | 'offline' | 'restarting';
 
-  return (
-    <div
-      class={[
-        'min-w-0 flex items-center gap-2 text-[0.8rem]',
-        props.compact ? 'flex-nowrap overflow-hidden' : 'flex-wrap',
-        props.class ?? '',
-      ]
-        .join(' ')
-        .trim()}
-    >
-      <span
-        class={[
-          'inline-flex items-center gap-2 px-3 py-1 rounded-full border font-medium min-w-0',
-          loading()
-            ? 'border-[var(--color-border-subtle)] text-[var(--color-text-muted)] bg-white/[0.04]'
-            : online()
-              ? 'border-[rgba(104,211,145,0.2)] bg-[var(--color-green-dim)] text-[var(--color-green)]'
-              : 'border-[var(--color-border-subtle)] bg-white/[0.04] text-[var(--color-text-muted)]',
-        ].join(' ')}
-      >
-        <span
-          class={[
-            'w-1.5 h-1.5 rounded-full',
-            online() ? 'bg-[var(--color-green)] pulse-dot' : 'bg-[var(--color-text-muted)]',
-          ].join(' ')}
-        />
-        <span class={props.compact ? 'truncate' : ''}>
-          {loading()
-            ? t('statusLoading')
-            : online()
-              ? t('statusOnline')
-              : deviceConnected() && appStatus()?.ap_active
-                ? t('statusApActive')
-                : t('statusOffline')}
-        </span>
-      </span>
-      <Show when={appStatus()?.ip}>
-        <span
-          class={[
-            'text-[var(--color-border-subtle)] select-none',
-            props.compact ? 'shrink-0' : '',
-          ].join(' ')}
-        >
-          ·
-        </span>
-        <span
-          class={[
-            'font-mono text-[0.78rem] text-[var(--color-text-secondary)]',
-            props.compact ? 'truncate min-w-0' : '',
-          ].join(' ')}
-        >
-          IP: {appStatus()!.ip}
-        </span>
-      </Show>
-      <Show when={appStatus()?.storage_base_path}>
-        <span
-          class={[
-            'text-[var(--color-border-subtle)] select-none',
-            props.compact ? 'shrink-0' : '',
-          ].join(' ')}
-        >
-          ·
-        </span>
-        <span
-          class={[
-            'font-mono text-[0.78rem] text-[var(--color-text-secondary)]',
-            props.compact ? 'truncate min-w-0' : '',
-          ].join(' ')}
-        >
-          Storage: {appStatus()!.storage_base_path}
-        </span>
-      </Show>
-    </div>
-  );
+const toneDot: Record<AgentTone, string> = {
+  idle: 'bg-[var(--color-text-muted)]',
+  running: 'bg-[var(--color-green)]',
+  error: 'bg-[var(--color-danger)]',
+  offline: 'bg-[var(--color-text-muted)]',
+  restarting: 'bg-[var(--color-orange)]',
 };
+
+const toneText: Record<AgentTone, string> = {
+  idle: 'text-[var(--color-text-secondary)]',
+  running: 'text-[var(--color-green)]',
+  error: 'text-[var(--color-danger)]',
+  offline: 'text-[var(--color-text-muted)]',
+  restarting: 'text-[var(--color-orange)]',
+};
+
+const Pill: Component<{
+  tone?: AgentTone;
+  icon?: JSX.Element;
+  label: string;
+  shortLabel?: string;
+  title?: string;
+  class?: string;
+  pulse?: boolean;
+}> = (props) => (
+  <span
+    class={[
+      'inline-flex min-w-0 items-center gap-1.5 rounded-full border border-[var(--color-border-subtle)] bg-white/[0.025] px-2 py-1 text-[0.7rem] font-medium',
+      toneText[props.tone ?? 'idle'],
+      props.class ?? '',
+    ].join(' ')}
+    title={props.title}
+  >
+    <Show when={props.icon} fallback={
+      <span class={['h-1.5 w-1.5 shrink-0 rounded-full', toneDot[props.tone ?? 'idle'], props.pulse ? 'pulse-dot' : ''].join(' ')} />
+    }>
+      {props.icon}
+    </Show>
+    <span class="truncate sm:hidden">{props.shortLabel ?? props.label}</span>
+    <span class="hidden truncate sm:inline">{props.label}</span>
+  </span>
+);
 
 type StatusBarProps = {
   leadingSlot?: JSX.Element;
-  slot?: () => any;
+  onLogout: () => void;
+  restarting?: boolean;
 };
 
 export const StatusBar: Component<StatusBarProps> = (props) => {
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  let menuRef: HTMLDivElement | undefined;
+
+  const connected = () => deviceConnected();
+  const wifiConnected = () => appStatus()?.wifi_connected === true;
+  const internetStatus = () => appStatus()?.network?.internet?.status ?? 'not_checked';
+  const queueSize = () => appStatus()?.agent?.queue_size ?? 0;
+  const model = () => appStatus()?.llm?.model ?? '';
+
+  const agentTone = (): AgentTone => {
+    if (props.restarting) return 'restarting';
+    if (!connected() || !appStatus()) return 'offline';
+    const state = appStatus()?.agent?.state ?? '';
+    if (state === 'Error') return 'error';
+    if (state === 'Idle') return 'idle';
+    if (state === 'Unavailable') return 'offline';
+    return 'running';
+  };
+
+  const agentLabel = () => {
+    if (props.restarting) return t('agentRestarting') as string;
+    const tone = agentTone();
+    if (tone === 'offline') return t('agentOffline') as string;
+    if (tone === 'error') return t('agentError') as string;
+    if (tone === 'running') return t('agentRunning') as string;
+    return t('agentIdle') as string;
+  };
+
+  const agentShortLabel = () => {
+    if (props.restarting) return t('agentRestartingShort') as string;
+    const tone = agentTone();
+    if (tone === 'offline') return t('agentOfflineShort') as string;
+    if (tone === 'error') return t('agentErrorShort') as string;
+    if (tone === 'running') return t('agentRunningShort') as string;
+    return t('agentIdleShort') as string;
+  };
+
+  createEffect(() => {
+    if (!menuOpen()) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (menuRef?.contains(event.target as Node)) return;
+      setMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    onCleanup(() => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    });
+  });
+
   return (
-    <header class="flex items-center justify-between gap-3 h-14 px-4 sm:px-5 border-b border-[var(--color-border-subtle)] bg-[rgba(10,11,14,0.85)] backdrop-blur-md sticky top-0 z-40">
-      <div class="flex items-center gap-3 sm:gap-4 min-w-0">
-        {props.leadingSlot}
-        <a href="/" class="flex items-center text-[var(--color-text-primary)] no-underline">
-          <Logo />
-        </a>
-        <div class="hidden lg:flex">
-          <StatusSummary />
+    <header class="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-[var(--color-border-subtle)] bg-[rgba(10,11,14,0.88)] px-3 backdrop-blur-md sm:gap-3 sm:px-4">
+      {props.leadingSlot}
+      <a href="/" class="flex shrink-0 items-center text-[var(--color-text-primary)] no-underline" aria-label="ESP-Claw">
+        <Logo class="h-auto w-[4.4rem] sm:w-[5.4rem]" />
+      </a>
+
+      <div class="flex min-w-0 flex-1 items-center gap-1.5">
+        <div class="hidden md:block">
+          <Pill
+            tone={connected() ? 'running' : 'offline'}
+            label={t('topbarWebConnected') as string}
+            title={connected() ? (t('topbarWebConnected') as string) : (t('topbarWebOffline') as string)}
+            pulse={connected()}
+          />
         </div>
+        <div class="hidden lg:block">
+          <Pill
+            tone={wifiConnected() ? 'running' : 'offline'}
+            icon={
+              wifiConnected() ? <Wifi class="h-3.5 w-3.5" /> : <WifiOff class="h-3.5 w-3.5" />
+            }
+            label={wifiConnected() ? (t('topbarWifi') as string) : (t('topbarWifiOff') as string)}
+            title={
+              wifiConnected()
+                ? internetStatus() === 'not_checked'
+                  ? `${t('topbarWifi')} · ${t('topbarInternetUnknown')}`
+                  : t('topbarWifi') as string
+                : t('topbarWifiOff') as string
+            }
+          />
+        </div>
+        <Show when={internetStatus() !== 'not_checked'}>
+          <div class="hidden xl:block">
+            <Pill
+              tone={internetStatus() === 'connected' ? 'running' : 'error'}
+              icon={<Globe2 class="h-3.5 w-3.5" />}
+              label={t('topbarInternet') as string}
+              shortLabel={t('topbarInternet') as string}
+              title={internetStatus()}
+            />
+          </div>
+        </Show>
+        <Pill
+          tone={agentTone()}
+          icon={
+            props.restarting ? (
+              <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Bot class="h-3.5 w-3.5" />
+            )
+          }
+          label={agentLabel()}
+          shortLabel={agentShortLabel()}
+          title={appStatus()?.agent?.state ?? undefined}
+          pulse={agentTone() === 'running'}
+        />
+        <Show when={model()}>
+          <span
+            class="hidden min-w-0 items-center gap-1.5 text-[0.7rem] text-[var(--color-text-muted)] xl:inline-flex"
+            title={`${t('topbarModel')}: ${model()}`}
+          >
+            <span class="max-w-[11rem] truncate font-mono">{model()}</span>
+          </span>
+        </Show>
+        <Show when={queueSize() > 0}>
+          <span
+            class="inline-flex shrink-0 items-center rounded-full border border-[rgba(246,173,85,0.25)] bg-[rgba(246,173,85,0.08)] px-2 py-1 text-[0.68rem] font-semibold tabular-nums text-[var(--color-orange)]"
+            title={tf('topbarQueue', { count: queueSize() })}
+          >
+            {queueSize()}
+          </span>
+        </Show>
       </div>
-      <div class="flex items-center gap-2">{props.slot?.()}</div>
+
+      <div class="relative flex shrink-0 items-center gap-1.5" ref={menuRef}>
+        <div class="hidden sm:block">
+          <LanguageSwitcher />
+        </div>
+        <button
+          type="button"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-text-muted)] transition hover:bg-white/[0.05] hover:text-[var(--color-text-primary)]"
+          aria-label={t('topbarMenu') as string}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen()}
+          onClick={() => setMenuOpen(!menuOpen())}
+        >
+          <ChevronDown class={['h-4 w-4 transition-transform', menuOpen() ? 'rotate-180' : ''].join(' ')} />
+        </button>
+        <Show when={menuOpen()}>
+          <div
+            class="absolute right-0 top-full z-50 mt-2 w-52 rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] p-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
+            role="menu"
+          >
+            <div class="px-2 pb-1 pt-1 text-[0.64rem] font-semibold uppercase tracking-[0.12em] text-[var(--color-text-muted)] sm:hidden">
+              {t('topbarLanguage')}
+            </div>
+            <div class="mb-1 flex gap-1 px-1 sm:hidden">
+              <For each={LOCALES}>
+                {(locale) => (
+                  <button
+                    type="button"
+                    class={[
+                      'flex-1 rounded-[var(--radius-sm)] px-2 py-1 text-[0.75rem]',
+                      locale.id === currentLocale()
+                        ? 'bg-white/[0.07] text-[var(--color-text-primary)]'
+                        : 'text-[var(--color-text-secondary)] hover:bg-white/[0.04]',
+                    ].join(' ')}
+                    onClick={() => setLocale(locale.id)}
+                  >
+                    {locale.label}
+                  </button>
+                )}
+              </For>
+            </div>
+            <div class="mb-1 hidden px-2 py-1 text-[0.7rem] text-[var(--color-text-muted)] sm:block">
+              <div class="truncate font-mono text-[var(--color-text-secondary)]">{model() || '—'}</div>
+              <div class="mt-0.5">{connected() ? (t('topbarWebConnected') as string) : (t('topbarWebOffline') as string)}</div>
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              class="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-[0.8rem] text-[var(--color-text-secondary)] transition hover:bg-white/[0.05] hover:text-[var(--color-text-primary)]"
+              onClick={() => {
+                setMenuOpen(false);
+                props.onLogout();
+              }}
+            >
+              <LogOut class="h-4 w-4" />
+              {t('authLogout')}
+            </button>
+          </div>
+        </Show>
+      </div>
     </header>
   );
 };

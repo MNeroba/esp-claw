@@ -17,8 +17,9 @@ import { ConnectionOverlay } from './components/system/ConnectionOverlay';
 import { Button } from './components/ui/Button';
 import { Banner } from './components/ui/Banner';
 import { ToastViewport } from './components/ui/ToastViewport';
+import { ConfirmDialogHost } from './components/ui/ConfirmDialog';
 import { t } from './i18n';
-import { anyDirty, type TabId } from './state/dirty';
+import { anyDirty, confirmTabSwitch, type TabId } from './state/dirty';
 import {
   appStatus,
   configGeneration,
@@ -51,6 +52,9 @@ const CapabilitiesPage = lazy(() =>
 const SkillsPage = lazy(() =>
   import('./pages/SkillsPage').then((mod) => ({ default: mod.SkillsPage })),
 );
+const SkillsCatalogPage = lazy(() =>
+  import('./pages/SkillsCatalogPage').then((mod) => ({ default: mod.SkillsCatalogPage })),
+);
 const FilesPage = lazy(() =>
   import('./pages/FilesPage').then((mod) => ({ default: mod.FilesPage })),
 );
@@ -70,11 +74,34 @@ type RestartRequestOptions = {
   reloadOnSuccess?: boolean;
 };
 
+const ROUTE_STORAGE_KEY = 'esp-claw-last-route';
+const ROUTE_ALIASES: Record<string, TabId> = {
+  search: 'webreq',
+  chat: 'webim',
+  tools: 'capabilities',
+  settings: 'basic',
+  lua: 'skills',
+  agent: 'webim',
+  device: 'status',
+};
+
+function readStoredTab(): TabId | null {
+  try {
+    const value = localStorage.getItem(ROUTE_STORAGE_KEY);
+    return value && LEAF_IDS.includes(value as TabId) ? (value as TabId) : null;
+  } catch {
+    return null;
+  }
+}
+
 function readTabFromHash(): RouteId {
   const hash = window.location.hash.replace(/^#\/?/, '');
-  if (hash === 'search') return 'webreq';
   if (hash === 'start') return 'start';
-  return LEAF_IDS.includes(hash as TabId) ? (hash as TabId) : 'status';
+  if (hash && ROUTE_ALIASES[hash]) return ROUTE_ALIASES[hash];
+  if (LEAF_IDS.includes(hash as TabId)) return hash as TabId;
+  // No explicit route: reopen the last page, otherwise start in Chat for a
+  // configured device. The Setup Wizard keeps `#start` as an explicit route.
+  return readStoredTab() ?? 'webim';
 }
 
 const App: Component = () => {
@@ -160,15 +187,14 @@ const App: Component = () => {
     setRestartOverlay({ open: false, phase: 'requesting', error: null });
   };
 
-  const onHashChange = () => {
+  const onHashChange = async () => {
     const next = readTabFromHash();
     if (next === currentTab()) return;
     if (anyDirty()) {
-      const ok = window.confirm(t('unsavedConfirmLeave') as string);
-      if (!ok) {
-        window.location.hash = '#' + currentTab();
-        return;
-      }
+      // Restore the old hash immediately so a cancelled navigation never
+      // leaves the address bar and the rendered page out of sync.
+      window.location.hash = '#' + currentTab();
+      if (!(await confirmTabSwitch())) return;
     }
     setCurrentTab(next);
   };
@@ -195,7 +221,14 @@ const App: Component = () => {
   });
 
   createEffect(() => {
-    window.location.hash = '#' + currentTab();
+    const tab = currentTab();
+    window.location.hash = '#' + tab;
+    if (tab === 'start') return;
+    try {
+      localStorage.setItem(ROUTE_STORAGE_KEY, tab);
+    } catch {
+      /* ignore */
+    }
   });
 
   const handleSelectTab = (next: TabId) => {
@@ -349,7 +382,7 @@ const App: Component = () => {
                       currentTab={currentTab() as TabId}
                       onSelectTab={handleSelectTab}
                       onLogout={() => void handleLogout()}
-                      wideContent={currentTab() === 'status' || currentTab() === 'automations'}
+                      restarting={restartOverlay().open}
                     >
                     <Suspense
                       fallback={
@@ -403,6 +436,9 @@ const App: Component = () => {
                           }
                         />
                       </Show>
+                      <Show when={currentTab() === 'skillcatalog'}>
+                        <SkillsCatalogPage />
+                      </Show>
                       <Show when={currentTab() === 'files'}>
                         <FilesPage />
                       </Show>
@@ -432,6 +468,7 @@ const App: Component = () => {
         </Show>
         <RestartOverlay state={restartOverlay()} onClose={closeRestartOverlay} />
       </Show>
+      <ConfirmDialogHost />
       <ToastViewport />
     </>
   );

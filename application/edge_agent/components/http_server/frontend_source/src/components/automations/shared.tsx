@@ -1,13 +1,21 @@
 import { Show, type Component, type JSX } from 'solid-js';
 
-import type { AutomationExecutionState, AutomationItem } from '../../api/client';
+import type {
+  AutomationExecutionState,
+  AutomationItem,
+  AutomationWorkerRuntime,
+} from '../../api/client';
 import { t } from '../../i18n';
 import {
+  definitionState,
+  definitionStateLabel,
   deliveryStateLabel,
   executionStateLabel,
-  taskState,
-  taskStateLabel,
-  type TaskState,
+  executionStateShortLabel,
+  isCompletedOnce,
+  taskExecution,
+  taskExecutionStateLabel,
+  type DefinitionState,
 } from '../../utils/automations';
 
 export type AutomationTone = 'neutral' | 'good' | 'warn' | 'bad' | 'muted';
@@ -53,20 +61,13 @@ export const StatusBadge: Component<{
   </span>
 );
 
-export function taskStateTone(state: TaskState): AutomationTone {
+export function definitionStateTone(state: DefinitionState): AutomationTone {
   switch (state) {
-    case 'running':
-      return 'warn';
-    case 'error':
-      return 'bad';
-    case 'completed':
-      return 'good';
     case 'paused':
       return 'warn';
     case 'disabled':
-    case 'unknown':
       return 'muted';
-    case 'scheduled':
+    case 'enabled':
     default:
       return 'neutral';
   }
@@ -113,12 +114,50 @@ export function deliveryStateTone(state: string): AutomationTone {
 }
 
 export const TaskStateBadge: Component<{ item: AutomationItem }> = (props) => {
-  const state = () => taskState(props.item);
-  return <StatusBadge label={taskStateLabel(state())} tone={taskStateTone(state())} />;
+  const state = () => definitionState(props.item);
+  return (
+    <span class="inline-flex min-w-0 flex-wrap items-center gap-1">
+      <StatusBadge label={definitionStateLabel(state())} tone={definitionStateTone(state())} />
+      <Show when={isCompletedOnce(props.item)}>
+        <StatusBadge label={t('automationsStatusCompleted') as string} tone="muted" />
+      </Show>
+    </span>
+  );
 };
 
-export const ExecutionStateBadge: Component<{ state: AutomationExecutionState }> = (props) => (
-  <StatusBadge label={executionStateLabel(props.state)} tone={executionStateTone(props.state)} />
+/** Execution is a separate axis: the task often stays Enabled while its last
+ *  run succeeded, failed, or was never started. */
+export const TaskExecutionBadge: Component<{
+  item: AutomationItem;
+  runtime?: AutomationWorkerRuntime | null;
+}> = (props) => {
+  const view = () => taskExecution(props.item, props.runtime);
+  const tone = (): AutomationTone => {
+    const state = view().state;
+    return state === 'scheduled' ? 'muted' : executionStateTone(state);
+  };
+  return (
+    <span class="inline-flex min-w-0 flex-wrap items-center gap-1">
+      <StatusBadge label={taskExecutionStateLabel(view().state)} tone={tone()} />
+      <Show when={props.item.last_execution?.state === 'running' && view().state !== 'running'}>
+        <StatusBadge label={executionStateShortLabel('interrupted')} tone="bad" />
+      </Show>
+    </span>
+  );
+};
+
+export const ExecutionStateBadge: Component<{
+  state: AutomationExecutionState;
+  short?: boolean;
+}> = (props) => (
+  <StatusBadge
+    label={
+      props.short
+        ? executionStateShortLabel(props.state)
+        : executionStateLabel(props.state)
+    }
+    tone={executionStateTone(props.state)}
+  />
 );
 
 /** Separate delivery badge shown next to the execution state. */
@@ -145,14 +184,32 @@ export const StatCard: Component<{
   value: JSX.Element | string;
   tone?: AutomationTone;
   hint?: JSX.Element | string;
+  onClick?: () => void;
+  active?: boolean;
+  title?: string;
 }> = (props) => (
-  <div class="min-w-0 rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-3 py-2.5">
-    <div class="truncate text-[0.7rem] font-medium leading-tight text-[var(--color-text-secondary)]">
+  <button
+    type="button"
+    class={[
+      'min-w-0 rounded-xl border bg-[var(--color-surface)] px-3 py-2.5 text-left transition',
+      props.onClick
+        ? 'cursor-pointer hover:border-[var(--color-border-strong)] hover:bg-[var(--color-bg-card-hover)]'
+        : 'cursor-default',
+      props.active
+        ? 'border-[var(--color-accent-soft)]/70 bg-[var(--color-accent-dim)]'
+        : 'border-[var(--color-border-subtle)]',
+    ].join(' ')}
+    disabled={!props.onClick}
+    aria-pressed={props.onClick ? props.active : undefined}
+    title={props.title}
+    onClick={() => props.onClick?.()}
+  >
+    <div class="text-[0.7rem] font-medium leading-snug text-[var(--color-text-secondary)]">
       {props.label}
     </div>
     <div
       class={[
-        'mt-0.5 truncate text-[1.02rem] font-semibold leading-tight tabular-nums',
+        'mt-0.5 text-[0.98rem] font-semibold leading-snug tabular-nums',
         props.tone === 'good'
           ? 'text-[var(--color-green)]'
           : props.tone === 'warn'
@@ -168,11 +225,11 @@ export const StatCard: Component<{
       {props.value}
     </div>
     <Show when={props.hint}>
-      <div class="mt-0.5 truncate text-[0.66rem] leading-tight text-[var(--color-text-secondary)]">
+      <div class="mt-0.5 text-[0.66rem] leading-snug text-[var(--color-text-secondary)]">
         {props.hint}
       </div>
     </Show>
-  </div>
+  </button>
 );
 
 export const EmptyState: Component<{ children: JSX.Element }> = (props) => (
