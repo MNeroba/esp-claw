@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
+
 #include "claw_skill.h"
 
 typedef struct {
@@ -75,10 +77,44 @@ static esp_err_t skills_handler(httpd_req_t *req)
     return http_server_send_json_response(req, root);
 }
 
+/** Read-only SKILL.md body. The registry enforces its own document size limit. */
+static esp_err_t skill_content_handler(httpd_req_t *req)
+{
+    if (!http_server_auth_require(req)) return ESP_OK;
+    char id[96];
+    if (http_server_query_get(req, "id", id, sizeof(id)) != ESP_OK || !id[0]) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "id required");
+    }
+    const size_t size = 20 * 1024 + 1;
+    char *document = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+    if (!document) document = malloc(size);
+    if (!document) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+    esp_err_t err = claw_skill_read_catalog_document(id, document, size);
+    if (err == ESP_ERR_NOT_FOUND) {
+        free(document);
+        return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "skill not found");
+    }
+    if (err != ESP_OK) {
+        free(document);
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "skill document unavailable");
+    }
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        free(document);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+    }
+    cJSON_AddStringToObject(root, "id", id);
+    cJSON_AddStringToObject(root, "content", document);
+    free(document);
+    return http_server_send_json_response(req, root);
+}
+
 esp_err_t http_server_register_skills_routes(httpd_handle_t server)
 {
     static const httpd_uri_t routes[] = {
         {.uri = "/api/skills", .method = HTTP_GET, .handler = skills_handler},
+        {.uri = "/api/skills/content", .method = HTTP_GET, .handler = skill_content_handler},
     };
 
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {

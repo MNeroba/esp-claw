@@ -2,8 +2,97 @@ import { Copy, CornerDownRight, RotateCcw } from 'lucide-solid';
 import { Show, type Component, type JSX } from 'solid-js';
 
 import type { WebImMessage } from '../../api/client';
-import { t } from '../../i18n';
+import { t, type TKey } from '../../i18n';
 import { MarkdownMessage } from './MarkdownMessage';
+
+export type SystemNoteKind = 'cancelled' | 'timeout' | 'error';
+
+export type SystemNote = {
+  kind: SystemNoteKind;
+  reason: string;
+  technical: string;
+};
+
+const SYSTEM_PREFIX =
+  'Session note: the previous request failed before producing a final answer.';
+
+const KNOWN_REASONS: Array<[RegExp, TKey]> = [
+  [/cancel/i, 'chatSystemReasonCancelled'],
+  [/tim(e|ed)\s*out|timeout/i, 'chatSystemReasonTimeout'],
+  [/token budget|context budget|exceeds remaining/i, 'chatSystemReasonBudget'],
+  [/agent unavailable|agent core/i, 'chatSystemReasonAgent'],
+];
+
+/** Core persists a plain assistant record for a failed/cancelled run. It must
+ *  not be rendered like a model answer, and common reasons are localized. */
+export function parseSystemNote(text: string): SystemNote | null {
+  const normalized = (text ?? '').trim();
+  if (!normalized.startsWith(SYSTEM_PREFIX)) return null;
+  const rest = normalized.slice(SYSTEM_PREFIX.length).trim();
+  const lines = rest.split('\n');
+  const reasonLine = lines.find((line) => line.toLowerCase().startsWith('reason:'));
+  const reason = reasonLine ? reasonLine.replace(/^reason:\s*/i, '').trim() : '';
+  const technical = lines
+    .filter((line) => line !== reasonLine)
+    .join('\n')
+    .trim();
+  const kind: SystemNoteKind = /cancel/i.test(reason)
+    ? 'cancelled'
+    : /tim(e|ed)\s*out|timeout/i.test(reason)
+      ? 'timeout'
+      : 'error';
+  return { kind, reason, technical };
+}
+
+const NOTE_TITLES: Record<SystemNoteKind, TKey> = {
+  cancelled: 'chatSystemCancelled',
+  timeout: 'chatSystemTimeout',
+  error: 'chatSystemError',
+};
+
+function localizedReason(note: SystemNote): string {
+  for (const [pattern, key] of KNOWN_REASONS) {
+    if (pattern.test(note.reason)) return t(key) as string;
+  }
+  return note.reason || (t('chatSystemReasonUnknown') as string);
+}
+
+function noteClock(ms: number | undefined): string {
+  if (!ms || !Number.isFinite(ms)) return '';
+  try {
+    return new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(new Date(ms));
+  } catch {
+    return '';
+  }
+}
+
+export const SystemNotice: Component<{ note: SystemNote; timestamp?: number }> = (props) => (
+  <div
+    class={[
+      'rounded-lg border px-3 py-2 text-[0.78rem] leading-relaxed',
+      props.note.kind === 'cancelled'
+        ? 'border-[var(--color-border-subtle)] bg-white/[0.02] text-[var(--color-text-secondary)]'
+        : 'border-[rgba(246,173,85,0.25)] bg-[rgba(246,173,85,0.06)] text-[var(--color-orange)]',
+    ].join(' ')}
+    role={props.note.kind === 'cancelled' ? 'status' : 'alert'}
+  >
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="font-medium">{t(NOTE_TITLES[props.note.kind]) as string}</span>
+      <Show when={noteClock(props.timestamp)}>
+        <span class="text-[0.66rem] tabular-nums opacity-80">{noteClock(props.timestamp)}</span>
+      </Show>
+    </div>
+    <p class="m-0 mt-1 text-[var(--color-text-primary)]">{localizedReason(props.note)}</p>
+    <Show when={props.note.technical}>
+      <details class="mt-1 text-[0.7rem] text-[var(--color-text-muted)]">
+        <summary class="cursor-pointer">{t('chatSystemDetails') as string}</summary>
+        <pre class="m-0 mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono">
+          {props.note.technical}
+        </pre>
+      </details>
+    </Show>
+  </div>
+);
 
 type ChatMessageProps = {
   message: WebImMessage;

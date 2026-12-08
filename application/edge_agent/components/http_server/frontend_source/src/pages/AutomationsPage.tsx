@@ -17,6 +17,7 @@ import {
   type AutomationWorkerRuntime,
 } from '../api/client';
 import { t, tf, type TKey } from '../i18n';
+import { Plus } from 'lucide-solid';
 import { formatBytes, formatCount } from '../utils/format';
 import {
   automationErrorText,
@@ -26,6 +27,7 @@ import {
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Banner } from '../components/ui/Banner';
+import { Button } from '../components/ui/Button';
 import { AutomationHistoryTab } from '../components/automations/AutomationHistoryTab';
 import { AutomationSettingsTab } from '../components/automations/AutomationSettingsTab';
 import { AutomationTasksTab } from '../components/automations/AutomationTasksTab';
@@ -59,6 +61,8 @@ export const AutomationsPage: Component = () => {
   const [tasksLoading, setTasksLoading] = createSignal(true);
   const [tasksError, setTasksError] = createSignal<string | null>(null);
   const [stateFilter, setStateFilter] = createSignal<TaskStateFilter>('all');
+  const [kpiExpanded, setKpiExpanded] = createSignal(false);
+  const [createNonce, setCreateNonce] = createSignal(0);
   const [historyFocus, setHistoryFocus] = createSignal<HistoryFocus>({
     automationId: null,
     nonce: 0,
@@ -246,6 +250,19 @@ export const AutomationsPage: Component = () => {
         <PageHeader
           title={t('automationsTitle') as string}
           description={t('automationsDescription') as string}
+          actions={
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setActiveTab('tasks');
+                setCreateNonce((value) => value + 1);
+              }}
+            >
+              <Plus class="h-4 w-4" />
+              {t('automationsNew')}
+            </Button>
+          }
         />
 
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--color-border-subtle)] px-4 py-2 text-[0.72rem]">
@@ -315,6 +332,7 @@ export const AutomationsPage: Component = () => {
               onClick={() => applyFilter('queued')}
               active={stateFilter() === 'queued' && activeTab() === 'tasks'}
             />
+            <div class={kpiExpanded() ? 'contents' : 'hidden sm:contents'}>
             <StatCard
               label={t('automationsStatPaused') as string}
               value={statValue(summary()?.paused)}
@@ -322,21 +340,30 @@ export const AutomationsPage: Component = () => {
               hint={t('automationsStatPausedHint') as string}
               onClick={() => applyFilter('paused')}
               active={stateFilter() === 'paused' && activeTab() === 'tasks'}
-            />
-            <StatCard
+              />
+              <StatCard
               label={t('automationsStatFailed') as string}
               value={statValue(summary()?.failed)}
               tone={(summary()?.failed ?? 0) > 0 ? 'bad' : 'neutral'}
               hint={t('automationsStatFailedHint') as string}
               onClick={() => applyFilter('failed')}
               active={stateFilter() === 'failed' && activeTab() === 'tasks'}
-            />
-            <StatCard
+              />
+              <StatCard
               label={t('automationsStatNext') as string}
               value={nextValue()}
               hint={t('automationsStatNextHint') as string}
-            />
+              />
+            </div>
           </div>
+          <button
+            type="button"
+            class="mt-2 inline-flex w-full items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] px-2 py-1.5 text-[0.72rem] text-[var(--color-text-secondary)] hover:bg-white/[0.03] sm:hidden"
+            aria-expanded={kpiExpanded()}
+            onClick={() => setKpiExpanded(!kpiExpanded())}
+          >
+            {kpiExpanded() ? (t('automationsStatShowLess') as string) : (t('automationsStatShowMore') as string)}
+          </button>
           <Show when={summaryError()}>
             <p
               class="m-0 mt-2 truncate text-[0.72rem] text-[var(--color-danger)]"
@@ -380,6 +407,7 @@ export const AutomationsPage: Component = () => {
             runtime={runtime()}
             stateFilter={stateFilter()}
             onStateFilterChange={setStateFilter}
+            createNonce={createNonce()}
             onReload={() => void loadTasks()}
             onChanged={handleChanged}
             onViewHistory={handleViewHistory}

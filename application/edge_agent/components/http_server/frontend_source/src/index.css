@@ -186,7 +186,7 @@
     display: flex;
   }
 
-  @container (min-width: 1000px) {
+  @container (min-width: 1020px) {
     .tasks-table {
       display: block;
     }

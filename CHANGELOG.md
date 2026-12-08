@@ -2,6 +2,22 @@
 
 ## 2026-12-08
 
+### Web UI 2.1 — targeted polish
+
+* Memory editor: correct discard+refresh, in-flight edit protection, safe
+  missing-file handling, snapshot-based saves and stale-response rejection.
+* Automations: fixed actions-column width, 1020 px container-query switch,
+  collapsible mobile KPI, header Create action, IDs moved to the editor.
+* Web Chat: queued requests no longer show a Stop button that returns 409;
+  localized system notices for cancelled/timed-out/failed runs; deduplicated
+  model/agent chrome; global model changes locked during any active request.
+* LLM Settings: provider selector, unified searchable model + manual ID, main
+  reasoning/max-output/timeout fields, configured vs verified capabilities,
+  active/saved/restart distinction, sticky SavePanel, and a fixed TDZ load bug.
+* Skills: read-only detail dialog and safe SKILL.md content endpoint.
+* Docs: web-ui-2.1-polish.md and new screenshots. Firmware 3 296 176 B, frontend
+  209 803 B gzip.
+
 ### Web UI 2.0 — navigation, Web Chat, status and Skills
 
 * New Agent / Device / Settings navigation with a persisted collapsed state,

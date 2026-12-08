@@ -54,6 +54,22 @@ export const MemoryPage: Component = () => {
   const [refreshing, setRefreshing] = createSignal(false);
   const [initialized, setInitialized] = createSignal(false);
 
+  /** Every HTTP load/save for a path gets a token. A response may only update
+   *  the editor while it is still the newest operation for that path. */
+  const opSeq = new Map<string, number>();
+  let listSeq = 0;
+  let disposed = false;
+
+  const nextOp = (path: string) => {
+    const next = (opSeq.get(path) ?? 0) + 1;
+    opSeq.set(path, next);
+    return next;
+  };
+  const currentOp = (path: string) => opSeq.get(path) ?? 0;
+  const invalidateOps = () => {
+    for (const file of MEMORY_FILES) nextOp(file.path);
+  };
+
   const isDirty = () =>
     MEMORY_FILES.some((file) => state[file.path]!.current !== state[file.path]!.baseline);
 
@@ -61,21 +77,40 @@ export const MemoryPage: Component = () => {
     markDirty('memory', isDirty());
   });
 
-  onCleanup(() => markDirty('memory', false));
+  onCleanup(() => {
+    disposed = true;
+    markDirty('memory', false);
+  });
 
-  const confirmDiscard = async (message?: string) => {
+  const confirmDiscard = async () => {
     if (!isDirty()) return true;
     return requestConfirm({
       title: t('unsavedTitle') as string,
-      message: (message ?? t('unsavedRefreshBody')) as string,
+      message: t('unsavedRefreshBody') as string,
       confirmLabel: t('unsavedDiscard') as string,
       cancelLabel: t('unsavedStay') as string,
       tone: 'danger',
     });
   };
 
-  const loadAll = async (force = false) => {
-    if (!force && !(await confirmDiscard())) return;
+  /** The user explicitly approved discarding local edits. Keep the text visible
+   *  but make the current value the new baseline; edits typed after this point
+   *  are distinguishable because current diverges from baseline again. */
+  const discardAllBuffers = () => {
+    for (const file of MEMORY_FILES) {
+      if (state[file.path]!.current !== state[file.path]!.baseline) {
+        setState(file.path, 'baseline', state[file.path]!.current);
+      }
+    }
+  };
+
+  const loadAll = async () => {
+    if (!(await confirmDiscard())) return;
+    // Confirmed discard: the old dirty state must not block the refresh, but
+    // operations already in flight must not overwrite the new snapshot.
+    discardAllBuffers();
+    invalidateOps();
+    const seq = ++listSeq;
     setGlobalError(null);
     setRefreshing(true);
     try {
@@ -90,16 +125,29 @@ export const MemoryPage: Component = () => {
           throw err;
         }
       }
+      if (disposed || seq !== listSeq) return;
       const names = new Set(entries.map((entry) => entry.name));
       for (const file of MEMORY_FILES) {
+        if (disposed || seq !== listSeq) return;
         const fileName = file.path.split('/').pop()!;
+        const op = nextOp(file.path);
         if (!names.has(fileName)) {
-          setState(file.path, { exists: false, baseline: '', current: '', error: null });
+          // Missing-file branch has the same guard as a present file: never
+          // erase text the user typed while the directory listing was in flight.
+          if (state[file.path]!.current !== state[file.path]!.baseline) continue;
+          if (op !== currentOp(file.path)) continue;
+          setState(file.path, {
+            exists: false,
+            baseline: '',
+            current: '',
+            error: null,
+          });
           continue;
         }
         const { content } = await fetchFileContent(file.path);
-        // Never replace an editor that became dirty while the request was in
-        // flight (the user may have started typing after the initial guard).
+        if (disposed || seq !== listSeq || op !== currentOp(file.path)) continue;
+        // Edits made after the confirmation (while this request was running)
+        // win over the response and remain dirty.
         if (state[file.path]!.current !== state[file.path]!.baseline) continue;
         setState(file.path, {
           exists: true,
@@ -108,17 +156,16 @@ export const MemoryPage: Component = () => {
           error: null,
         });
       }
-      setInitialized(true);
+      if (!disposed && seq === listSeq) setInitialized(true);
     } catch (err) {
-      setGlobalError((err as Error).message);
+      if (!disposed && seq === listSeq) setGlobalError((err as Error).message);
     } finally {
-      setRefreshing(false);
+      if (!disposed && seq === listSeq) setRefreshing(false);
     }
   };
 
   const refreshOne = async (path: string) => {
-    const item = state[path]!;
-    if (item.current !== item.baseline) {
+    if (state[path]!.current !== state[path]!.baseline) {
       const ok = await requestConfirm({
         title: t('unsavedTitle') as string,
         message: t('unsavedRefreshBody') as string,
@@ -127,17 +174,26 @@ export const MemoryPage: Component = () => {
         tone: 'danger',
       });
       if (!ok) return;
+      // Explicit discard: clear the dirty baseline before fetching, otherwise
+      // the in-flight guard would refuse the very refresh the user approved.
+      setState(path, 'baseline', state[path]!.current);
     }
+    const op = nextOp(path);
     setState(path, 'loading', true);
     setState(path, 'error', null);
     try {
       const { content, missing } = await fetchFileContent(path, { allowMissing: true });
-      if (state[path]!.current !== state[path]!.baseline) {
-        setState(path, 'loading', false);
-        return;
-      }
+      if (disposed || op !== currentOp(path)) return;
+      // A new local edit during the request stays dirty and is not replaced.
+      if (state[path]!.current !== state[path]!.baseline) return;
       if (missing) {
-        setState(path, { exists: false, baseline: '', current: '', loading: false, error: null });
+        setState(path, {
+          exists: false,
+          baseline: '',
+          current: '',
+          loading: false,
+          error: null,
+        });
       } else {
         setState(path, {
           exists: true,
@@ -148,34 +204,43 @@ export const MemoryPage: Component = () => {
         });
       }
     } catch (err) {
+      if (disposed || op !== currentOp(path)) return;
       setState(path, 'error', (err as Error).message);
-      setState(path, 'loading', false);
+    } finally {
+      if (!disposed && op === currentOp(path)) setState(path, 'loading', false);
     }
   };
 
   const saveOne = async (path: string) => {
+    const op = nextOp(path);
+    // Send exactly the snapshot the user saw. Edits typed while the request is
+    // in flight are not part of this save and must remain dirty.
+    const snapshot = state[path]!.current;
     setState(path, 'saving', true);
     setState(path, 'error', null);
     try {
-      await saveFileContent(path, state[path]!.current);
-      setState(path, 'baseline', state[path]!.current);
+      await saveFileContent(path, snapshot);
+      if (disposed || op !== currentOp(path)) return;
+      setState(path, 'baseline', snapshot);
       setState(path, 'exists', true);
       pushToast(t('fileEditorSaved') as string, 'success');
     } catch (err) {
+      if (disposed || op !== currentOp(path)) return;
       setState(path, 'error', (err as Error).message);
       pushToast((err as Error).message, 'error');
     } finally {
-      setState(path, 'saving', false);
+      if (!disposed && op === currentOp(path)) setState(path, 'saving', false);
     }
   };
 
   const discardOne = (path: string) => {
+    nextOp(path);
     setState(path, 'current', state[path]!.baseline);
   };
 
   createEffect(() => {
     if (!initialized()) {
-      loadAll();
+      void loadAll();
     }
   });
 
@@ -209,7 +274,7 @@ export const MemoryPage: Component = () => {
                     size="sm"
                     variant="secondary"
                     onClick={() => void refreshOne(file.path)}
-                    disabled={data().loading}
+                    disabled={data().loading || data().saving}
                   >
                     {t('memoryRefresh')}
                   </Button>
@@ -253,7 +318,7 @@ export const MemoryPage: Component = () => {
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={!dirty() || data().saving}
+                        disabled={!dirty() || data().saving || data().loading}
                         onClick={() => discardOne(file.path)}
                       >
                         {t('discardBtn')}
@@ -261,8 +326,8 @@ export const MemoryPage: Component = () => {
                       <Button
                         size="sm"
                         variant="primary"
-                        disabled={!dirty() || data().saving}
-                        onClick={() => saveOne(file.path)}
+                        disabled={!dirty() || data().saving || data().loading}
+                        onClick={() => void saveOne(file.path)}
                       >
                         {data().saving ? '…' : t('fileEditorSave')}
                       </Button>

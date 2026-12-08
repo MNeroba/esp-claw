@@ -1188,6 +1188,16 @@ export async function fetchSkills() {
   return Array.isArray(data.skills) ? data.skills : [];
 }
 
+/** Read-only expanded SKILL.md body for the catalog detail dialog. */
+export async function fetchSkillContent(id: string) {
+  const data = await request<{ id: string; content: string }>(
+    `/api/skills/content?id=${encodeURIComponent(id)}`,
+    { signal: AbortSignal.timeout(10000) },
+    'Could not load the skill document',
+  );
+  return typeof data.content === 'string' ? data.content : '';
+}
+
 /* ── /api/automations ─────────────────────────────────────────────────────── */
 
 export type AutomationType = 'reminder' | 'agent_task' | 'monitoring' | 'capability_task';

@@ -48,7 +48,7 @@ import {
 } from '../state/config';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
-import { ChatMessage } from '../components/webim/ChatMessage';
+import { ChatMessage, SystemNotice, parseSystemNote } from '../components/webim/ChatMessage';
 import { ChatComposer, type AttachmentMeta } from '../components/webim/ChatComposer';
 import { ChatProgress } from '../components/webim/ChatProgress';
 import { loadMarkdownRuntime } from '../components/webim/MarkdownMessage';
@@ -139,13 +139,15 @@ export const WebImPage: Component = () => {
   const currentModel = () => appStatus()?.llm?.model || appConfig().llm_model || '';
   const provider = () => appStatus()?.llm?.provider || '—';
   const reasoning = () => appConfig().llm_reasoning_effort || '—';
-  const agentState = () => {
-    if (!chat.online()) return t('agentOffline') as string;
-    const state = appStatus()?.agent?.state;
-    if (state === 'Error') return t('agentError') as string;
-    if (state === 'Idle') return t('agentIdle') as string;
-    return t('agentRunning') as string;
+  const savedModel = () => appConfig().llm_model || '';
+  const globalAgentBusy = () => {
+    const agent = appStatus()?.agent;
+    const state = agent?.state ?? '';
+    const activeState =
+      !!state && state !== 'Idle' && state !== 'Error' && state !== 'Unavailable';
+    return activeState || (agent?.queue_size ?? 0) > 0;
   };
+  const modelLocked = () => busy() || globalAgentBusy();
 
   const visibleSessions = () => {
     const keyword = search().trim().toLowerCase();
@@ -396,7 +398,8 @@ export const WebImPage: Component = () => {
   };
 
   const openModelMenu = () => {
-    setModelDraft(currentModel());
+    if (modelLocked()) return;
+    setModelDraft(savedModel() || currentModel());
     setModelError('');
     setModelOpen(!modelOpen());
   };
@@ -407,7 +410,10 @@ export const WebImPage: Component = () => {
       setModelError(t('chatModelEmpty') as string);
       return;
     }
-    if (busy()) return;
+    if (modelLocked()) {
+      setModelError(t('chatModelBusy') as string);
+      return;
+    }
     setModelSaving(true);
     setModelError('');
     try {
@@ -415,7 +421,7 @@ export const WebImPage: Component = () => {
       await saveConfig({ llm_model: value });
       await reloadStatus();
       setModelOpen(false);
-      pushToast(t('saveSuccess') as string, 'success');
+      pushToast(t('chatModelSavedRestart') as string, 'success', 5000);
     } catch (e) {
       setModelError((e as Error).message);
     } finally {
@@ -706,7 +712,6 @@ export const WebImPage: Component = () => {
               <Show when={chat.session()}>
                 <span class="rounded bg-white/[0.04] px-1 py-px">{sourceLabel(chat.session()!.source)}</span>
               </Show>
-              <span class="truncate">{agentState()}</span>
             </div>
           </div>
           <Show when={!chat.online()}>
@@ -718,6 +723,8 @@ export const WebImPage: Component = () => {
               class="inline-flex max-w-[15rem] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] px-2 py-1 text-[0.7rem] text-[var(--color-text-secondary)] transition hover:bg-white/[0.04]"
               aria-haspopup="dialog"
               aria-expanded={modelOpen()}
+              disabled={modelLocked()}
+              title={modelLocked() ? (t('chatModelBusy') as string) : undefined}
               onClick={openModelMenu}
             >
               <span class="truncate font-mono">{currentModel() || '—'}</span>
@@ -739,9 +746,14 @@ export const WebImPage: Component = () => {
                   <div class="truncate text-[var(--color-text-secondary)]">{provider()}</div>
                   <div class="text-[var(--color-text-muted)]">{t('chatReasoning')}</div>
                   <div class="truncate text-[var(--color-text-secondary)]">{reasoning()}</div>
-                  <div class="text-[var(--color-text-muted)]">{t('chatAgentStatus')}</div>
-                  <div class="truncate text-[var(--color-text-secondary)]">{agentState()}</div>
+                  <div class="text-[var(--color-text-muted)]">{t('chatModelActive')}</div>
+                  <div class="truncate font-mono text-[var(--color-text-secondary)]">{currentModel() || '—'}</div>
+                  <div class="text-[var(--color-text-muted)]">{t('chatModelSaved')}</div>
+                  <div class="truncate font-mono text-[var(--color-text-secondary)]">{savedModel() || '—'}</div>
                 </div>
+                <p class="m-0 mt-1 text-[0.66rem] leading-snug text-[var(--color-orange)]">
+                  {t('chatModelSavedRestart')}
+                </p>
                 <input
                   class="mt-2 w-full py-1.5 text-[0.78rem]"
                   aria-label={t('topbarModel') as string}
@@ -763,7 +775,7 @@ export const WebImPage: Component = () => {
                   <Button
                     size="xs"
                     variant="primary"
-                    disabled={modelSaving() || busy()}
+                    disabled={modelSaving() || modelLocked()}
                     onClick={() => void applyModel()}
                   >
                     {modelSaving() ? '…' : t('chatModelApply')}
@@ -801,17 +813,27 @@ export const WebImPage: Component = () => {
               </div>
             </Show>
             <For each={chat.thread().messages}>
-              {(message) => (
-                <ChatMessage
-                  message={message}
-                  isLastAssistant={message.seq === lastAssistantSeq()}
-                  busy={busy() || !chat.online()}
-                  onCopy={(text) => void copyText(text)}
-                  onCopyCode={(code) => void copyText(code)}
-                  onRetry={(item) => void retryMessage(item)}
-                  onContinue={() => void continueMessage()}
-                />
-              )}
+              {(message) => {
+                const note = parseSystemNote(message.text);
+                return (
+                  <Show
+                    when={note}
+                    fallback={
+                      <ChatMessage
+                        message={message}
+                        isLastAssistant={message.seq === lastAssistantSeq()}
+                        busy={busy() || !chat.online()}
+                        onCopy={(text) => void copyText(text)}
+                        onCopyCode={(code) => void copyText(code)}
+                        onRetry={(item) => void retryMessage(item)}
+                        onContinue={() => void continueMessage()}
+                      />
+                    }
+                  >
+                    <SystemNotice note={note!} timestamp={message.ts_ms} />
+                  </Show>
+                );
+              }}
             </For>
             <Show when={pending() && pending()?.state !== 'accepted'}>
               <div class="rounded-lg border border-[var(--color-border-subtle)] px-3 py-2 text-xs text-[var(--color-text-muted)]">

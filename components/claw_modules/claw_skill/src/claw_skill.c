@@ -1763,6 +1763,12 @@ esp_err_t claw_skill_load_active_cap_groups(const char *session_id,
     return ESP_OK;
 }
 
+esp_err_t claw_skill_read_catalog_document(const char *skill_id, char *document,
+                                           size_t document_size)
+{
+    return read_skill_document(skill_id, document, document_size);
+}
+
 esp_err_t claw_skill_activate_for_session(const char *session_id, const char *skill_id, char *document, size_t document_size)
 {
     char **active = NULL;

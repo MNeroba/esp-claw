@@ -1,4 +1,4 @@
-import { ChevronDown, LoaderCircle } from 'lucide-solid';
+import { ChevronDown, Copy, LoaderCircle } from 'lucide-solid';
 import {
   createEffect,
   createSignal,
@@ -387,6 +387,29 @@ export const AutomationEditorModal: Component<EditorProps> = (props) => {
         <div class="flex flex-col gap-5 p-5">
           <Show when={canShowError()}>
             <Banner kind="error" message={canShowError() ?? undefined} />
+          </Show>
+
+          <Show when={props.mode === 'edit' && props.detail}>
+            <div class="flex min-w-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-white/[0.02] px-2.5 py-1.5 text-[0.7rem] text-[var(--color-text-muted)]">
+              <span class="shrink-0">{t('automationsFieldId') as string}</span>
+              <code class="min-w-0 flex-1 truncate font-mono text-[var(--color-text-secondary)]">
+                {props.detail!.id}
+              </code>
+              <button
+                type="button"
+                class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--color-text-secondary)] hover:bg-white/[0.06] hover:text-[var(--color-text-primary)]"
+                aria-label={t('chatCopy') as string}
+                title={t('chatCopy') as string}
+                onClick={() => {
+                  void navigator.clipboard.writeText(props.detail!.id).then(
+                    () => pushToast(t('chatCopied') as string, 'success', 1800),
+                    () => undefined,
+                  );
+                }}
+              >
+                <Copy class="h-3.5 w-3.5" />
+              </button>
+            </div>
           </Show>
 
           <FormSection

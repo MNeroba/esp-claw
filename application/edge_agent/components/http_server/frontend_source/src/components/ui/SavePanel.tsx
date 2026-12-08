@@ -10,15 +10,16 @@ type SavePanelProps = {
   message?: JSX.Element;
   note?: JSX.Element;
   saveLabel?: string;
+  disabled?: boolean;
 };
 
 export const SavePanel: Component<SavePanelProps> = (props) => {
   return (
-    <div class="flex flex-wrap items-center gap-3 border-t border-[var(--color-border-subtle)] px-5 py-4 bg-[var(--color-bg-surface)]/30">
+    <div class="sticky bottom-0 z-30 flex flex-wrap items-center gap-3 border-t border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)]/95 px-5 py-4 backdrop-blur">
       <Show when={props.onDiscard}>
         <Button
           variant="secondary"
-          disabled={props.saving || !props.dirty}
+          disabled={props.disabled || props.saving || !props.dirty}
           onClick={props.onDiscard}
         >
           {t('discardBtn')}
@@ -36,7 +37,7 @@ export const SavePanel: Component<SavePanelProps> = (props) => {
           {props.note}
         </span>
       </Show>
-      <Button variant="primary" onClick={props.onSave} disabled={props.saving || !props.dirty}>
+      <Button variant="primary" onClick={props.onSave} disabled={props.disabled || props.saving || !props.dirty}>
         {props.saving ? '…' : (props.saveLabel ?? (t('saveTabBtn') as string))}
       </Button>
     </div>

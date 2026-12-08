@@ -70,6 +70,7 @@ type StatusBarProps = {
   leadingSlot?: JSX.Element;
   onLogout: () => void;
   restarting?: boolean;
+  hideModel?: boolean;
 };
 
 export const StatusBar: Component<StatusBarProps> = (props) => {
@@ -184,7 +185,7 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
           title={appStatus()?.agent?.state ?? undefined}
           pulse={agentTone() === 'running'}
         />
-        <Show when={model()}>
+        <Show when={model() && !props.hideModel}>
           <span
             class="hidden min-w-0 items-center gap-1.5 text-[0.7rem] text-[var(--color-text-muted)] xl:inline-flex"
             title={`${t('topbarModel')}: ${model()}`}

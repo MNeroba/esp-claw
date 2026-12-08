@@ -177,18 +177,30 @@ export const ChatComposer: Component<ChatComposerProps> = (props) => {
           </div>
 
           <Show
-            when={props.running || props.queued || props.cancelling}
+            when={props.running || props.cancelling}
             fallback={
-              <Button
-                variant="primary"
-                size="sm"
-                aria-label={t('webimSend') as string}
-                disabled={!props.canSend || (!props.draft.trim() && !props.files.length)}
-                onClick={send}
+              <Show
+                when={props.queued}
+                fallback={
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    aria-label={t('webimSend') as string}
+                    disabled={!props.canSend || (!props.draft.trim() && !props.files.length)}
+                    onClick={send}
+                  >
+                    <SendHorizontal size={17} />
+                    {t('webimSend')}
+                  </Button>
+                }
               >
-                <SendHorizontal size={17} />
-                {t('webimSend')}
-              </Button>
+                {/* A queued Core request cannot be removed safely through the
+                    current Session Manager API, so no button offers a 409. */}
+                <Button variant="secondary" size="sm" disabled aria-label={t('chatProgressQueued') as string}>
+                  <LoaderCircle size={14} class="animate-spin" />
+                  {t('chatProgressQueued')}
+                </Button>
+              </Show>
             }
           >
             <Button

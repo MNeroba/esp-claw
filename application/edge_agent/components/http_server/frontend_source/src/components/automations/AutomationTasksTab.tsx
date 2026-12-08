@@ -21,6 +21,7 @@ import {
   createMemo,
   createSignal,
   For,
+  on,
   onCleanup,
   Show,
   type Component,
@@ -75,6 +76,7 @@ type TasksTabProps = {
   runtime?: AutomationWorkerRuntime | null;
   stateFilter?: TaskStateFilter;
   onStateFilterChange?: (filter: TaskStateFilter) => void;
+  createNonce?: number;
   onReload: () => void;
   onChanged: () => void;
   onViewHistory: (id: string) => void;
@@ -208,6 +210,16 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
   const [pendingDelete, setPendingDelete] = createSignal<AutomationItem | null>(null);
   const [deleting, setDeleting] = createSignal(false);
   let editorSeq = 0;
+
+  createEffect(
+    on(
+      () => props.createNonce ?? 0,
+      (nonce: number) => {
+        if (nonce > 0) openCreateEditor();
+      },
+      { defer: true },
+    ),
+  );
 
   createEffect(() => {
     markDirty('automations', editor().open);
@@ -509,10 +521,6 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
             />
           </div>
           <div class="flex shrink-0 flex-wrap gap-2">
-            <Button variant="primary" onClick={openCreateEditor}>
-              <Plus class="h-4 w-4" />
-              {t('automationsNew')}
-            </Button>
             <Button variant="secondary" onClick={props.onReload} disabled={props.loading}>
               <RefreshCw class={props.loading ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
               {t('automationsRefresh')}
@@ -615,28 +623,28 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
               <table class="w-full min-w-[820px] table-fixed border-collapse text-left">
                 <thead>
                   <tr class="bg-[var(--color-bg-card)]">
-                    <th class="w-[24%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[22%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColName')}
                     </th>
-                    <th class="w-[10%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[9%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColType')}
                     </th>
-                    <th class="w-[16%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[15%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColSchedule')}
                     </th>
-                    <th class="w-[12%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[11%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColState')}
                     </th>
-                    <th class="w-[10%] px-2 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[9%] px-2 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColNext')}
                     </th>
-                    <th class="w-[11%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[10%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColLast')}
                     </th>
-                    <th class="w-[12%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+                    <th class="w-[10%] px-3 py-2.5 text-[0.7rem] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
                       {t('automationsColDelivery')}
                     </th>
-                    <th class="w-[5%] px-2 py-2.5 text-right">
+                    <th class="w-[6.5rem] px-2 py-2.5 text-right">
                       <span class="sr-only">{t('automationsColActions')}</span>
                     </th>
                   </tr>
@@ -657,7 +665,6 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
                           <Show when={item.description}>
                             <InlineMeta>{item.description}</InlineMeta>
                           </Show>
-                          <InlineMeta class="font-mono text-[0.66rem]">{item.id}</InlineMeta>
                         </td>
                         <td class="px-3 py-2.5 text-[0.8rem] text-[var(--color-text-secondary)]">
                           {automationTypeLabel(item.type)}
@@ -710,7 +717,7 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
                             {notifyPolicyLabel(item.delivery.policy)}
                           </InlineMeta>
                         </td>
-                        <td class="px-2 py-2.5 text-right">{renderActions(item)}</td>
+                        <td class="w-[6.5rem] whitespace-nowrap px-2 py-2.5 text-right">{renderActions(item)}</td>
                       </tr>
                     )}
                   </For>
@@ -824,10 +831,7 @@ export const AutomationTasksTab: Component<TasksTabProps> = (props) => {
                         </div>
                       </div>
                     </div>
-                    <div class="mt-2 flex items-center justify-between gap-2 border-t border-[var(--color-border-subtle)] pt-2">
-                      <span class="truncate font-mono text-[0.66rem] text-[var(--color-text-muted)]">
-                        {item.id}
-                      </span>
+                    <div class="mt-2 flex items-center justify-end gap-2 border-t border-[var(--color-border-subtle)] pt-2">
                       {renderActions(item)}
                     </div>
                   </div>

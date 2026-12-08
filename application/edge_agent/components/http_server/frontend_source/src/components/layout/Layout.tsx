@@ -93,6 +93,7 @@ export const Layout: Component<LayoutProps> = (props) => {
       <div class="flex min-w-0 flex-1 flex-col">
         <StatusBar
           restarting={props.restarting}
+          hideModel={props.currentTab === 'webim'}
           onLogout={props.onLogout}
           leadingSlot={
             <button

@@ -192,6 +192,23 @@ esp_err_t claw_skill_load_active_cap_groups(const char *session_id,
  */
 esp_err_t claw_skill_activate_for_session(const char *session_id, const char *skill_id, char *document, size_t document_size);
 
+/**
+ * @brief  Read the expanded SKILL.md body for a catalog entry.
+ *
+ *         Read-only: does not activate the skill or modify session state.
+ *         `{CUR_SKILL_DIR}` placeholders are expanded. The buffer receives a
+ *         NUL-terminated body without frontmatter.
+ *
+ * @param[in]  skill_id       Skill id from the registry catalog
+ * @param[out] document       Destination buffer
+ * @param[in]  document_size  Buffer size in bytes
+ *
+ * @return ESP_OK on success, ESP_ERR_NOT_FOUND for an unknown id, or another
+ *         esp_err_t from the registry/read path.
+ */
+esp_err_t claw_skill_read_catalog_document(const char *skill_id, char *document,
+                                           size_t document_size);
+
 esp_err_t claw_skill_delete_session_state(const char *session_id,  bool *out_deleted_any);
 
 #ifdef __cplusplus
