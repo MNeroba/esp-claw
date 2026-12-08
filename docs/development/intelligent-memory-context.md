@@ -153,3 +153,52 @@ the authoritative detailed search.
 ## Build
 
 Firmware 3 338 240 B; frontend 214 697 B gzip.
+
+---
+
+# 2.1 hotfix
+
+## Retrieval correctness
+
+- A record now receives recency/source bonuses only after at least one real
+  query match (content, keyword or tag). No match means no fact is injected.
+- Every active record is scanned; only a bounded Top-8 heap is retained. The old
+  first-32-candidates cutoff was removed.
+- RU/EN/LV UTF-8 case folding was added for Cyrillic and Latvian uppercase
+  letters before normalized comparison.
+- Records carrying the `pinned` tag are excluded from automatic selection to
+  avoid duplicating the pinned provider.
+- Summary labels are capped at 32 labels / roughly 4 KiB of catalog text.
+- Limits remain 8 facts and 1536 estimated tokens; `memory_recall` is unchanged.
+
+## Smart filter
+
+Acknowledgement/greeting matching now compares the complete normalized message,
+not arbitrary substrings. Standalone `да`, `нет`, `ок`, `hi`, `no`, `ok` etc. are
+skipped, while messages such as “Я всегда предпочитаю короткие ответы” and
+“I think my preferred language is Russian” pass. A question mark no longer
+rejects a message by itself.
+
+## Revision consistency
+
+- Memory store, update and forget operations bump a shared write revision.
+  Manual-request marking also bumps it.
+- Extraction jobs capture the revision after the user turn is persisted.
+- Before applying an extraction result, the worker takes the memory write guard,
+  compares the job revision with the current revision, and only then applies the
+  result. Stale jobs are discarded.
+- The LLM network request itself is performed outside the write guard.
+- Extraction remains scheduled only after a successful persisted user turn.
+
+Residual limitation: not every public manual write path takes the common write
+guard around its entire multi-step storage transaction yet; the revision check
+closes the common stale-job race, but a fully serialized all-writer transaction
+lock remains follow-up work.
+
+## Verification
+
+- ESP-IDF build passes; application slot flashed.
+- Existing user data preserved: one pre-existing manual memory record remains.
+- No new live LLM requests were made for this hotfix; cross-session retrieval and
+  duplicate/correction tests remain unverified in this increment.
+- Firmware 3 339 216 B; frontend 214 697 B gzip.

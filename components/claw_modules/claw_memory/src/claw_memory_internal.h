@@ -46,6 +46,7 @@ typedef enum {
 typedef struct {
     int initialized;
     SemaphoreHandle_t history_lock;
+    SemaphoreHandle_t write_lock;
     char session_root_dir[CLAW_MEMORY_MAX_PATH];
     char memory_root_dir[CLAW_MEMORY_MAX_PATH];
     char markdown_path[CLAW_MEMORY_MAX_PATH];
@@ -62,6 +63,7 @@ typedef struct {
     uint32_t next_memory_seq;
     /* Bumped whenever stored items change, so context providers can cache. */
     uint32_t items_generation;
+    uint32_t write_revision;
     /* True while at least one stored item may carry the "pinned" tag. */
     bool pinned_hint;
 } claw_memory_state_t;
@@ -107,6 +109,11 @@ bool text_contains_ascii_ci(const char *haystack, const char *needle);
 bool utf8_matches_literal(const unsigned char *src, size_t seq_len, const char *literal);
 bool utf8_is_common_punctuation(const unsigned char *src, size_t seq_len);
 void normalize_text_for_key(const char *src, char *dst, size_t dst_size);
+void claw_memory_lower_utf8(const char *src, char *dst, size_t dst_size);
+uint32_t claw_memory_write_revision(void);
+void claw_memory_write_revision_bump(void);
+uint32_t claw_memory_write_guard_begin(void);
+void claw_memory_write_guard_end(void);
 esp_err_t ensure_dir_recursive(const char *path);
 esp_err_t ensure_parent_dir(const char *path);
 esp_err_t read_file_dup(const char *path, char **out_buf);

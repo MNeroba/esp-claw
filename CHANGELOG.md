@@ -2,6 +2,18 @@
 
 ## 2026-12-08
 
+### Intelligent Memory 2.1 hotfix
+
+* Require a real query match before applying source/recency bonuses and scan all
+  active records into a Top-8 selection; add RU/EN/LV UTF-8 case folding, pinned
+  exclusion and a bounded summary-label catalog.
+* Match acknowledgements/greetings as whole normalized messages; allow
+  meaningful preferences with question marks.
+* Add a shared memory write revision, captured by extraction jobs and checked
+  under the write guard immediately before applying results; store/update/forget
+  bump the revision.
+* Firmware 3 339 216 B; no user memory records changed.
+
 ### Intelligent Memory 2.1 stabilization
 
 * Defer automatic extraction until the turn is persisted, lower the memory worker

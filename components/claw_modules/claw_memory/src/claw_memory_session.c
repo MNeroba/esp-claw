@@ -36,6 +36,7 @@ typedef struct claw_memory_pending_summary {
 typedef struct claw_memory_async_extract_job {
     uint32_t request_id;
     uint32_t generation;
+    uint32_t revision;
     char *session_id;
     char *user_text;
     char *llm_text;
@@ -188,6 +189,7 @@ esp_err_t claw_memory_request_mark_manual_write(uint32_t request_id)
 
     node->manual_write = true;
     s_async_extract.generation++;
+    claw_memory_write_revision_bump();
     return ESP_OK;
 }
 
@@ -305,21 +307,24 @@ static void claw_memory_async_extract_task(void *arg)
                                                             job->user_text,
                                                             &message_intent,
                                                             &llm_text);
-        if (err == ESP_OK && job->generation != s_async_extract.generation) {
-            free(llm_text);
-            llm_text = NULL;
-            err = ESP_ERR_INVALID_STATE;
-        }
         if (err == ESP_OK) {
-            char *summary_list = NULL;
-            if (claw_memory_auto_extract_apply_result(llm_text, message_intent,
-                                                      &summary_list) != ESP_OK) {
+            uint32_t revision = claw_memory_write_guard_begin();
+            if (job->generation != s_async_extract.generation || job->revision != revision) {
+                err = ESP_ERR_INVALID_STATE;
+            } else {
+                char *summary_list = NULL;
+                if (claw_memory_auto_extract_apply_result(llm_text, message_intent,
+                                                          &summary_list) != ESP_OK) {
+                    err = ESP_FAIL;
+                } else {
+                    free(llm_text);
+                    llm_text = summary_list;
+                }
+            }
+            claw_memory_write_guard_end();
+            if (err != ESP_OK) {
                 free(llm_text);
                 llm_text = NULL;
-                err = ESP_FAIL;
-            } else {
-                free(llm_text);
-                llm_text = summary_list;
             }
         }
 
@@ -531,11 +536,12 @@ static bool claw_memory_smart_candidate(const claw_core_request_t *request)
     static const char *const explicit_words[] = {
         "запомни", "запомнить", "remember", "не забудь", "исправь", "обнови",
         "забудь", "forget", "atceries", "atcerēties", "neaizmirsti",
+        "предпочитаю", "prefer", "люблю", "my name is", "меня зовут",
     };
-    static const char *const greetings[] = {
-        "привет", "здравствуй", "спасибо", "благодарю", "да", "нет", "ок",
-        "hello", "hi", "thanks", "thank you", "yes", "no", "ok",
-        "sveiki", "labdien", "paldies", "jā", "nē",
+    static const char *const standalone_acks[] = {
+        "да", "нет", "ок", "хорошо", "спасибо", "привет", "здравствуй",
+        "yes", "no", "ok", "okay", "thanks", "thankyou", "nothanks", "hello", "hi",
+        "sveiki", "labdien", "paldies", "ja", "ne",
     };
     const char *text = request->user_text;
     size_t len = text ? strlen(text) : 0;
@@ -551,15 +557,16 @@ static bool claw_memory_smart_candidate(const claw_core_request_t *request)
                                     sizeof(explicit_words) / sizeof(explicit_words[0]))) {
         return true;
     }
-    if (len < 16) return false;
-    char head[48];
-    size_t n = len < sizeof(head) - 1 ? len : sizeof(head) - 1;
-    memcpy(head, text, n); head[n] = '\0';
-    if (claw_memory_text_has_any_ci(head, greetings,
-                                    sizeof(greetings) / sizeof(greetings[0]))) {
-        return false;
+    char lowered[256];
+    char normalized[256];
+    claw_memory_lower_utf8(text, lowered, sizeof(lowered));
+    normalize_text_for_key(lowered, normalized, sizeof(normalized));
+    for (size_t i = 0; i < sizeof(standalone_acks) / sizeof(standalone_acks[0]); i++) {
+        if (strcmp(normalized, standalone_acks[i]) == 0) return false;
     }
-    if (strchr(text, '?')) return false;
+    /* A question mark is not a rejection signal; a meaningful preference can be
+     * phrased as a question. Only short/empty messages are ignored here. */
+    if (len < 8) return false;
     return true;
 }
 
@@ -594,6 +601,7 @@ esp_err_t claw_memory_async_extract_ensure_started(const claw_core_request_t *re
 
     job->request_id = request->request_id;
     job->generation = s_async_extract.generation;
+    job->revision = claw_memory_write_revision();
     job->session_id = dup_printf("%s", request->session_id);
     job->user_text = dup_printf("%s", request->user_text);
     job->done_sem = xSemaphoreCreateBinary();

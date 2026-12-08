@@ -306,9 +306,11 @@ esp_err_t claw_memory_init(const claw_memory_config_t *config)
     }
 
     SemaphoreHandle_t history_lock = s_memory.history_lock;
+    SemaphoreHandle_t write_lock = s_memory.write_lock;
     memset(&s_memory, 0, sizeof(s_memory));
     s_memory.history_lock = history_lock ? history_lock : xSemaphoreCreateRecursiveMutex();
-    if (!s_memory.history_lock) return ESP_ERR_NO_MEM;
+    s_memory.write_lock = write_lock ? write_lock : xSemaphoreCreateRecursiveMutex();
+    if (!s_memory.history_lock || !s_memory.write_lock) return ESP_ERR_NO_MEM;
     safe_copy(s_memory.session_root_dir, sizeof(s_memory.session_root_dir), config->session_root_dir);
     safe_copy(s_memory.memory_root_dir,
               sizeof(s_memory.memory_root_dir),
@@ -372,6 +374,27 @@ uint32_t claw_memory_items_generation(void)
     return s_memory.items_generation;
 }
 
+uint32_t claw_memory_write_revision(void)
+{
+    return __atomic_load_n(&s_memory.write_revision, __ATOMIC_RELAXED);
+}
+
+void claw_memory_write_revision_bump(void)
+{
+    __atomic_add_fetch(&s_memory.write_revision, 1, __ATOMIC_RELAXED);
+}
+
+uint32_t claw_memory_write_guard_begin(void)
+{
+    if (s_memory.write_lock) xSemaphoreTakeRecursive(s_memory.write_lock, portMAX_DELAY);
+    return claw_memory_write_revision();
+}
+
+void claw_memory_write_guard_end(void)
+{
+    if (s_memory.write_lock) xSemaphoreGiveRecursive(s_memory.write_lock);
+}
+
 bool claw_memory_has_pinned_hint(void)
 {
     return s_memory.pinned_hint;
@@ -398,6 +421,7 @@ esp_err_t claw_memory_store(const claw_memory_item_t *item)
     err = claw_memory_store_prepared_item(prepared, "store", NULL, NULL);
     if (err == ESP_OK) {
         s_memory.items_generation++;
+        claw_memory_write_revision_bump();
         if (strstr(prepared->tags, "pinned")) {
             s_memory.pinned_hint = true;
         }
@@ -416,6 +440,7 @@ esp_err_t claw_memory_store_with_result(claw_memory_item_t *item, bool *out_chan
 
     if (err == ESP_OK) {
         s_memory.items_generation++;
+        claw_memory_write_revision_bump();
         if (strstr(item->tags, "pinned")) {
             s_memory.pinned_hint = true;
         }
@@ -601,6 +626,7 @@ esp_err_t claw_memory_update_with_result(claw_memory_item_t *item, bool *out_cha
         *out_changed = stored_changed || forgotten_changed;
     }
     s_memory.items_generation++;
+    claw_memory_write_revision_bump();
     if (strstr(replacement->tags, "pinned")) {
         s_memory.pinned_hint = true;
     }
@@ -710,6 +736,7 @@ esp_err_t claw_memory_forget_with_result(const char *memory_id,
     claw_memory_item_list_free(&items);
     if (err == ESP_OK) {
         s_memory.items_generation++;
+        claw_memory_write_revision_bump();
         err = claw_memory_maybe_compact();
     }
     free(forgotten);
@@ -760,31 +787,97 @@ esp_err_t claw_memory_list(char **out_json)
     return err;
 }
 
+void claw_memory_lower_utf8(const char *src, char *dst, size_t dst_size)
+{
+    size_t out = 0;
+    if (!dst || dst_size == 0) return;
+    dst[0] = '\0';
+    if (!src) return;
+    while (*src && out + 4 < dst_size) {
+        const unsigned char *p = (const unsigned char *)src;
+        uint32_t cp = 0;
+        size_t n = 1;
+        if (*p < 0x80) {
+            cp = *p;
+        } else if ((*p & 0xe0) == 0xc0 && (p[1] & 0xc0) == 0x80) {
+            cp = ((uint32_t)(p[0] & 0x1f) << 6) | (p[1] & 0x3f);
+            n = 2;
+        } else if ((*p & 0xf0) == 0xe0 && (p[1] & 0xc0) == 0x80 &&
+                   (p[2] & 0xc0) == 0x80) {
+            cp = ((uint32_t)(p[0] & 0x0f) << 12) | ((uint32_t)(p[1] & 0x3f) << 6) |
+                 (p[2] & 0x3f);
+            n = 3;
+        } else {
+            src++;
+            continue;
+        }
+        if (cp >= 'A' && cp <= 'Z') cp += 0x20;
+        else if (cp >= 0x0410 && cp <= 0x042f) cp += 0x20;
+        else if (cp == 0x0401) cp = 0x0451;
+        else if (cp == 0x0100 || cp == 0x010c || cp == 0x0112 || cp == 0x0122 ||
+                 cp == 0x012a || cp == 0x0136 || cp == 0x013b || cp == 0x0145 ||
+                 cp == 0x0160 || cp == 0x016a || cp == 0x017d) {
+            cp += 1;
+        }
+        if (cp < 0x80) dst[out++] = (char)cp;
+        else if (cp < 0x800) {
+            dst[out++] = (char)(0xc0 | (cp >> 6));
+            dst[out++] = (char)(0x80 | (cp & 0x3f));
+        } else {
+            dst[out++] = (char)(0xe0 | (cp >> 12));
+            dst[out++] = (char)(0x80 | ((cp >> 6) & 0x3f));
+            dst[out++] = (char)(0x80 | (cp & 0x3f));
+        }
+        src += n;
+    }
+    dst[out] = '\0';
+}
+
 static int claw_memory_relevance_score(const claw_memory_item_t *item,
-                                       const char *query)
+                                       const char *normalized_query,
+                                       bool *out_matched)
 {
     int score = 0;
-    if (!item || !query || !query[0] || item->deleted) return 0;
-    if (strcasestr(query, item->content) || strcasestr(item->content, query)) score += 8;
+    bool matched = false;
+    char content[512];
     char keywords[sizeof(item->keywords)];
-    strlcpy(keywords, item->keywords, sizeof(keywords));
+    char tags[sizeof(item->tags)];
+    char normalized[512];
+
+    if (out_matched) *out_matched = false;
+    if (!item || !normalized_query || !normalized_query[0] || item->deleted) return 0;
+    if (strstr(item->tags, "pinned")) return 0; /* pinned provider owns these */
+    claw_memory_lower_utf8(item->content, content, sizeof(content));
+    normalize_text_for_key(content, normalized, sizeof(normalized));
+    if (normalized[0] && strstr(normalized, normalized_query)) {
+        score += 8;
+        matched = true;
+    }
+    claw_memory_lower_utf8(item->keywords, keywords, sizeof(keywords));
     for (char *save = NULL, *tok = strtok_r(keywords, ",", &save); tok;
          tok = strtok_r(NULL, ",", &save)) {
-        while (*tok == ' ') tok++;
-        if (strlen(tok) >= 3 && strcasestr(query, tok)) score += 6;
+        normalize_text_for_key(tok, normalized, sizeof(normalized));
+        if (strlen(normalized) >= 3 && strstr(normalized_query, normalized)) {
+            score += 6;
+            matched = true;
+        }
     }
-    char tags[sizeof(item->tags)];
-    strlcpy(tags, item->tags, sizeof(tags));
+    claw_memory_lower_utf8(item->tags, tags, sizeof(tags));
     for (char *save = NULL, *tok = strtok_r(tags, ",", &save); tok;
          tok = strtok_r(NULL, ",", &save)) {
-        while (*tok == ' ') tok++;
-        if (strlen(tok) >= 3 && strcasestr(query, tok)) score += 4;
+        normalize_text_for_key(tok, normalized, sizeof(normalized));
+        if (strlen(normalized) >= 3 && strstr(normalized_query, normalized)) {
+            score += 4;
+            matched = true;
+        }
     }
+    if (!matched) return 0;
     if (strcmp(item->source, "manual") == 0) score += 2;
     uint32_t now = (uint32_t)time(NULL);
     if (item->updated_at && now > item->updated_at && now - item->updated_at < 30U * 86400U) {
         score += 2;
     }
+    if (out_matched) *out_matched = true;
     return score;
 }
 
@@ -793,35 +886,49 @@ typedef struct {
     int score;
 } claw_memory_ranked_t;
 
-static int claw_memory_rank_cmp(const void *a, const void *b)
+static void claw_memory_topk_insert(claw_memory_ranked_t *top, size_t *count,
+                                    const claw_memory_item_t *item, int score)
 {
-    const claw_memory_ranked_t *left = a, *right = b;
-    return right->score - left->score;
+    size_t pos = 0;
+    while (pos < *count && top[pos].score >= score) pos++;
+    if (pos >= 8) return;
+    size_t move = *count < 8 ? *count : 7;
+    while (move > pos) { top[move] = top[move - 1]; move--; }
+    top[pos] = (claw_memory_ranked_t){ item, score };
+    if (*count < 8) (*count)++;
 }
 
 static char *claw_memory_relevant_context(const char *query)
 {
     claw_memory_item_list_t items = {0};
-    claw_memory_ranked_t ranked[32];
+    claw_memory_ranked_t top[8];
     size_t count = 0, used = 0, selected = 0;
+    char lowered_query[512];
+    char normalized_query[512];
     char *out = calloc(1, 8192);
 
     if (!out) return NULL;
+    claw_memory_lower_utf8(query, lowered_query, sizeof(lowered_query));
+    normalize_text_for_key(lowered_query, normalized_query, sizeof(normalized_query));
+    if (!normalized_query[0]) return out;
     if (claw_memory_load_current_items(&items) != ESP_OK) {
         claw_memory_item_list_free(&items);
         return out;
     }
-    for (size_t i = 0; i < items.count && count < 32; i++) {
+    /* Scan every active record; only the bounded Top-K is retained. */
+    for (size_t i = 0; i < items.count; i++) {
+        bool matched = false;
         if (items.items[i].deleted) continue;
-        int score = claw_memory_relevance_score(&items.items[i], query);
-        if (score > 0) ranked[count++] = (claw_memory_ranked_t){ &items.items[i], score };
+        int score = claw_memory_relevance_score(&items.items[i], normalized_query, &matched);
+        if (matched && score > 0) {
+            claw_memory_topk_insert(top, &count, &items.items[i], score);
+        }
     }
-    qsort(ranked, count, sizeof(ranked[0]), claw_memory_rank_cmp);
     for (size_t i = 0; i < count && selected < 8; i++) {
-        size_t len = strlen(ranked[i].item->content);
-        size_t tokens = (used + len + 3) / 4;
-        if (tokens > 1536) break;
-        int n = snprintf(out + used, 8192 - used, "- %s\n", ranked[i].item->content);
+        size_t len = strlen(top[i].item->content);
+        if (used + len + 3 > 6144) break;
+        if ((used + len + 3) / 4 > 1536) break;
+        int n = snprintf(out + used, 8192 - used, "- %s\n", top[i].item->content);
         if (n < 0 || (size_t)n >= 8192 - used) break;
         used += (size_t)n;
         selected++;
@@ -882,16 +989,18 @@ static esp_err_t claw_memory_long_term_collect(const claw_core_request_t *reques
     }
 
     off += claw_memory_append(content, buf_size, off, "%s", k_long_term_preamble);
+    size_t labels_added = 0;
     cJSON_ArrayForEach(item, summaries) {
         const char *label = cJSON_GetStringValue(cJSON_GetObjectItem(item, "label"));
 
-        if (off + 32 >= buf_size) {
+        if (labels_added >= 32 || off + 160 >= 4096 || off + 32 >= buf_size) {
             break;
         }
         if (!label) {
             continue;
         }
         off += claw_memory_append(content, buf_size, off, "- %s\n", label);
+        labels_added++;
     }
     if (count == 0) {
         off += claw_memory_append(content, buf_size, off, "- (empty)\n");
