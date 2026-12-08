@@ -2,6 +2,19 @@
 
 ## 2026-12-08
 
+### Image Optimization 1.0 hotfix
+
+* Block photo downloads at effective limit zero and remove the 2 MiB download
+  fallback; report localized storage/download errors.
+* Retry at most two smaller Telegram PhotoSize variants on a download-limit
+  overflow and always finish Live Progress on failure paths.
+* Remove the secret Bot API URL from attachment download failure logs.
+* Compress browser images to min(profile target, effective max) while leaving
+  already-acceptable small images untouched.
+* Clean up earlier uploads in the same Web Chat batch when a later image fails
+  validation or optimization.
+* Firmware 3 320 240 B (+1 520 B); frontend 213 841 B gzip (+29 B).
+
 ### Image Optimization 1.0
 
 * Added Fast/Balanced/High image profiles (640/128 KiB, 1024/256 KiB,

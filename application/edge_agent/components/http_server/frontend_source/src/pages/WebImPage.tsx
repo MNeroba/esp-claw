@@ -228,12 +228,18 @@ export const WebImPage: Component = () => {
       ? configuredMax : MAX_IMAGE_BYTES);
     setUploading(true);
     const added: string[] = [];
+    const discardAdded = () => {
+      const pending = [...added];
+      added.length = 0;
+      for (const path of pending) void deletePath(path).catch(() => undefined);
+    };
     try {
       await createFolder('/inbox/webim').catch(() => undefined);
       const id = chat.active();
       const meta: Record<string, AttachmentMeta> = { ...attachmentMeta() };
       for (const [index, file] of files.entries()) {
         if (!file.type.startsWith('image/')) {
+          discardAdded();
           setActionError(t('chatAttachmentType') as string);
           setImageStatus(t('imageProcessingFailed') as string);
           return;
@@ -248,6 +254,7 @@ export const WebImPage: Component = () => {
           const message = code === 'stillTooLarge' || code === 'tooLarge'
             ? tf('chatAttachmentTooLarge', { size: formatBytes(file.size), max: formatBytes(maxBytes) })
             : t('imageProcessingFailed') as string;
+          discardAdded();
           setActionError(message);
           setImageStatus(t('imageProcessingFailed') as string);
           return;
@@ -273,7 +280,7 @@ export const WebImPage: Component = () => {
       setImageStatus(t('imageReady') as string);
     } catch (e) {
       // Never leave half-uploaded files in DATA when the attachment set failed.
-      for (const path of added) void deletePath(path).catch(() => undefined);
+      discardAdded();
       setImageStatus(t('imageProcessingFailed') as string);
       setActionError(
         tf('chatUploadFailed', { error: (e as Error).message || t('automationsRequestFailed') }),

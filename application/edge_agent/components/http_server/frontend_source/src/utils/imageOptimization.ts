@@ -145,10 +145,11 @@ export async function optimizeImage(
 ): Promise<OptimizedImage> {
   if (!isSupportedImage(file)) throw new ImageOptimizationError('type');
   if (file.size > MAX_SOURCE_BYTES) throw new ImageOptimizationError('tooLarge');
-  const limit = Math.max(1, Math.min(maxBytes, 512 * 1024));
+  const effectiveLimit = Math.max(1, Math.min(maxBytes, 512 * 1024));
   const preset = PRESETS[quality] ?? PRESETS.balanced;
+  const compressionLimit = Math.min(preset.targetBytes, effectiveLimit);
 
-  if (!enabled && file.size > limit) throw new ImageOptimizationError('tooLarge');
+  if (!enabled && file.size > effectiveLimit) throw new ImageOptimizationError('tooLarge');
 
   let decoded: { bitmap: ImageBitmap | null; width: number; height: number } | null = null;
   let source: CanvasImageSource | null = null;
@@ -157,7 +158,7 @@ export async function optimizeImage(
     if (decoded.width * decoded.height > MAX_PIXELS) throw new ImageOptimizationError('pixels');
     if (!decoded.width || !decoded.height) throw new ImageOptimizationError('decode');
     const longSide = Math.max(decoded.width, decoded.height);
-    if (!enabled || (file.size <= limit && longSide <= preset.longSide)) {
+    if (!enabled || (file.size <= compressionLimit && longSide <= preset.longSide)) {
       return {
         file,
         originalName: file.name,
@@ -195,7 +196,7 @@ export async function optimizeImage(
      * screenshots, text edges and transparency better than JPEG. */
     if (isPng(file)) {
       const png = await render(source, width, height, 'image/png');
-      if (png.size <= limit) {
+      if (png.size <= compressionLimit) {
         return {
           file: blobToFile(png, file.name, 'image/png'),
           originalName: file.name,
@@ -215,7 +216,7 @@ export async function optimizeImage(
       if (Math.max(width, height) < MIN_LONG_SIDE) break;
       for (const jpegQuality of JPEG_QUALITIES) {
         const jpeg = await render(source, width, height, 'image/jpeg', jpegQuality);
-        if (jpeg.size <= limit) {
+        if (jpeg.size <= compressionLimit) {
           return {
             file: blobToFile(jpeg, file.name, 'image/jpeg'),
             originalName: file.name,

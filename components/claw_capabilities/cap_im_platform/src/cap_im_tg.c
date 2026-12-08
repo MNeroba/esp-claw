@@ -79,6 +79,8 @@ typedef struct {
     char *mime;
     char *caption;
     char *content_type;
+    char *fallback_file_id1;
+    char *fallback_file_id2;
 } cap_im_tg_attachment_job_t;
 
 typedef struct {
@@ -381,6 +383,8 @@ static void cap_im_tg_free_attachment_job(cap_im_tg_attachment_job_t *job)
     free(job->mime);
     free(job->caption);
     free(job->content_type);
+    free(job->fallback_file_id1);
+    free(job->fallback_file_id2);
     free(job);
 }
 
@@ -398,7 +402,9 @@ static cap_im_tg_attachment_job_t *cap_im_tg_make_attachment_job(
     const char *original_filename,
     const char *mime,
     const char *caption,
-    const char *content_type)
+    const char *content_type,
+    const char *fallback_file_id1,
+    const char *fallback_file_id2)
 {
     cap_im_tg_attachment_job_t *job = calloc(1, sizeof(*job));
 
@@ -415,9 +421,11 @@ static cap_im_tg_attachment_job_t *cap_im_tg_make_attachment_job(
     job->mime = cap_im_tg_strdup_or_empty(mime);
     job->caption = cap_im_tg_strdup_or_empty(caption);
     job->content_type = cap_im_tg_strdup_or_empty(content_type);
+    job->fallback_file_id1 = cap_im_tg_strdup_or_empty(fallback_file_id1);
+    job->fallback_file_id2 = cap_im_tg_strdup_or_empty(fallback_file_id2);
     if (!job->chat_id || !job->sender_id || !job->message_id || !job->attachment_kind ||
             !job->file_id || !job->original_filename || !job->mime || !job->caption ||
-            !job->content_type) {
+            !job->content_type || !job->fallback_file_id1 || !job->fallback_file_id2) {
         cap_im_tg_free_attachment_job(job);
         return NULL;
     }
@@ -484,18 +492,29 @@ static size_t cap_im_tg_abs_diff(size_t a, size_t b)
 /* Pick the PhotoSize closest to the configured target, never intentionally
  * selecting an entry whose declared file_size already exceeds the hard limit.
  * Telegram does not guarantee array order, so every candidate is scored. */
-static cJSON *cap_im_tg_select_best_photo(cJSON *message_json)
+static cJSON *cap_im_tg_select_best_photo(cJSON *message_json,
+                                          cJSON **out_fallback1,
+                                          cJSON **out_fallback2)
 {
+    typedef struct {
+        cJSON *item;
+        size_t bytes;
+        size_t long_side;
+    } photo_candidate_t;
     cJSON *photos = cJSON_GetObjectItem(message_json, "photo");
     cJSON *item = NULL;
     cJSON *selected = NULL;
     cJSON *smallest = NULL;
+    photo_candidate_t candidates[16];
+    size_t candidate_count = 0;
     size_t limit = cap_im_tg_effective_image_limit();
     size_t target_side = 0;
     size_t target_bytes = 0;
     size_t best_score = SIZE_MAX;
     size_t smallest_size = SIZE_MAX;
 
+    if (out_fallback1) *out_fallback1 = NULL;
+    if (out_fallback2) *out_fallback2 = NULL;
     if (!cJSON_IsArray(photos)) {
         return NULL;
     }
@@ -517,8 +536,15 @@ static cJSON *cap_im_tg_select_best_photo(cJSON *message_json)
         size_t long_side = w > h ? w : h;
         size_t bytes = cJSON_IsNumber(file_size) && file_size->valuedouble > 0
                        ? (size_t)file_size->valuedouble : 0;
-        if (bytes && bytes > limit) {
+        if (bytes && limit && bytes > limit) {
             continue;
+        }
+        if (candidate_count < sizeof(candidates) / sizeof(candidates[0])) {
+            candidates[candidate_count++] = (photo_candidate_t) {
+                .item = item,
+                .bytes = bytes,
+                .long_side = long_side,
+            };
         }
         size_t dim_diff = cap_im_tg_abs_diff(long_side, target_side);
         size_t size_diff = bytes ? cap_im_tg_abs_diff(bytes, target_bytes) : target_bytes;
@@ -535,15 +561,53 @@ static cJSON *cap_im_tg_select_best_photo(cJSON *message_json)
         }
     }
 
-    if (selected) {
-        return selected;
-    }
-    /* Every declared candidate is over the limit: choose the smallest known
-     * one so the download path can fail fast without buffering a huge file. */
-    if (smallest) {
+    if (!selected) {
+        /* Every declared candidate is over the limit: choose the smallest known
+         * one so the download path can fail fast without buffering a huge file. */
         return smallest;
     }
-    return NULL;
+
+    if (out_fallback1 || out_fallback2) {
+        cJSON *file_size_json = cJSON_GetObjectItem(selected, "file_size");
+        cJSON *selected_width = cJSON_GetObjectItem(selected, "width");
+        cJSON *selected_height = cJSON_GetObjectItem(selected, "height");
+        size_t selected_bytes = cJSON_IsNumber(file_size_json) && file_size_json->valuedouble > 0
+                                ? (size_t)file_size_json->valuedouble : 0;
+        size_t selected_long = 0;
+        if (cJSON_IsNumber(selected_width) && cJSON_IsNumber(selected_height)) {
+            size_t sw = (size_t)selected_width->valuedouble;
+            size_t sh = (size_t)selected_height->valuedouble;
+            selected_long = sw > sh ? sw : sh;
+        }
+        cJSON *best_smaller = NULL;
+        cJSON *second_smaller = NULL;
+        size_t best_rank = 0;
+        size_t second_rank = 0;
+
+        for (size_t i = 0; i < candidate_count; i++) {
+            cJSON *candidate = candidates[i].item;
+            if (candidate == selected) continue;
+            if (limit && candidates[i].bytes && candidates[i].bytes > limit) continue;
+            bool smaller = selected_bytes && candidates[i].bytes
+                           ? candidates[i].bytes < selected_bytes
+                           : candidates[i].long_side < selected_long;
+            if (!smaller) continue;
+            size_t rank = candidates[i].bytes ? candidates[i].bytes : candidates[i].long_side;
+            if (!best_smaller || rank > best_rank) {
+                second_smaller = best_smaller;
+                second_rank = best_rank;
+                best_smaller = candidate;
+                best_rank = rank;
+            } else if (!second_smaller || rank > second_rank) {
+                second_smaller = candidate;
+                second_rank = rank;
+            }
+        }
+        if (out_fallback1) *out_fallback1 = best_smaller;
+        if (out_fallback2) *out_fallback2 = second_smaller;
+    }
+
+    return selected;
 }
 
 static char *cap_im_tg_get_file_path(const char *file_id)
@@ -765,7 +829,9 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
                                            const char *original_filename,
                                            const char *mime,
                                            const char *caption,
-                                           const char *content_type)
+                                           const char *content_type,
+                                           const char *fallback_file_id1,
+                                           const char *fallback_file_id2)
 {
     char saved_dir[CAP_IM_TG_PATH_BUF_SIZE];
     char saved_name[CAP_IM_TG_NAME_BUF_SIZE];
@@ -779,6 +845,21 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
 
     if (!s_tg.enable_inbound_attachments || !s_tg.attachment_root_dir[0] ||
             !chat_id || !message_id || !attachment_kind || !file_id || !content_type) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    bool photo_progress = strcmp(attachment_kind, "photo") == 0;
+    size_t download_limit = s_tg.max_inbound_file_bytes;
+    if (photo_progress) {
+        size_t image_limit = cap_im_tg_effective_image_limit();
+        if (image_limit == 0) {
+            return ESP_ERR_NO_MEM;
+        }
+        if (!download_limit || image_limit < download_limit) {
+            download_limit = image_limit;
+        }
+    }
+    if (!download_limit) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -805,27 +886,49 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
         return err;
     }
 
-    snprintf(download_url, sizeof(download_url), "%s/file/bot%s/%s",
-             CAP_IM_TG_API_BASE, s_tg.bot_token, remote_path);
-    size_t download_limit = s_tg.max_inbound_file_bytes;
-    if (strcmp(attachment_kind, "photo") == 0) {
-        size_t image_limit = cap_im_tg_effective_image_limit();
-        if (image_limit < download_limit) download_limit = image_limit;
-    }
-    bool photo_progress = strcmp(attachment_kind, "photo") == 0;
     if (photo_progress) {
         cap_im_tg_progress_begin_label(chat_id,
                                        cap_im_tg_tr(cap_im_tg_lang_current(),
                                                     "progress_receiving_photo"));
     }
-    err = cap_im_attachment_download_url_to_file(TAG,
-                                                 download_url,
-                                                 saved_path,
-                                                 download_limit,
-                                                 &bytes);
+    /* Download the selected variant; on an unknown-size limit overflow retry
+     * at most the two smaller candidates selected from the same Telegram
+     * message. No other variants are fetched. */
+    const char *attempt_ids[3] = {file_id, fallback_file_id1, fallback_file_id2};
+    const char *active_file_id = file_id;
+    err = ESP_FAIL;
+    for (size_t attempt = 0; attempt < 3; attempt++) {
+        const char *attempt_id = attempt_ids[attempt];
+        if (!attempt_id || !attempt_id[0]) continue;
+        if (attempt > 0) {
+            remote_path = cap_im_tg_get_file_path(attempt_id);
+            if (!remote_path) {
+                err = ESP_FAIL;
+                continue;
+            }
+        }
+        snprintf(download_url, sizeof(download_url), "%s/file/bot%s/%s",
+                 CAP_IM_TG_API_BASE, s_tg.bot_token, remote_path);
+        err = cap_im_attachment_download_url_to_file(TAG,
+                                                     download_url,
+                                                     saved_path,
+                                                     download_limit,
+                                                     &bytes);
+        free(remote_path);
+        remote_path = NULL;
+        if (err == ESP_OK) {
+            active_file_id = attempt_id;
+            break;
+        }
+        if (err != ESP_ERR_INVALID_SIZE || attempt == 2) {
+            break;
+        }
+        ESP_LOGW(TAG, "Photo variant exceeded limit; retrying a smaller PhotoSize (%u)",
+                 (unsigned)(attempt + 1));
+        remove(saved_path);
+    }
     if (err != ESP_OK) {
         if (photo_progress) cap_im_tg_progress_finish(chat_id, false, true);
-        free(remote_path);
         return err;
     }
     if (photo_progress) {
@@ -844,11 +947,12 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
         .mime = mime,
         .caption = caption,
         .source_key = "platform_file_id",
-        .source_value = file_id,
+        .source_value = active_file_id,
         .size_bytes = bytes,
         .saved_at_ms = cap_im_tg_now_ms(),
     });
     if (!payload_json) {
+        if (photo_progress) cap_im_tg_progress_finish(chat_id, false, true);
         free(remote_path);
         ESP_LOGW(TAG, "Telegram attachment payload build failed: message=%s path=%s",
                  message_id, saved_path);
@@ -903,18 +1007,24 @@ static void cap_im_tg_attachment_task(void *arg)
                                                           job->original_filename,
                                                           job->mime,
                                                           job->caption,
-                                                          job->content_type);
+                                                          job->content_type,
+                                                          job->fallback_file_id1,
+                                                          job->fallback_file_id2);
                 if (err != ESP_OK) {
                     ESP_LOGW(TAG,
                              "Failed to save Telegram %s message=%s err=%s",
                              job->attachment_kind,
                              job->message_id,
                              esp_err_to_name(err));
-                    if (err == ESP_ERR_INVALID_SIZE &&
-                            strcmp(job->attachment_kind, "photo") == 0) {
+                    if (strcmp(job->attachment_kind, "photo") == 0) {
+                        const char *key = err == ESP_ERR_INVALID_SIZE
+                                          ? "image_too_large_document"
+                                          : err == ESP_ERR_NO_MEM
+                                            ? "image_storage_unavailable"
+                                            : "image_download_failed";
                         (void)cap_im_tg_api_send_text(
                             job->chat_id,
-                            cap_im_tg_tr(cap_im_tg_lang_current(), "image_too_large_document"));
+                            cap_im_tg_tr(cap_im_tg_lang_current(), key));
                     }
                 }
                 cap_im_tg_free_attachment_job(job);
@@ -940,7 +1050,9 @@ static bool cap_im_tg_queue_attachment(const char *chat_id,
                                        const char *original_filename,
                                        const char *mime,
                                        const char *caption,
-                                       const char *content_type)
+                                       const char *content_type,
+                                       const char *fallback_file_id1,
+                                       const char *fallback_file_id2)
 {
     cap_im_tg_attachment_job_t *job = NULL;
 
@@ -956,7 +1068,9 @@ static bool cap_im_tg_queue_attachment(const char *chat_id,
                                         original_filename,
                                         mime,
                                         caption,
-                                        content_type);
+                                        content_type,
+                                        fallback_file_id1,
+                                        fallback_file_id2);
     if (!job) {
         ESP_LOGW(TAG, "Telegram attachment queue alloc failed message=%s", message_id);
         return false;
@@ -1042,7 +1156,9 @@ static void cap_im_tg_handle_voice(cJSON *voice_json,
                                    "voice.ogg",
                                    mime && mime[0] ? mime : "audio/ogg",
                                    NULL,
-                                   "voice")) {
+                                   "voice",
+                                   NULL,
+                                   NULL)) {
         cap_im_tg_start_typing();
     }
 }
@@ -1087,7 +1203,11 @@ static void cap_im_tg_handle_message(cJSON *message_json)
     cJSON *text_json = cJSON_GetObjectItem(message_json, "text");
     cJSON *document_json = cJSON_GetObjectItem(message_json, "document");
     cJSON *voice_json = cJSON_GetObjectItem(message_json, "voice");
-    cJSON *photo_json = cap_im_tg_select_best_photo(message_json);
+    cJSON *photo_fallback1 = NULL;
+    cJSON *photo_fallback2 = NULL;
+    cJSON *photo_json = cap_im_tg_select_best_photo(message_json,
+                                                    &photo_fallback1,
+                                                    &photo_fallback2);
     const char *caption = cJSON_GetStringValue(cJSON_GetObjectItem(message_json, "caption"));
     char chat_id[32];
     char sender_id[32];
@@ -1113,6 +1233,12 @@ static void cap_im_tg_handle_message(cJSON *message_json)
     cap_im_tg_lang_note_client(cJSON_GetStringValue(language_json));
     lang = cap_im_tg_lang_resolve(cJSON_GetStringValue(language_json));
 
+    if (s_tg.enable_inbound_attachments && !photo_json &&
+            cJSON_IsArray(cJSON_GetObjectItem(message_json, "photo")) &&
+            cap_im_tg_effective_image_limit() == 0) {
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "image_storage_unavailable"));
+    }
+
     if (s_tg.enable_inbound_attachments && photo_json) {
         const char *file_id = cJSON_GetStringValue(cJSON_GetObjectItem(photo_json, "file_id"));
 
@@ -1126,7 +1252,15 @@ static void cap_im_tg_handle_message(cJSON *message_json)
                                            "photo.jpg",
                                            "image/jpeg",
                                            caption,
-                                           "image")) {
+                                           "image",
+                                           photo_fallback1
+                                               ? cJSON_GetStringValue(cJSON_GetObjectItem(
+                                                     photo_fallback1, "file_id"))
+                                               : NULL,
+                                           photo_fallback2
+                                               ? cJSON_GetStringValue(cJSON_GetObjectItem(
+                                                     photo_fallback2, "file_id"))
+                                               : NULL)) {
             cap_im_tg_start_typing();
         }
     }
@@ -1165,7 +1299,9 @@ static void cap_im_tg_handle_message(cJSON *message_json)
                                                file_name,
                                                mime && mime[0] ? mime : "image/jpeg",
                                                caption,
-                                               "image")) {
+                                               "image",
+                                               NULL,
+                                               NULL)) {
                 cap_im_tg_start_typing();
             }
             return;
@@ -1179,7 +1315,9 @@ static void cap_im_tg_handle_message(cJSON *message_json)
                                            file_name,
                                            mime,
                                            caption,
-                                           "file")) {
+                                           "file",
+                                           NULL,
+                                           NULL)) {
             cap_im_tg_start_typing();
         }
     }

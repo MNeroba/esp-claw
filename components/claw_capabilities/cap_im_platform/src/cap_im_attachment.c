@@ -363,7 +363,7 @@ esp_err_t cap_im_attachment_download_url_to_file(const char *log_tag,
     esp_err_t err;
     int status;
 
-    if (!url || !url[0] || !dest_path || !dest_path[0]) {
+    if (!url || !url[0] || !dest_path || !dest_path[0] || max_bytes == 0) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -379,7 +379,7 @@ esp_err_t cap_im_attachment_download_url_to_file(const char *log_tag,
     }
 
     dl.file = file;
-    dl.max_bytes = max_bytes ? max_bytes : (2 * 1024 * 1024);
+    dl.max_bytes = max_bytes;
 
     config.url = url;
     config.event_handler = cap_im_attachment_download_event_handler;
@@ -403,12 +403,11 @@ esp_err_t cap_im_attachment_download_url_to_file(const char *log_tag,
 
     if (err != ESP_OK || status < 200 || status >= 300 || dl.limit_hit || dl.bytes_written == 0) {
         ESP_LOGW(log_tag,
-                 "attachment download failed: err=%s http=%d bytes=%u limit_hit=%d url=%s",
+                 "attachment download failed: err=%s http=%d bytes=%u limit_hit=%d",
                  esp_err_to_name(err),
                  status,
                  (unsigned int)dl.bytes_written,
-                 dl.limit_hit ? 1 : 0,
-                 url);
+                 dl.limit_hit ? 1 : 0);
         remove(dest_path);
         if (dl.limit_hit) {
             return ESP_ERR_INVALID_SIZE;

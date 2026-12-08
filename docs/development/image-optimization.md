@@ -74,6 +74,30 @@ resolution, original → final bytes, reduction percentage and processing status
 All outputs were below their target limits. These are browser-side results; no
 claim is made about a Telegram-recompressed PhotoSize.
 
+## Hotfix 1.0.1
+
+- An effective image limit of zero now blocks the download before Telegram
+  `getFile`/HTTP work starts and reports a localized storage error. The shared
+  download helper no longer substitutes a 2 MiB limit when passed zero.
+- Telegram download failure logs omit the full Bot API URL (and therefore the
+  bot token).
+- Web Chat now removes every file uploaded earlier in the same batch when a
+  later file fails type validation or browser optimization, not only when the
+  upload promise rejects.
+- Browser compression uses `min(preset.targetBytes, effectiveMaxBytes)`.
+  Already-acceptable small files remain untouched; files that fit the effective
+  ceiling but exceed the profile target are compressed to the profile target.
+- Telegram photo download now retries at most two smaller PhotoSize variants
+  selected from the same message when the first variant exceeds the download
+  limit. If none succeeds, a localized size/download error is sent.
+- Photo Live Progress is finished on zero-limit, download, retry-exhaustion,
+  payload-build and analysis error paths.
+
+Measured browser target check: a 1 024×768 JPEG of 513 692 B compressed to
+258 973 B at Balanced (256 KiB target); a 1 618 B/300×200 JPEG was returned
+unchanged; with auto-optimization disabled the 513 692 B file was returned
+unchanged (it is below the 512 KiB effective ceiling).
+
 ## Diagnostics
 
 Photo analysis logs a bounded `image_diag` line with source, quality, result,
@@ -82,8 +106,9 @@ prompt text is logged. Browser-side metadata is not persisted to the device.
 
 ## Device build
 
-- Firmware: **3 318 720 B** (previous build 3 312 496 B, +6 224 B).
-- Frontend gzip: **213 812 B** (previous 211 792 B, +2 020 B).
+- Firmware: **3 320 240 B** (Image Optimization baseline 3 318 720 B,
+  hotfix +1 520 B; original baseline 3 312 496 B).
+- Frontend gzip: **213 841 B** (hotfix +29 B; original 211 792 B).
 - Application partition flashed; DATA not formatted; no erase_flash; no NVS
   schema destruction; Scheduler and existing automations untouched.
 - Defaults verified: balanced / auto optimize true / 524288 B hard limit.
@@ -99,9 +124,8 @@ prompt text is logged. Browser-side metadata is not persisted to the device.
   same reason; the synthetic 96×96 diagnostic is not counted as proof.
 - No device-side PSRAM/Internal peak numbers for a large real photo; browser
   timings and sizes above are the actual measurements obtained.
-- Telegram retry to a smaller PhotoSize after an unknown-size download overflow
-  is reported with a localized error but a multi-candidate retry loop is not
-  implemented. Only the selected variant is downloaded.
+- Telegram retry is bounded to the selected variant plus two smaller declared
+  variants; it is not a general re-encode or arbitrary re-download loop.
 - HEIC is intentionally rejected; no decoder was added.
 - Image-quality UI was added to Web UI LLM settings; Telegram `/settings` does
   not yet expose the three quality profiles.
