@@ -98,6 +98,9 @@ export const MemoryPage: Component = () => {
           continue;
         }
         const { content } = await fetchFileContent(file.path);
+        // Never replace an editor that became dirty while the request was in
+        // flight (the user may have started typing after the initial guard).
+        if (state[file.path]!.current !== state[file.path]!.baseline) continue;
         setState(file.path, {
           exists: true,
           baseline: content,
@@ -129,6 +132,10 @@ export const MemoryPage: Component = () => {
     setState(path, 'error', null);
     try {
       const { content, missing } = await fetchFileContent(path, { allowMissing: true });
+      if (state[path]!.current !== state[path]!.baseline) {
+        setState(path, 'loading', false);
+        return;
+      }
       if (missing) {
         setState(path, { exists: false, baseline: '', current: '', loading: false, error: null });
       } else {

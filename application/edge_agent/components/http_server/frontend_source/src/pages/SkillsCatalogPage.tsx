@@ -4,10 +4,9 @@ import { createMemo, createSignal, For, onMount, Show, type Component } from 'so
 import { fetchSkills, type SkillCatalogItem } from '../api/client';
 import { t, tf } from '../i18n';
 import { Button } from '../components/ui/Button';
-import { EmptyState } from '../components/automations/shared';
+import { EmptyState, StatusBadge } from '../components/automations/shared';
 import { PageHeader } from '../components/ui/PageHeader';
 import { TabShell } from '../components/layout/TabShell';
-import { StatusBadge } from '../components/automations/shared';
 import { pushToast } from '../state/toast';
 
 type SourceFilter = 'all' | 'system' | 'runtime';

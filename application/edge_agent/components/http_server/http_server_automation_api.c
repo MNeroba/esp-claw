@@ -15,6 +15,7 @@
 
 #include "cap_scheduler.h"
 #include "claw_automation.h"
+#include "claw_session_mgr.h"
 #include "esp_log.h"
 
 static const char *TAG = "http_automation_api";
@@ -24,6 +25,23 @@ static const char *TAG = "http_automation_api";
 static esp_err_t automation_send_json(httpd_req_t *req, cJSON *root)
 {
     return http_server_send_json_response(req, root);
+}
+
+/* Web Chat drafts are owned by the core session id. The public catalog id is
+ * what the browser knows, so resolve it before listing or acting on a draft. */
+static void automation_draft_owner(const char *session, char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    strlcpy(out, "web", out_size);
+    if (!session || !session[0]) return;
+    claw_session_info_t *info = calloc(1, sizeof(*info));
+    if (info && claw_session_mgr_catalog_get(session, info) == ESP_OK &&
+            info->session_id[0]) {
+        strlcpy(out, info->session_id, out_size);
+    } else {
+        strlcpy(out, session, out_size);
+    }
+    free(info);
 }
 
 static esp_err_t automation_error(httpd_req_t *req, httpd_err_code_t code, const char *message)
@@ -520,9 +538,11 @@ static esp_err_t automation_drafts_handler(httpd_req_t *req)
     }
     char *json = NULL;
     char session[80] = {0};
+    char owner[160];
 
     (void)http_server_query_get(req, "session", session, sizeof(session));
-    esp_err_t err = claw_automation_list_drafts_json(session[0] ? session : "web", &json);
+    automation_draft_owner(session, owner, sizeof(owner));
+    esp_err_t err = claw_automation_list_drafts_json(owner, &json);
 
     if (err != ESP_OK) {
         return automation_error(req, HTTPD_500_INTERNAL_SERVER_ERROR,
@@ -606,8 +626,9 @@ static esp_err_t automation_draft_action_handler(httpd_req_t *req)
     char created[CLAW_AUTOMATION_ID_LEN] = {0};
 
     const char *session = cJSON_GetStringValue(cJSON_GetObjectItem(root, "session"));
-    const char *owner = session && session[0] ? session : "web";
+    char owner[160];
 
+    automation_draft_owner(session, owner, sizeof(owner));
     if (id && action && strcmp(action, "confirm") == 0) {
         err = claw_automation_confirm_draft(id, owner, created, sizeof(created));
     } else if (id && action && strcmp(action, "cancel") == 0) {

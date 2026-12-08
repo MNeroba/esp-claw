@@ -52,7 +52,7 @@ import {
   taskMatchesState,
   type TaskStateFilter,
 } from '../../utils/automations';
-import { formatCount, formatDuration } from '../../utils/format';
+import { formatDuration } from '../../utils/format';
 import { markDirty } from '../../state/dirty';
 import { pushToast } from '../../state/toast';
 import { Banner } from '../ui/Banner';

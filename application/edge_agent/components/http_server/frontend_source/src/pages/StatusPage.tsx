@@ -368,7 +368,7 @@ export const StatusPage: Component<{ onRestartRequest: () => void }> = (props) =
     if (system?.status === 'warning') {
       list.push(tf('statusWarningSystemPartition', { percent: formatPercent(system.used_percent) }));
     }
-    if (llm()?.last_error || llm()?.last_request_status === 'error') {
+    if (llm()?.last_request_status === 'error') {
       list.push(tr('statusWarningLlm'));
     }
     for (const service of services()) {

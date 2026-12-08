@@ -1,15 +1,11 @@
 import { DropdownMenu } from '@kobalte/core/dropdown-menu';
 import {
-  Copy,
   LoaderCircle,
   MessageSquare,
   MoreHorizontal,
   PanelLeft,
   Plus,
   Search,
-  SendHorizontal,
-  Square,
-  X,
 } from 'lucide-solid';
 import {
   For,
@@ -92,7 +88,6 @@ export const WebImPage: Component = () => {
   const [saving, setSaving] = createSignal(false);
   const [uploading, setUploading] = createSignal(false);
   const [newMessages, setNewMessages] = createSignal(false);
-  const [markdown, setMarkdown] = createSignal(false);
   const [drafts, setDrafts] = createSignal<AutomationDraft[]>([]);
   const [draftBusyId, setDraftBusyId] = createSignal<string | null>(null);
   const [draftFeedback, setDraftFeedback] = createSignal<Record<string, DraftFeedback>>({});
@@ -457,7 +452,7 @@ export const WebImPage: Component = () => {
       if (draftResultTimer !== undefined) window.clearTimeout(draftResultTimer);
       document.removeEventListener('visibilitychange', onVisibility);
     });
-    void loadMarkdownRuntime().then(() => setMarkdown(true)).catch(() => undefined);
+    void loadMarkdownRuntime().catch(() => undefined);
   });
 
   // Drafts are owned by the current session; switching conversations must not

@@ -17,7 +17,7 @@ limitations listed at the end. This file is the durable context for the Web UI
 - System Status starts with actionable warnings and a compact KPI board; restart
   moved to the additional-actions menu.
 - Skills has a real read-only catalog backed by the device skill registry.
-- Bundle is 204 997 B gzip (target ≤ 220 KiB); firmware is 3 290 800 B.
+- Bundle is 205 008 B gzip (target ≤ 220 KiB); firmware is 3 290 928 B.
 
 ## Baseline
 
@@ -194,7 +194,7 @@ Baseline defects found:
   request runs. Existing status snapshot polling is unchanged.
 - Only the current Web Chat session's drafts and progress are polled; history is
   paginated and merged, not reloaded from scratch.
-- Bundle 204 997 B gzip, within the 220 KiB target. Firmware 3 290 800 B.
+- Bundle 205 008 B gzip, within the 220 KiB target. Firmware 3 290 928 B.
 
 ## Stage J — checks and artifacts
 
@@ -238,14 +238,14 @@ verification; the images document the checked state.
 
 | Resource | Baseline | Final | Δ |
 | --- | ---: | ---: | ---: |
-| Firmware | 3 269 728 B | 3 290 800 B | +21 072 B |
-| Frontend gzip | 189 592 B | 204 997 B | +15 405 B |
-| Internal RAM free | 174 539 B | 174 531 B | −8 B |
-| Internal RAM min free | — | 166 683 B | — |
-| PSRAM free | 4 757 052 B | 4 740 668 B | −16 384 B |
+| Firmware | 3 269 728 B | 3 290 928 B | +21 200 B |
+| Frontend gzip | 189 592 B | 205 008 B | +15 416 B |
+| Internal RAM free | 174 539 B | 173 931 B | −608 B |
+| Internal RAM min free | — | 166 691 B | — |
+| PSRAM free | 4 757 052 B | 4 678 216 B | −78 836 B |
 | Largest PSRAM block | 4 757 052 B | 4 587 520 B | — |
 | DATA free | 2 809 856 B | 2 723 840 B | −86 016 B (targeted chat test history) |
-| FreeRTOS tasks | ~22 | 22 | 0 new permanent tasks |
+| FreeRTOS tasks | ~22 | 23 | 0 new permanent tasks |
 
 ## Known limitations
 

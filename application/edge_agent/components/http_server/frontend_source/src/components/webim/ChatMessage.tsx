@@ -1,5 +1,5 @@
 import { Copy, CornerDownRight, RotateCcw } from 'lucide-solid';
-import { Show, type Component } from 'solid-js';
+import { Show, type Component, type JSX } from 'solid-js';
 
 import type { WebImMessage } from '../../api/client';
 import { t } from '../../i18n';
@@ -28,7 +28,7 @@ const IconButton: Component<{
   label: string;
   disabled?: boolean;
   onClick: () => void;
-  children: any;
+  children: JSX.Element;
 }> = (props) => (
   <button
     type="button"

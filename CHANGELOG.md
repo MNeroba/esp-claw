@@ -24,7 +24,7 @@
   Modules remain separate.
 * Accessibility: modal focus trap, initial/restore focus, Escape and
   `aria-labelledby`; shared unsaved-change confirmation.
-* Bundle 204 997 B gzip; firmware 3 290 800 B; no new permanent task, no DATA
+* Bundle 205 008 B gzip; firmware 3 290 928 B; no new permanent task, no DATA
   format and no NVS/partition-table change.
 
 ### Web UI 2.0 — Stage A: truthful automation data
