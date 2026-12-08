@@ -5,7 +5,8 @@ Build audited: `Dec  8 2026 17:25:14`, commit `585f57c4` plus the FATFS changes
 in this document (`git_dirty: true`), app partition only.
 Filesystem: DATA `storage` partition, `0xcaa000`, size `0x300000` (3 MiB),
 FAT12 over ESP-IDF Wear Levelling, 4096-byte sectors/clusters.
-Final combined image after these changes: 3 299 856 B; frontend 210 966 B gzip.
+Final combined image after later memory-optimization changes: 3 303 136 B;
+frontend 211 624 B gzip.
 
 ## 1. Backup before any filesystem work
 
@@ -34,10 +35,15 @@ directly on the raw partition is invalid because Wear Levelling remaps sectors.
 
 `/api/files?path=/automations/state` on the device returns:
 
-- 129 entries total;
-- 128 entries with `invalid_name: true`;
-- 1 valid file: `at_1796723352000_000.json`, 145 B;
-- `invalid_count: 128`, `inaccessible_count: 0`.
+- 1 valid accessible entry: `at_1796723352000_000.json`, 145 B;
+- `invalid_count: 128`, `inaccessible_count: 0`;
+- a compact `problem` descriptor, not 128 entry objects.
+
+The default JSON response is 376 bytes. The pre-optimization response was
+24 305 bytes with 128 invalid objects. Details are now loaded from
+`/api/files/problems?path=/automations/state&offset=0&limit=20` (maximum 50),
+with `name_hex`, `encoding_lossy`, `stat_ok`, `stat_errno`, `stat_is_dir`,
+`stat_size`, `error`, `total`, `offset`, `limit` and `has_more`.
 
 With the previous `CONFIG_FATFS_API_ENCODING_ANSI_OEM` build the raw `d_name`
 bytes were returned (before the UTF-8 switch):
@@ -162,10 +168,12 @@ The Files page shows a localized warning and total count:
 
 > Некорректных или повреждённых записей: 128
 
-Invalid rows are hidden behind “Показать повреждённые записи” by default, but are
-still represented by the API. When expanded they show no Folder/File type, no
-size, no Open/Download/Delete — only the warning, the lossy-encoding note and a
-disabled-actions label. The valid state file remains downloadable.
+Invalid rows are hidden behind “Показать повреждённые записи” by default; the
+first 20 come from the paginated problem endpoint, with “Load more damaged
+entries”. They show no Folder/File type, no size, no Open/Download/Delete — only
+the warning, the lossy-encoding note and a disabled-actions label. The valid
+state file remains downloadable; normal directories use the separate 100/200
+pagination path.
 
 Screenshots:
 

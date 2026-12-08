@@ -207,8 +207,8 @@ formatted.
 ## 5. Resource result
 
 Final combined image: **3 303 136 B** firmware, **211 624 B** frontend gzip.
-After the final restart: internal RAM free **174 351 B**, minimum free
-**165 191 B**, PSRAM free **4 733 056 B**, DATA free **2 646 016 B**.
+After the final restart: internal RAM free **174 387 B**, minimum free
+**165 191 B**, PSRAM free **4 731 752 B**, DATA free **2 646 016 B**.
 The main-task stack increase costs about 2 KiB; the minimum is about 1.1 KiB
 below the pre-change measurement, while the FATFS listing path no longer
 allocates 128 objects for the damaged state directory.
