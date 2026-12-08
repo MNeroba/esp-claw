@@ -1,0 +1,4 @@
+# Instruction copy in PSRAM, rodata in Flash.
+# CONFIG_SPIRAM_XIP_FROM_PSRAM is not set
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+# CONFIG_SPIRAM_RODATA is not set

@@ -1240,6 +1240,11 @@ static cJSON *boot_diag_json(const http_server_diag_boot_t *boot)
     cJSON_AddNumberToObject(out, "free_internal_bytes", boot->free_internal);
     cJSON_AddNumberToObject(out, "minimum_internal_bytes", boot->minimum_internal);
     cJSON_AddNumberToObject(out, "free_psram_bytes", boot->free_psram);
+    cJSON_AddNumberToObject(out, "minimum_psram_bytes", boot->minimum_psram);
+    cJSON_AddNumberToObject(out, "largest_internal_bytes", boot->largest_internal);
+    cJSON_AddNumberToObject(out, "largest_psram_bytes", boot->largest_psram);
+    cJSON_AddNumberToObject(out, "free_dma_bytes", boot->free_dma);
+    cJSON_AddNumberToObject(out, "largest_dma_bytes", boot->largest_dma);
     cJSON_AddNumberToObject(out, "uptime_ms", boot->uptime_ms);
     cJSON_AddNumberToObject(out, "reset_reason", boot->reset_reason);
     return out;
@@ -1474,6 +1479,33 @@ static esp_err_t profiling_delete_handler(httpd_req_t *req)
     return http_server_send_json_response(req, root);
 }
 
+
+/* Authenticated, side-effect-free allocator hook test. A request far larger
+ * than Internal RAM must be rejected without touching user data or tasks. */
+static esp_err_t oom_test_handler(httpd_req_t *req)
+{
+    if (!http_server_auth_require(req)) return ESP_OK;
+    http_server_runtime_diag_t before, after;
+    http_server_runtime_diag_snapshot(&before);
+    size_t requested = 64U * 1024U * 1024U;
+    void *probe = heap_caps_malloc(requested, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    bool allocated = probe != NULL;
+    free(probe);
+    http_server_runtime_diag_snapshot(&after);
+
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return httpd_resp_send_500(req);
+    cJSON_AddNumberToObject(root, "requested_bytes", requested);
+    cJSON_AddBoolToObject(root, "allocated", allocated);
+    cJSON_AddNumberToObject(root, "failures_before", before.current.alloc_failures);
+    cJSON_AddNumberToObject(root, "failures_after", after.current.alloc_failures);
+    cJSON_AddNumberToObject(root, "last_size", after.current.last_alloc_size);
+    cJSON_AddNumberToObject(root, "last_caps", after.current.last_alloc_caps);
+    cJSON_AddNumberToObject(root, "largest_internal", after.current.largest_internal);
+    cJSON_AddNumberToObject(root, "free_dma", after.current.free_dma);
+    return http_server_send_json_response(req, root);
+}
+
 esp_err_t http_server_register_status_routes(httpd_handle_t server)
 {
     const httpd_uri_t handlers[] = {
@@ -1482,6 +1514,7 @@ esp_err_t http_server_register_status_routes(httpd_handle_t server)
         { .uri = "/api/diagnostics/profiling", .method = HTTP_GET, .handler = profiling_get_handler },
         { .uri = "/api/diagnostics/profiling", .method = HTTP_POST, .handler = profiling_post_handler },
         { .uri = "/api/diagnostics/profiling", .method = HTTP_DELETE, .handler = profiling_delete_handler },
+        { .uri = "/api/diagnostics/oom-test", .method = HTTP_POST, .handler = oom_test_handler },
     };
 
     for (size_t i = 0; i < sizeof(handlers) / sizeof(handlers[0]); i++) {

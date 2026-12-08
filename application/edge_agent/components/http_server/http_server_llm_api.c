@@ -1099,7 +1099,7 @@ static esp_err_t llm_test_post_handler(httpd_req_t *req)
 
     job = calloc(1, sizeof(*job));
     if (!job) {
-        http_server_runtime_diag_note_alloc_failure(sizeof(*job), 0, 0x4c4c4d54u); /* LLMT */
+        http_server_runtime_diag_note_alloc_tag(0x4c4c4d54u); /* LLMT */
     }
     if (job) {
         job->snapshot = calloc(1, sizeof(*job->snapshot));

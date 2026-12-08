@@ -64,7 +64,7 @@ esp_err_t http_server_send_json_response(httpd_req_t *req, cJSON *root)
         payload = heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         large = true;
         if (!payload) {
-            http_server_runtime_diag_note_alloc_failure(capacity, MALLOC_CAP_SPIRAM, 0x4a534f4eu);
+            http_server_runtime_diag_note_alloc_tag(0x4a534f4eu);
             cJSON_Delete(root);
             httpd_resp_send_500(req);
             return ESP_ERR_NO_MEM;
@@ -98,7 +98,7 @@ esp_err_t http_server_parse_json_body(httpd_req_t *req, cJSON **out_root)
 
     char *body = calloc(1, req->content_len + 1);
     if (!body) {
-        http_server_runtime_diag_note_alloc_failure((size_t)req->content_len + 1, 0, 0x50415253u); /* PARS */
+        http_server_runtime_diag_note_alloc_tag(0x50415253u); /* PARS */
         return ESP_ERR_NO_MEM;
     }
 

@@ -20,12 +20,19 @@ static void fill_live_counters(http_server_diag_boot_t *out)
     out->free_internal = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     out->minimum_internal = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
     out->free_psram = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    out->minimum_psram = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
+    out->largest_internal = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    out->largest_psram = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    out->free_dma = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_DMA);
+    out->largest_dma = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
     out->uptime_ms = (uint32_t)(esp_timer_get_time() / 1000);
     out->reset_reason = (uint32_t)esp_reset_reason();
 }
 
 void http_server_diag_boot(void)
 {
+    http_server_diag_boot_t live = {0};
+    fill_live_counters(&live);
     taskENTER_CRITICAL(&s_diag_lock);
     if (s_diag.magic == HTTP_SERVER_DIAG_MAGIC) {
         s_diag.previous = s_diag.current;
@@ -34,13 +41,14 @@ void http_server_diag_boot(void)
         memset(&s_diag, 0, sizeof(s_diag));
         s_diag.magic = HTTP_SERVER_DIAG_MAGIC;
     }
-    memset(&s_diag.current, 0, sizeof(s_diag.current));
-    fill_live_counters(&s_diag.current);
+    s_diag.current = live;
     taskEXIT_CRITICAL(&s_diag_lock);
 }
 
 void http_server_runtime_diag_mark(uint32_t stage, uint32_t detail)
 {
+    http_server_diag_boot_t live = {0};
+    fill_live_counters(&live);
     taskENTER_CRITICAL(&s_diag_lock);
     if (s_diag.magic != HTTP_SERVER_DIAG_MAGIC) {
         memset(&s_diag, 0, sizeof(s_diag));
@@ -49,7 +57,16 @@ void http_server_runtime_diag_mark(uint32_t stage, uint32_t detail)
     s_diag.current.sequence++;
     s_diag.current.stage = stage;
     s_diag.current.detail = detail;
-    fill_live_counters(&s_diag.current);
+    s_diag.current.free_internal = live.free_internal;
+    s_diag.current.minimum_internal = live.minimum_internal;
+    s_diag.current.free_psram = live.free_psram;
+    s_diag.current.minimum_psram = live.minimum_psram;
+    s_diag.current.largest_internal = live.largest_internal;
+    s_diag.current.largest_psram = live.largest_psram;
+    s_diag.current.free_dma = live.free_dma;
+    s_diag.current.largest_dma = live.largest_dma;
+    s_diag.current.uptime_ms = live.uptime_ms;
+    s_diag.current.reset_reason = live.reset_reason;
     taskEXIT_CRITICAL(&s_diag_lock);
 }
 
@@ -60,6 +77,12 @@ IRAM_ATTR void http_server_runtime_diag_note_alloc_failure(size_t size, uint32_t
     __atomic_store_n(&s_diag.current.last_alloc_size,
                      (uint32_t)(size > UINT32_MAX ? UINT32_MAX : size), __ATOMIC_RELAXED);
     __atomic_store_n(&s_diag.current.last_alloc_caps, caps, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_diag.current.last_alloc_tag, tag, __ATOMIC_RELAXED);
+}
+
+void http_server_runtime_diag_note_alloc_tag(uint32_t tag)
+{
+    if (s_diag.magic != HTTP_SERVER_DIAG_MAGIC) return;
     __atomic_store_n(&s_diag.current.last_alloc_tag, tag, __ATOMIC_RELAXED);
 }
 

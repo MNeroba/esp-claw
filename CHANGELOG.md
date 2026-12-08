@@ -2,6 +2,28 @@
 
 ## 2026-12-08
 
+### Phase 3 — XIP experiment, context budget and admission
+
+* Fixed XIP experiment configs by unsetting `CONFIG_SPIRAM_XIP_FROM_PSRAM` (it
+  selects both FETCH_INSTRUCTIONS and RODATA). A/B/C were built in separate
+  build dirs; final `config/sdkconfig.h` and linker sections verified. B/C were
+  not flashed because cache-disabled FATFS/NVS compatibility is unverified.
+* Added pre-serialization context budget from system/history/tools/media and
+  actual free/largest heap; no history deletion, no silent truncation.
+* Skipped `raw_message_json` for plain final text when no tool call/reasoning
+  is present; tool/reasoning replay preserved. PSRAM buffer growth now uses
+  `heap_caps_realloc` once already in PSRAM.
+* Added recursive heavy-operation reservation shared by runtime LLM/Vision and
+  Files listing/problems; diagnostics fail fast, production waits bounded, and
+  cancel releases.
+* Moved heap statistics out of the RTC critical section, removed double failure
+  counting, added minimum PSRAM/largest Internal/PSRAM/DMA fields, and added an
+  authenticated controlled OOM test endpoint.
+* Fresh-boot mock measurements: 128 KiB PSRAM min 4 137 704 B, 256 KiB
+  3 608 216 B, 400 KiB 3 316 672 B, 600 KiB explicit 512 KiB error. Controlled
+  OOM counted once without panic.
+* Final firmware 3 306 624 B; before/after SHA-256: 56 files unchanged.
+
 ### LLM and Vision memory optimization
 
 * Removed the LLM diagnostics software timer (and its raw job-pointer callback);

@@ -240,11 +240,34 @@ static esp_err_t parse_chat_response(const char *body,
 
     add_usage_metrics(root, out_response);
 
-    out_response->raw_message_json = cJSON_PrintUnformatted(message);
-    if (!out_response->raw_message_json) {
-        cJSON_Delete(root);
-        *out_error_message = dup_printf("Out of memory copying LLM raw message");
-        return ESP_ERR_NO_MEM;
+    /* Raw assistant JSON is needed only when the next loop must replay tool
+     * calls, provider reasoning, or a legacy function call. A plain final text
+     * answer is persisted from `text`; keeping a second full-size JSON copy for
+     * it roughly doubles the response peak. */
+    {
+        cJSON *tool_calls_probe = cJSON_GetObjectItem(message, "tool_calls");
+        cJSON *reasoning_probe = cJSON_GetObjectItem(message, "reasoning_content");
+        cJSON *reasoning_alt = cJSON_GetObjectItem(message, "reasoning");
+        cJSON *reasoning_details = cJSON_GetObjectItem(message, "reasoning_details");
+        cJSON *thinking = cJSON_GetObjectItem(message, "thinking");
+        cJSON *legacy_call = cJSON_GetObjectItem(message, "function_call");
+        bool keep_raw = (tool_calls_probe && cJSON_IsArray(tool_calls_probe) &&
+                         cJSON_GetArraySize(tool_calls_probe) > 0) ||
+                        (reasoning_probe && cJSON_IsString(reasoning_probe) &&
+                         reasoning_probe->valuestring && reasoning_probe->valuestring[0]) ||
+                        (reasoning_alt && cJSON_IsString(reasoning_alt) &&
+                         reasoning_alt->valuestring && reasoning_alt->valuestring[0]) ||
+                        (reasoning_details && !cJSON_IsNull(reasoning_details)) ||
+                        (thinking && !cJSON_IsNull(thinking)) ||
+                        (legacy_call && cJSON_IsObject(legacy_call));
+        if (keep_raw) {
+            out_response->raw_message_json = cJSON_PrintUnformatted(message);
+            if (!out_response->raw_message_json) {
+                cJSON_Delete(root);
+                *out_error_message = dup_printf("Out of memory copying LLM raw message");
+                return ESP_ERR_NO_MEM;
+            }
+        }
     }
 
     content = cJSON_GetObjectItem(message, "content");

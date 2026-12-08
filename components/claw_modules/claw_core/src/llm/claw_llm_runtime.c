@@ -6,6 +6,7 @@
 #include "llm/claw_llm_runtime.h"
 
 #include "llm/claw_llm_profile.h"
+#include "llm/claw_llm_reservation.h"
 #include "llm/claw_llm_diag.h"
 
 #include <stdlib.h>
@@ -429,7 +430,83 @@ esp_err_t claw_llm_runtime_init(claw_llm_runtime_t **out_runtime,
     return ESP_OK;
 }
 
-esp_err_t claw_llm_runtime_chat(claw_llm_runtime_t *runtime,
+
+#define CLAW_LLM_CONTEXT_MAX_BYTES (4U * 1024U * 1024U)
+#define CLAW_LLM_CONTEXT_HEADROOM (192U * 1024U)
+#define CLAW_LLM_CONTEXT_LARGEST_HEADROOM (128U * 1024U)
+
+static size_t size_add_sat(size_t a, size_t b)
+{
+    return a > SIZE_MAX - b ? SIZE_MAX : a + b;
+}
+
+/* Upper-bound estimate of the JSON tree that cJSON will allocate for the
+ * request. It is deliberately cheap and does not serialize anything. */
+static size_t cjson_estimate(const cJSON *item, unsigned depth)
+{
+    size_t total = 16;
+    if (!item || depth > 16) return total;
+    if (cJSON_IsString(item) || cJSON_IsRaw(item)) {
+        return size_add_sat(total, item->valuestring ? strlen(item->valuestring) + 8 : 8);
+    }
+    if (cJSON_IsNumber(item)) return 32;
+    if (cJSON_IsBool(item) || cJSON_IsNull(item)) return 12;
+    for (const cJSON *child = item->child; child; child = child->next) {
+        total = size_add_sat(total, cjson_estimate(child, depth + 1));
+        if (total == SIZE_MAX) break;
+    }
+    return total;
+}
+
+static size_t estimate_text_request(const claw_llm_chat_request_t *request)
+{
+    size_t total = 2048; /* envelope, model, role and usage fields */
+    total = size_add_sat(total, request->system_prompt ? strlen(request->system_prompt) : 0);
+    total = size_add_sat(total, request->tools_json ? strlen(request->tools_json) : 0);
+    total = size_add_sat(total, cjson_estimate(request->messages, 0));
+    return total;
+}
+
+static size_t estimate_media_request(const claw_llm_runtime_t *runtime,
+                                     const claw_llm_media_request_t *request)
+{
+    size_t total = 2048;
+    total = size_add_sat(total, request->system_prompt ? strlen(request->system_prompt) : 0);
+    total = size_add_sat(total, request->user_prompt ? strlen(request->user_prompt) : 0);
+    for (size_t i = 0; i < request->media_count; i++) {
+        const claw_media_asset_t *asset = &request->media[i];
+        size_t raw = asset->byte_count;
+        if (!raw && asset->path) raw = runtime->config.image_max_bytes;
+        size_t encoded = raw > (SIZE_MAX - 2) ? SIZE_MAX : ((raw + 2) / 3) * 4;
+        total = size_add_sat(total, size_add_sat(encoded, 256));
+    }
+    return total;
+}
+
+static esp_err_t check_context_budget(size_t estimated, char **out_error_message)
+{
+    if (estimated > CLAW_LLM_CONTEXT_MAX_BYTES) {
+        if (out_error_message) *out_error_message = strdup("LLM context exceeds the 4 MiB limit");
+        return ESP_ERR_INVALID_SIZE;
+    }
+    size_t free_bytes = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    if (!free_bytes) {
+        free_bytes = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    size_t required = size_add_sat(size_add_sat(estimated, estimated), CLAW_LLM_CONTEXT_HEADROOM);
+    if (required > free_bytes ||
+            size_add_sat(estimated, CLAW_LLM_CONTEXT_LARGEST_HEADROOM) > largest) {
+        if (out_error_message) {
+            *out_error_message = strdup("LLM context does not fit the available memory budget");
+        }
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t claw_llm_runtime_chat_impl(claw_llm_runtime_t *runtime,
                                 const claw_llm_chat_request_t *request,
                                 claw_llm_response_t *out_response,
                                 char **out_error_message)
@@ -453,6 +530,8 @@ esp_err_t claw_llm_runtime_chat(claw_llm_runtime_t *runtime,
     }
 
     scope = request_scope(request->scope);
+    err = check_context_budget(estimate_text_request(request), out_error_message);
+    if (err != ESP_OK) return err;
     claw_llm_diag_checkpoint(40, request->messages ? (uint32_t)cJSON_GetArraySize(request->messages) : 0);
     deadline_us = request_deadline_us(runtime->config.timeout_ms);
     diagnostics_mark_running(scope);
@@ -513,7 +592,7 @@ esp_err_t claw_llm_runtime_chat(claw_llm_runtime_t *runtime,
     return err;
 }
 
-esp_err_t claw_llm_runtime_infer_media(claw_llm_runtime_t *runtime,
+static esp_err_t claw_llm_runtime_infer_media_impl(claw_llm_runtime_t *runtime,
                                        const claw_llm_media_request_t *request,
                                        char **out_text,
                                        char **out_error_message)
@@ -535,6 +614,8 @@ esp_err_t claw_llm_runtime_infer_media(claw_llm_runtime_t *runtime,
     }
 
     scope = request_scope(request->scope);
+    err = check_context_budget(estimate_media_request(runtime, request), out_error_message);
+    if (err != ESP_OK) return err;
     claw_llm_diag_checkpoint(46, 0);
     deadline_us = request_deadline_us(runtime->config.timeout_ms);
     diagnostics_mark_running(scope);
@@ -609,4 +690,43 @@ void claw_llm_response_free(claw_llm_response_t *response)
     }
     free(response->tool_calls);
     memset(response, 0, sizeof(*response));
+}
+
+
+static esp_err_t reserve_for_request(claw_llm_scope_t scope, char **out_error_message)
+{
+    uint32_t timeout_ms = scope == CLAW_LLM_SCOPE_DIAGNOSTIC ? 0U : 2000U;
+    esp_err_t err = claw_llm_heavy_acquire(timeout_ms);
+    if (err != ESP_OK && out_error_message) {
+        *out_error_message = strdup(err == ESP_ERR_TIMEOUT
+            ? "Another memory-heavy operation is active"
+            : "Could not reserve memory for the LLM request");
+    }
+    return err;
+}
+
+esp_err_t claw_llm_runtime_chat(claw_llm_runtime_t *runtime,
+                                const claw_llm_chat_request_t *request,
+                                claw_llm_response_t *out_response,
+                                char **out_error_message)
+{
+    esp_err_t err = reserve_for_request(request ? request->scope : CLAW_LLM_SCOPE_PRODUCTION,
+                                        out_error_message);
+    if (err != ESP_OK) return err;
+    err = claw_llm_runtime_chat_impl(runtime, request, out_response, out_error_message);
+    claw_llm_heavy_release();
+    return err;
+}
+
+esp_err_t claw_llm_runtime_infer_media(claw_llm_runtime_t *runtime,
+                                       const claw_llm_media_request_t *request,
+                                       char **out_text,
+                                       char **out_error_message)
+{
+    esp_err_t err = reserve_for_request(request ? request->scope : CLAW_LLM_SCOPE_PRODUCTION,
+                                        out_error_message);
+    if (err != ESP_OK) return err;
+    err = claw_llm_runtime_infer_media_impl(runtime, request, out_text, out_error_message);
+    claw_llm_heavy_release();
+    return err;
 }

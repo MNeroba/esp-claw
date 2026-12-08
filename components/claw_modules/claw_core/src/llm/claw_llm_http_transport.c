@@ -224,6 +224,11 @@ static char *response_buffer_grow(char *old, size_t old_cap, size_t new_cap)
     if (new_cap <= CLAW_LLM_HTTP_PSRAM_THRESHOLD) {
         return realloc(old, new_cap);
     }
+    if (old && old_cap > CLAW_LLM_HTTP_PSRAM_THRESHOLD) {
+        /* Already in PSRAM: realloc can extend/move without a second explicit
+         * full-size allocation from this layer. */
+        return heap_caps_realloc(old, new_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
     char *next = heap_caps_malloc(new_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!next) return NULL;
     if (old && old_cap) memcpy(next, old, old_cap);

@@ -208,7 +208,7 @@ formatted.
 
 ## 5. Resource result
 
-Final combined image: **3 304 080 B** firmware, **211 624 B** frontend gzip.
+Final combined image: **3 306 624 B** firmware, **211 624 B** frontend gzip.
 After final boot: internal RAM free **174 251 B**, minimum free
 **164 867 B**, PSRAM free **4 612 556 B**, minimum **4 543 180 B**, DATA free
 **2 646 016 B**.
@@ -365,7 +365,7 @@ images were **not** executed; no production session was created.
 
 ### Resource result
 
-Final image: **3 304 080 B** firmware, **211 624 B** frontend gzip.
+Final image: **3 306 624 B** firmware, **211 624 B** frontend gzip.
 After the peak tests: internal free **174 543 B**, minimum **161 099 B**,
 largest **90 112 B**; PSRAM free **4 666 576 B**, minimum **3 330 464 B**,
 largest **4 587 520 B**; DATA free **2 646 016 B**. The minimum PSRAM includes
@@ -385,3 +385,193 @@ Before phase-2 tests a fresh logical manifest was taken (56 accessible files,
 `7e1cf620…`, `soul.md` 1706 B, `user.md` 2299 B. No test session or user chat
 history was created by the diagnostic tests. The prepared recovery image was
 not flashed.
+
+## 8. Phase 3 — XIP, context budget, admission and diagnostics (baseline `ac422785`)
+
+### XIP experiment
+
+The previous override failed because `CONFIG_SPIRAM_XIP_FROM_PSRAM=y` is a
+Kconfig helper that selects **both** `SPIRAM_FETCH_INSTRUCTIONS` and
+`SPIRAM_RODATA`. Overriding only the two child options was immediately undone.
+
+The corrected method is a separate SDKCONFIG and build directory; reproducible
+fragments and commands are in
+[`docs/development/xip-experiments/`](xip-experiments/README.md).
+
+```bash
+idf.py -B /tmp/xipB -D SDKCONFIG=/tmp/xipB-config build
+idf.py -B /tmp/xipC -D SDKCONFIG=/tmp/xipC-config build
+```
+
+The final `build/config/sdkconfig.h` was checked, not the inputs:
+
+| Config | XIP_FROM_PSRAM | FETCH_INSTRUCTIONS | RODATA | Result |
+| --- | --- | --- | --- | --- |
+| A production | y | y | y | current default |
+| B instructions PSRAM | n | y | n | built |
+| C both Flash | n | n | n | built |
+
+Build results (same source, separate build directories):
+
+| Config | Firmware | `.flash.text` | `.iram0.text` | `.dram0.data` | `.dram0.bss` | `.ext_ram.bss` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 3 306 624 B | 2 327 126 | 119 383 | 27 548 | 46 248 | 25 544 |
+| B | 3 305 712 B | 2 326 926 | 118 995 | 27 408 | 46 232 | 25 544 |
+| C | 3 304 928 B | 2 326 754 | 118 615 | 27 228 | 46 216 | 25 544 |
+
+Linker-reserved instruction ranges are 2 327 126 / 2 326 926 / 2 326 754 B
+for A/B/C; rodata ranges are 831 368 / 831 192 / 831 144 B. The static section
+delta is small; the meaningful difference is the runtime XIP copy into PSRAM.
+
+A is the only runtime-measured configuration:
+
+- registered PSRAM heap 5 172 368 B;
+- PSRAM free 4 666 776 B, largest 4 587 520 B;
+- Internal RAM free 174 523 B, minimum 165 423 B, largest 90 112 B.
+
+B/C were **not flashed**. Their runtime Internal RAM, registered PSRAM heap,
+free PSRAM/largest block and stack behavior were therefore not measured.
+Stack constants are unchanged: main 8 192 B, httpd 12 288 B, llm_test 8 192 B;
+httpd may use a PSRAM stack, but B/C stack compatibility was not exercised. The
+link-reserved ranges suggest up to ~3.16 MiB less PSRAM copy, but this is an
+estimate, not a device measurement. FATFS/NVS/cache-disabled compatibility,
+which is the reason for the warning in the task, remains unverified; production
+default is unchanged.
+
+### Context memory budget
+
+`claw_llm_runtime_chat()` and `claw_llm_runtime_infer_media()` now estimate the
+request **before** the backend serializes it:
+
+- system prompt bytes;
+- messages JSON tree (saturating recursive estimate);
+- tools JSON;
+- inline media bytes and base64 growth;
+- fixed envelope.
+
+The estimate is compared with the actual `heap_caps_get_free_size()` and
+`heap_caps_get_largest_free_block()` for PSRAM (internal fallback), with 192 KiB
+general headroom and 128 KiB largest-block headroom. A request above 4 MiB, or
+one that cannot fit the current heap/largest block, returns a clear error before
+building the full JSON. History is not deleted or truncated; only the request is
+refused.
+
+Normal connection/tool/vision diagnostics still pass with the budget enabled.
+A forced over-budget long history was not created because the HTTP JSON body is
+limited to 32 KiB and no production session was used for this test.
+
+### JSON ownership
+
+The OpenAI-compatible parser now keeps `raw_message_json` only when the next
+iteration truly needs it:
+
+- non-empty `tool_calls`;
+- non-empty provider `reasoning_content`;
+- legacy `function_call`.
+
+A plain final text answer is persisted through its `text` field (the session
+layer already supports a null `message_json` with role/text fallback), so a
+second full-size raw JSON copy is not kept. Tool and vision diagnostics still
+pass; tool messages retain raw JSON for replay.
+
+Measured effect on peak PSRAM with fresh boot per scenario and plain mock text:
+
+| Response | Before raw-copy skip | After | Improvement |
+| ---: | ---: | ---: | ---: |
+| 128 KiB | 3 998 424 B min | 4 137 704 B min | +139 280 B |
+| 256 KiB | 3 329 952 B min | 3 608 216 B min | +278 264 B |
+| 400 KiB | 2 885 648 B min | 3 316 672 B min | +431 024 B |
+| 600 KiB | — | explicit 512 KiB limit error | no truncation |
+
+The 256/400 KiB figures are from separate fresh boots. The 400 KiB case is the
+largest successful mock body; it is above 32K tokens of plain text.
+
+`response_buffer_grow()` now uses `heap_caps_realloc(..., MALLOC_CAP_SPIRAM)`
+once the buffer is already in PSRAM, avoiding an explicit second full-size
+allocation/copy. The internal→PSRAM transition still needs one allocation and
+copy.
+
+### Admission control
+
+A compact recursive mutex in `claw_llm_reservation.c` reserves heavy
+LLM/Vision work atomically:
+
+- diagnostics acquire with a zero timeout; production with a 2 s timeout;
+- same-task nested acquisition increments a refcount (Vision tool call inside a
+  reserved agent loop does not deadlock);
+- release is in the public runtime wrappers, so every success/error/cancel path
+  releases;
+- Files listing/problem handlers acquire the same reservation and return 503
+  `busy` instead of starting a concurrent heavy scan;
+- Stop/Cancel, status, auth and Telegram polling do not acquire it.
+
+Test: a 6 s slow diagnostic held the reservation; `/api/files` returned
+`503 {"error":"busy",...}`. After cancel, the same Files request succeeded and
+the diagnostic reached `cancelled`. No deadlock or panic occurred.
+
+### Runtime diagnostics refinement
+
+- Heap statistics are collected **before** entering the critical section; the
+  lock only updates/copies the snapshot.
+- Failure counters are `__atomic` 32-bit fields; the global callback increments
+  them, while targeted paths only set the tag through
+  `http_server_runtime_diag_note_alloc_tag()`. This removes double accounting.
+- Added `minimum_psram_bytes`, `largest_internal_bytes`, `largest_psram_bytes`,
+  `free_dma_bytes`, `largest_dma_bytes`.
+- `previous` is preserved across restarts; after a restart it showed the prior
+  boot's sequence and minimum PSRAM.
+
+Controlled allocation failure test (authenticated
+`POST /api/diagnostics/oom-test`):
+
+```json
+{"requested_bytes":67108864,"allocated":false,
+ "failures_before":0,"failures_after":1,
+ "last_size":67108864,"last_caps":2052,
+ "largest_internal":90112,"free_dma":166567}
+```
+
+The IRAM callback recorded the request, no panic occurred, and the count was
+incremented exactly once.
+
+### Target measurements
+
+| Scenario | Status | Result |
+| --- | --- | --- |
+| mock 128 KiB | completed | duration 568 ms; PSRAM min 4 137 704 B |
+| mock 256 KiB | completed | duration 1 258 ms; PSRAM min 3 608 216 B |
+| mock 400 KiB | completed | duration 2 087 ms; PSRAM min 3 316 672 B |
+| mock 600 KiB | explicit error | `LLM response exceeds 524288-byte limit` |
+| connection diagnostic | completed | tool/vision also pass |
+| tool round trip | completed | 6 639 ms |
+| vision diagnostic | completed | 3 960 ms |
+| cancel | cancelled | reservation released |
+| controlled OOM | counted | 64 MiB request, no panic |
+
+Internal minimum stayed around 165 KiB; largest Internal block 90 112 B; no
+allocation failures in normal scenarios.
+
+Not executed:
+
+- exact 16K/32K provider token responses;
+- vision images 128/256/512 KiB (only the 96×96 synthetic diagnostic);
+- production Agent Loop with Web UI and Telegram concurrently;
+- production request versus diagnostics with real sessions;
+- production final-persist with null `raw_message_json` (code path supports
+  text fallback, but no production session was used).
+
+### Data safety
+
+Phase-3 before/after manifests: **56 accessible files, 0 changed, 0 added,
+0 missing** by path + SHA-256. `identity.md` 1026 B
+`7e1cf620…`, `soul.md` 1706 B, `user.md` 2299 B. No user session was created.
+The prepared recovery DATA image was not flashed; DATA/NVS/SYSTEM/partition
+table were not changed.
+
+### Resource result
+
+Final production A image: **3 306 624 B** firmware, **211 624 B** frontend gzip.
+After the final restart: Internal RAM free **174 403 B**, minimum **164 959 B**,
+largest **90 112 B**; PSRAM free **4 665 764 B**, minimum **4 543 056 B**,
+largest **4 587 520 B**; DATA free **2 666 496 B**. Production remains
+config A; B/C are experiment artifacts outside the repository.

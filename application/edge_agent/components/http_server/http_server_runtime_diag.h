@@ -41,6 +41,11 @@ typedef struct {
     uint32_t free_internal;
     uint32_t minimum_internal;
     uint32_t free_psram;
+    uint32_t minimum_psram;
+    uint32_t largest_internal;
+    uint32_t largest_psram;
+    uint32_t free_dma;
+    uint32_t largest_dma;
     uint32_t uptime_ms;
     uint32_t reset_reason;
 } http_server_diag_boot_t;
@@ -58,6 +63,8 @@ void http_server_diag_boot(void);
 void http_server_runtime_diag_mark(uint32_t stage, uint32_t detail);
 /** Record a targeted allocation failure; safe from any task context. */
 void http_server_runtime_diag_note_alloc_failure(size_t size, uint32_t caps, uint32_t tag);
+/** Enrich the last failure with a subsystem tag without counting it twice. */
+void http_server_runtime_diag_note_alloc_tag(uint32_t tag);
 /** Register the global heap failure callback. */
 void http_server_diag_register_oom_hook(void);
 /** Copy current and previous boot snapshots. */

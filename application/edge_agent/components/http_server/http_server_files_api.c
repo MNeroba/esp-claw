@@ -5,6 +5,8 @@
  */
 #include "http_server_priv.h"
 
+#include "llm/claw_llm_reservation.h"
+
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -107,7 +109,7 @@ static cJSON *invalid_entry_json(const char *name, bool lossy, const char *stora
     return item;
 }
 
-static esp_err_t files_list_handler(httpd_req_t *req)
+static esp_err_t files_list_handler_impl(httpd_req_t *req)
 {
     if (!http_server_auth_require(req)) return ESP_OK;
     char relative_path[HTTP_SERVER_PATH_MAX] = "/";
@@ -204,7 +206,7 @@ static esp_err_t files_list_handler(httpd_req_t *req)
     return http_server_send_json_response(req, root);
 }
 
-static esp_err_t files_problems_handler(httpd_req_t *req)
+static esp_err_t files_problems_handler_impl(httpd_req_t *req)
 {
     if (!http_server_auth_require(req)) return ESP_OK;
     char relative_path[HTTP_SERVER_PATH_MAX] = "/";
@@ -552,6 +554,31 @@ static esp_err_t files_mkdir_handler(httpd_req_t *req)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store, max-age=0");
     return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
+
+static esp_err_t files_heavy_guard(httpd_req_t *req,
+                                   esp_err_t (*impl)(httpd_req_t *))
+{
+    if (claw_llm_heavy_acquire(0) != ESP_OK) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_sendstr(req,
+            "{\"error\":\"busy\",\"message\":\"A memory-heavy operation is active\"}");
+    }
+    esp_err_t err = impl(req);
+    claw_llm_heavy_release();
+    return err;
+}
+
+static esp_err_t files_list_handler(httpd_req_t *req)
+{
+    return files_heavy_guard(req, files_list_handler_impl);
+}
+
+static esp_err_t files_problems_handler(httpd_req_t *req)
+{
+    return files_heavy_guard(req, files_problems_handler_impl);
 }
 
 esp_err_t http_server_register_files_routes(httpd_handle_t server)
