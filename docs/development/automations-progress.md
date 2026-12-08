@@ -108,7 +108,7 @@ Implemented:
 - Web UI: draft confirmation in Web Chat, capability select, storage/scheduler
   warnings, real delivery status, timezone notes.
 
-Verified on device: build/flash (3 263 104 B), no format on boot, reminder/agent
+Verified on device: build/flash (3 266 384 B), no format on boot, reminder/agent
 success, output cap, duplicate 409, cancel, draft confirm/single-use, cron/time
 validation, capability allowlist, Web UI embedded.
 
@@ -120,3 +120,21 @@ Not verified / known:
   names from an old crash; they are skipped, not deleted.
 - `max_output_tokens=8` legitimately produced an incomplete response and a failed
   execution; larger caps should be used for real tasks.
+
+## Final lifecycle pass (03b8f768)
+
+- Result persisted with `delivery=pending` before send; save failure suppresses
+  delivery; delivery status persisted afterwards.
+- Cancellation races: cancel flag preserved after request submission, timeout
+  drain checked, active slot held until Agent Core completion.
+- Shared deadline/budget across retries; context estimate before each LLM call;
+  `usage_estimated` stored.
+- Per-task tool list is exclusive and re-checked at execution.
+- `agent_task` `on_change` structured contract; unstructured = no change.
+- Definition/instruction/scheduler transaction journal with reconciliation.
+- Misfire `run_once` remains **experimental** (UI label), device regression did not
+  observe a catch-up execution.
+
+Regression checks: reminder success/stored, agent success with `changed=false`
+and delivery skipped for unstructured on_change, cancel -> cancelled, build/flash
+3.26 MB, no DATA format, NVS untouched.

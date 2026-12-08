@@ -774,7 +774,7 @@ export const ru: Dict = {
   automationsPolicyOnError: 'При ошибке',
   automationsPolicyNever: 'Никогда',
   automationsMisfireSkip: 'Пропускать пропущенные запуски',
-  automationsMisfireRunOnce: 'Один запуск после простоя',
+  automationsMisfireRunOnce: 'Один запуск после простоя (экспериментально)',
   automationsEditorCreateTitle: 'Новая автоматизация',
   automationsEditorEditTitle: 'Изменить автоматизацию',
   automationsEditorDuplicateTitle: 'Дублировать автоматизацию',

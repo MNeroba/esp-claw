@@ -791,7 +791,7 @@ export const en = {
   automationsPolicyOnError: 'On error',
   automationsPolicyNever: 'Never',
   automationsMisfireSkip: 'Skip missed runs',
-  automationsMisfireRunOnce: 'Run once after downtime',
+  automationsMisfireRunOnce: 'Run once after downtime (experimental)',
   automationsEditorCreateTitle: 'New automation',
   automationsEditorEditTitle: 'Edit automation',
   automationsEditorDuplicateTitle: 'Duplicate automation',

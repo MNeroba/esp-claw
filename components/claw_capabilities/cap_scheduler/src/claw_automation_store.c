@@ -222,7 +222,7 @@ static esp_err_t read_file_alloc(const char *path, size_t max_size, char **out)
 static esp_err_t ensure_layout(void)
 {
     char path[CLAW_AUTOMATION_PATH_MAX];
-    const char *sub[] = { "defs", "instructions", "state", "history", "drafts" };
+    const char *sub[] = { "defs", "instructions", "state", "history", "drafts", "txn" };
 
     for (size_t i = 0; i < sizeof(sub) / sizeof(sub[0]); i++) {
         path_join(path, sizeof(path), s_automation.root_dir, sub[i]);
@@ -248,7 +248,7 @@ esp_err_t claw_automation_store_init(const char *root_dir)
     }
     err = ensure_layout();
     if (err == ESP_OK) {
-        const char *sub[] = { "defs", "instructions", "state", "drafts", "history" };
+        const char *sub[] = { "defs", "instructions", "state", "drafts", "history", "txn" };
 
         for (size_t i = 0; i < sizeof(sub) / sizeof(sub[0]); i++) {
             char path[CLAW_AUTOMATION_PATH_MAX];
@@ -668,6 +668,96 @@ static void instruction_path(char *dst, size_t size, const char *id)
     strlcat(dst, name, size);
 }
 
+static void txn_path(char *dst, size_t size, const char *id)
+{
+    char name[CLAW_AUTOMATION_ID_LEN + 8];
+
+    snprintf(name, sizeof(name), "%s.json", id);
+    path_join(dst, size, s_automation.root_dir, "txn");
+    strlcat(dst, "/", size);
+    strlcat(dst, name, size);
+}
+
+esp_err_t claw_automation_store_begin_txn(const char *id, cJSON *def,
+                                          const char *instruction)
+{
+    cJSON *root = cJSON_CreateObject();
+    char path[CLAW_AUTOMATION_PATH_MAX];
+    char *json;
+    esp_err_t err;
+
+    if (!root || !id || !def) {
+        cJSON_Delete(root);
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON_AddStringToObject(root, "id", id);
+    cJSON_AddItemToObject(root, "def", cJSON_Duplicate(def, true));
+    cJSON_AddStringToObject(root, "instruction", instruction ? instruction : "");
+    json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!json) {
+        return ESP_ERR_NO_MEM;
+    }
+    txn_path(path, sizeof(path), id);
+    err = write_atomic(path, json, strlen(json));
+    free(json);
+    return err;
+}
+
+esp_err_t claw_automation_store_commit_txn(const char *id)
+{
+    char path[CLAW_AUTOMATION_PATH_MAX];
+
+    txn_path(path, sizeof(path), id);
+    remove(path);
+    return ESP_OK;
+}
+
+esp_err_t claw_automation_store_txn_list_json(char **out_json)
+{
+    char dir[CLAW_AUTOMATION_PATH_MAX];
+    DIR *handle;
+    struct dirent *entry;
+    cJSON *array = cJSON_CreateArray();
+
+    *out_json = NULL;
+    if (!array) {
+        return ESP_ERR_NO_MEM;
+    }
+    path_join(dir, sizeof(dir), s_automation.root_dir, "txn");
+    handle = opendir(dir);
+    if (handle) {
+        while ((entry = readdir(handle)) != NULL) {
+            size_t len = strlen(entry->d_name);
+
+            if (len < 6 || strcmp(entry->d_name + len - 5, ".json") != 0) {
+                continue;
+            }
+            char path[CLAW_AUTOMATION_PATH_MAX];
+            char *json = NULL;
+
+            strlcpy(path, dir, sizeof(path));
+            strlcat(path, "/", sizeof(path));
+            strlcat(path, entry->d_name, sizeof(path));
+            if (read_file_alloc(path, 40000, &json) != ESP_OK) {
+                continue;
+            }
+            cJSON *root = cJSON_Parse(json);
+
+            free(json);
+            if (cJSON_IsObject(root)) {
+                cJSON_AddItemToArray(array, root);
+            } else {
+                cJSON_Delete(root);
+            }
+        }
+        closedir(handle);
+    }
+    *out_json = cJSON_PrintUnformatted(array);
+    cJSON_Delete(array);
+    return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
 esp_err_t claw_automation_store_load_def(const char *id,
                                          claw_automation_def_t *out_def,
                                          char **out_instruction)
@@ -867,6 +957,7 @@ static cJSON *execution_to_json(const claw_automation_execution_t *exec, const c
     cJSON_AddNumberToObject(root, "completion_tokens", exec->completion_tokens);
     cJSON_AddBoolToObject(root, "changed", exec->changed);
     cJSON_AddBoolToObject(root, "notified", exec->notified);
+    cJSON_AddBoolToObject(root, "usage_estimated", exec->usage_estimated);
     cJSON_AddStringToObject(root, "delivery", exec->delivery);
     cJSON_AddStringToObject(root, "summary", exec->summary);
     cJSON_AddStringToObject(root, "error", exec->error);

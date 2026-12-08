@@ -141,6 +141,7 @@ typedef struct {
     uint32_t completion_tokens;
     bool changed;
     bool notified;
+    bool usage_estimated;
     char delivery[16];
     char summary[512];
     char error[192];

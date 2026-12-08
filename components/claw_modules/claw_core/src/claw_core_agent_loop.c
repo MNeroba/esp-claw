@@ -355,6 +355,20 @@ void claw_core_agent_loop_task(void *arg)
                     err = ESP_ERR_INVALID_STATE;
                     goto finish_request;
                 }
+                /* Include a conservative estimate of the next request context
+                 * (system prompt + messages + tool schemas) before spending the
+                 * remaining budget. */
+                uint64_t context_tokens =
+                    (uint64_t)(strlen(system_prompt ? system_prompt : "") / 4) +
+                    (uint64_t)cJSON_GetArraySize(messages) * 128ULL +
+                    (uint64_t)(strlen(tools_json ? tools_json : "") / 4);
+
+                if (context_tokens >= remaining) {
+                    response.view.error_message = claw_utils_string_dup(
+                        "automation context exceeds remaining token budget");
+                    err = ESP_ERR_INVALID_STATE;
+                    goto finish_request;
+                }
                 if (effective_max_output == 0 || effective_max_output > remaining) {
                     effective_max_output = remaining > UINT32_MAX ? UINT32_MAX :
                                            (uint32_t)remaining;

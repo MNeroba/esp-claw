@@ -315,6 +315,22 @@ Device (ESP32-S3 N16R8, `ota_1`):
   cap `last_result` at 512 B and structured data at 1 KiB.
 * Retry policy used only for transient Agent timeouts; no retry for capability
   side effects.
+* Result persistence now writes `delivery=pending` before any send and updates
+  delivery afterwards; an execution that cannot be saved is never delivered.
+* A cancelled Agent request is drained to completion before the active slot is
+  released; unconfirmed requests block the slot and are released only when the
+  core reports no active session.
+* All retry attempts of one automation share a monotonic deadline and the same
+  token budget; the next request's context size is included in the pre-call
+  estimate and estimated usage is exposed as `usage_estimated`.
+* A per-automation tool list is exclusive: when present, the global safe list is
+  not an implicit grant, and the capability is re-checked immediately before
+  execution.
+* `agent_task` with `on_change` receives the structured-result contract; an
+  unstructured answer is treated as no change.
+* Definition + instruction + scheduler updates are journaled as one transaction
+  (`txn/<id>.json`); boot/worker reconciliation rolls a complete transaction
+  forward and re-syncs the scheduler without formatting or discarding data.
 
 ### Device verification of the corrective audit
 
@@ -330,9 +346,10 @@ Device (ESP32-S3 N16R8, `ota_1`):
 * Deterministic `get_system_info` succeeded; `files_list` was rejected by the
   allowlist.
 * Web UI bundle rebuilt and embedded (189 565 B gzip).
-* Misfire `run_once`: code and scheduler downtime counting are present, but the
-  on-device boot test did not produce a `misfire-` execution; treat this path as
-  **experimental/unverified** until it is rechecked.
+* Misfire `run_once`: scheduler downtime counting, a valid-clock gate and an
+  interval catch-up fallback are present, but the on-device boot test still did
+  not produce a catch-up execution. The UI labels the option **experimental**;
+  do not rely on it for critical schedules.
 
 ## Limitations
 

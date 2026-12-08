@@ -78,9 +78,6 @@ static bool automation_cap_authorizer(const char *group_id,
     if (!descriptor || !descriptor->id) {
         return false;
     }
-    if (automation_safe_tool(descriptor->id)) {
-        return true;
-    }
     if (automation_tool_hard_denied(descriptor->id)) {
         ESP_LOGW(TAG, "capability '%s' is hard-denied for autonomous runs",
                  descriptor->id);
@@ -95,28 +92,35 @@ static bool automation_cap_authorizer(const char *group_id,
     claw_automation_def_t *def = calloc(1, sizeof(*def));
     char *instruction = NULL;
     bool allowed = false;
+    bool per_task = false;
 
     if (!def) {
         return false;
     }
     if (claw_automation_store_load_def(session + strlen(prefix), def, &instruction) == ESP_OK) {
-        char list[CLAW_AUTOMATION_TOOLS_LEN];
-        char *save = NULL;
+        per_task = def->tools_csv[0] != '\0';
+        if (per_task) {
+            char list[CLAW_AUTOMATION_TOOLS_LEN];
+            char *save = NULL;
 
-        strlcpy(list, def->tools_csv, sizeof(list));
-        for (char *tool = strtok_r(list, ",", &save); tool;
-                tool = strtok_r(NULL, ",", &save)) {
-            while (*tool == ' ') {
-                tool++;
-            }
-            if (strcmp(tool, descriptor->id) == 0) {
-                allowed = true;
-                break;
+            strlcpy(list, def->tools_csv, sizeof(list));
+            for (char *tool = strtok_r(list, ",", &save); tool;
+                    tool = strtok_r(NULL, ",", &save)) {
+                while (*tool == ' ') {
+                    tool++;
+                }
+                if (strcmp(tool, descriptor->id) == 0) {
+                    allowed = true;
+                    break;
+                }
             }
         }
     }
     free(instruction);
     free(def);
+    if (!per_task && automation_safe_tool(descriptor->id)) {
+        allowed = true;
+    }
     if (!allowed) {
         ESP_LOGW(TAG, "capability '%s' denied for automation session %s",
                  descriptor->id, session);
@@ -151,6 +155,9 @@ static struct {
     uint32_t active_request_id;
     volatile bool cancel_requested;
     bool misfire_checked;
+    bool misfire_running;
+    bool txn_checked;
+    bool slot_blocked;
     uint32_t next_exec_seq;
 } s_run;
 
@@ -170,6 +177,7 @@ static void automation_unlock(void)
 
 static bool automation_storage_available(void);
 static void automation_handle_misfire(void);
+static void automation_reconcile_transactions(void);
 
 static int64_t automation_wall_ms(void)
 {
@@ -465,12 +473,26 @@ static bool update_baseline(const claw_automation_def_t *def,
                             const char *result,
                             int threshold_state)
 {
-    cJSON *state = cJSON_CreateObject();
+    cJSON *state = NULL;
 
     ESP_LOGI(TAG, "baseline update for %s (state=%s)", def->id,
              claw_automation_state_name(exec->state));
+    if (claw_automation_store_load_state(def->id, &state) != ESP_OK ||
+            !cJSON_IsObject(state)) {
+        cJSON_Delete(state);
+        state = cJSON_CreateObject();
+    }
     if (!state) {
         return false;
+    }
+    /* Keep unrelated keys (notably misfire_seen) across baseline updates. */
+    static const char *const replaced[] = {
+        "hash", "summary", "changed", "last_run_ms", "last_execution_id",
+        "above", "last_result", "dedup_key", "data",
+    };
+
+    for (size_t i = 0; i < sizeof(replaced) / sizeof(replaced[0]); i++) {
+        cJSON_DeleteItemFromObjectCaseSensitive(state, replaced[i]);
     }
     cJSON_AddStringToObject(state, "hash", exec->hash);
     cJSON_AddStringToObject(state, "summary", exec->summary);
@@ -589,6 +611,13 @@ static void run_capability(const claw_automation_def_t *def,
         strlcpy(exec->error, "no memory", sizeof(exec->error));
         return;
     }
+    if (!automation_safe_tool(def->capability)) {
+        exec->state = CLAW_AUTOMATION_STATE_FAILED;
+        strlcpy(exec->error, "capability is not allowed at execution time",
+                sizeof(exec->error));
+        free(output);
+        return;
+    }
     automation_lock();
     bool cancelled = s_run.cancel_requested;
     automation_unlock();
@@ -627,7 +656,9 @@ static void run_capability(const claw_automation_def_t *def,
 static void run_agent(const claw_automation_def_t *def,
                       const char *instruction,
                       claw_automation_execution_t *exec,
-                      char **out_result)
+                      char **out_result,
+                      uint32_t timeout_ms,
+                      uint32_t token_budget)
 {
     char session_id[CLAW_SESSION_MGR_ID_SIZE];
 
@@ -665,7 +696,9 @@ static void run_agent(const claw_automation_def_t *def,
                      text);
         }
     }
-    if (def->type == CLAW_AUTOMATION_TYPE_MONITORING) {
+    if (def->type == CLAW_AUTOMATION_TYPE_MONITORING ||
+            (def->type == CLAW_AUTOMATION_TYPE_AGENT_TASK &&
+             def->policy == CLAW_AUTOMATION_POLICY_ON_CHANGE)) {
         size_t used = strlen(prompt);
 
         snprintf(prompt + used, prompt_size - used,
@@ -682,7 +715,7 @@ static void run_agent(const claw_automation_def_t *def,
     input.source_chat_id = def->id;
     input.target_channel = "automation";
     input.target_chat_id = def->id;
-    input.token_budget = def->token_budget;
+    input.token_budget = token_budget;
     input.max_output_tokens = def->max_output_tokens;
     input.max_iterations = def->max_iterations;
     input.max_tool_calls = def->max_tool_calls;
@@ -704,36 +737,50 @@ static void run_agent(const claw_automation_def_t *def,
     exec->request_id = receipt.run_id;
     automation_lock();
     s_run.active_request_id = receipt.run_id;
-    s_run.cancel_requested = false;
+    s_run.slot_blocked = false;
     automation_unlock();
 
     claw_core_response_t response = {0};
-    uint32_t timeout_ms = def->timeout_ms ? def->timeout_ms :
-                          CLAW_AUTOMATION_DEFAULT_TIMEOUT_MS;
+    bool request_confirmed = false;
 
     err = claw_agent_mgr_receive_root_for(receipt.run_id, &response, timeout_ms);
     if (err == ESP_ERR_TIMEOUT) {
         (void)claw_agent_mgr_cancel_root_request(receipt.run_id);
-        claw_core_response_t drained = {0};
+        esp_err_t drain_err = ESP_ERR_TIMEOUT;
 
-        (void)claw_agent_mgr_receive_root_for(receipt.run_id, &drained, 2000);
-        free(drained.text);
-        free(drained.error_message);
-        free(drained.target_channel);
-        free(drained.target_chat_id);
+        for (int attempt = 0; attempt < 10 && drain_err == ESP_ERR_TIMEOUT; attempt++) {
+            claw_core_response_t drained = {0};
+
+            drain_err = claw_agent_mgr_receive_root_for(receipt.run_id, &drained, 2000);
+            free(drained.text);
+            free(drained.error_message);
+            free(drained.target_channel);
+            free(drained.target_chat_id);
+        }
+        if (drain_err == ESP_ERR_TIMEOUT) {
+            exec->state = CLAW_AUTOMATION_STATE_FAILED;
+            strlcpy(exec->error, "agent request did not drain", sizeof(exec->error));
+            automation_lock();
+            s_run.slot_blocked = true;
+            automation_unlock();
+            goto done;
+        }
+        request_confirmed = true;
         exec->state = CLAW_AUTOMATION_STATE_TIMEOUT;
         strlcpy(exec->error, "execution timeout", sizeof(exec->error));
         goto done;
     }
+    request_confirmed = err != ESP_ERR_TIMEOUT;
     if (err != ESP_OK) {
         exec->state = CLAW_AUTOMATION_STATE_FAILED;
         snprintf(exec->error, sizeof(exec->error), "receive: %s", esp_err_to_name(err));
         goto done;
     }
-    exec->iterations = response.iterations;
-    exec->tool_calls = response.tool_calls;
-    exec->prompt_tokens = response.prompt_tokens;
-    exec->completion_tokens = response.completion_tokens;
+    exec->iterations += response.iterations;
+    exec->tool_calls += response.tool_calls;
+    exec->prompt_tokens += response.prompt_tokens;
+    exec->completion_tokens += response.completion_tokens;
+    exec->usage_estimated = exec->usage_estimated || response.usage_estimated;
     if (response.status == CLAW_CORE_RESPONSE_STATUS_OK && response.text) {
         *out_result = strdup(response.text);
         exec->state = *out_result ? CLAW_AUTOMATION_STATE_SUCCESS :
@@ -750,8 +797,10 @@ done:
         exec->state = CLAW_AUTOMATION_STATE_CANCELLED;
         strlcpy(exec->error, "cancelled", sizeof(exec->error));
     }
-    s_run.active_request_id = 0;
-    s_run.cancel_requested = false;
+    if (request_confirmed) {
+        s_run.active_request_id = 0;
+        s_run.cancel_requested = false;
+    }
     automation_unlock();
     free(response.text);
     free(response.error_message);
@@ -809,6 +858,11 @@ static void finish_execution(const claw_automation_def_t *def,
     } else if (result && result[0]) {
         strlcpy(exec->summary, result, sizeof(exec->summary));
     }
+    if (!structured && def->type == CLAW_AUTOMATION_TYPE_AGENT_TASK &&
+            def->policy == CLAW_AUTOMATION_POLICY_ON_CHANGE) {
+        /* An unstructured answer is not evidence of a meaningful change. */
+        changed = false;
+    }
     if (!exec->summary[0] && result && result[0]) {
         strlcpy(exec->summary, result, sizeof(exec->summary));
     }
@@ -850,6 +904,29 @@ static void finish_execution(const claw_automation_def_t *def,
     bool notify = should_notify && policy_allows_delivery(def, changed, failed,
                                                           dedup_duplicate);
 
+    /* Persist the result before any external effect. delivery=pending makes a
+     * crash between the two saves recoverable and prevents an unconfirmed
+     * result from being sent. */
+    strlcpy(exec->delivery, "pending", sizeof(exec->delivery));
+    exec->notified = false;
+    esp_err_t save_err = claw_automation_store_write_execution(exec, result);
+
+    if (save_err != ESP_OK) {
+        ESP_LOGE(TAG, "execution %s save failed: %s; retrying once",
+                 exec->id, esp_err_to_name(save_err));
+        vTaskDelay(pdMS_TO_TICKS(200));
+        save_err = claw_automation_store_write_execution(exec, result);
+    }
+    if (save_err != ESP_OK) {
+        ESP_LOGE(TAG, "execution %s is not persisted; delivery suppressed", exec->id);
+        strlcpy(exec->delivery, "unavailable", sizeof(exec->delivery));
+        exec->notified = false;
+        (void)claw_automation_store_write_execution(exec, result);
+        cJSON_Delete(structured);
+        cJSON_Delete(baseline);
+        return;
+    }
+
     if (notify) {
         char *message = calloc(1, 1024);
         char delivery[16] = {0};
@@ -869,18 +946,14 @@ static void finish_execution(const claw_automation_def_t *def,
         strlcpy(exec->delivery, "skipped", sizeof(exec->delivery));
     }
 
-    /* Persist the result first; a delivery failure never reruns the agent. */
-    esp_err_t save_err = claw_automation_store_write_execution(exec, result);
-
+    save_err = claw_automation_store_write_execution(exec, result);
     if (save_err != ESP_OK) {
-        ESP_LOGE(TAG, "execution %s save failed: %s; retrying once",
+        ESP_LOGE(TAG, "execution %s delivery status save failed: %s",
                  exec->id, esp_err_to_name(save_err));
-        vTaskDelay(pdMS_TO_TICKS(200));
-        save_err = claw_automation_store_write_execution(exec, result);
     }
     (void)automation_storage_available();
-    if (save_err == ESP_OK && (exec->state == CLAW_AUTOMATION_STATE_SUCCESS ||
-                               exec->state == CLAW_AUTOMATION_STATE_NO_CHANGES)) {
+    if (exec->state == CLAW_AUTOMATION_STATE_SUCCESS ||
+            exec->state == CLAW_AUTOMATION_STATE_NO_CHANGES) {
         (void)update_baseline(def, exec, result, threshold_state);
     }
     cJSON_Delete(structured);
@@ -918,6 +991,9 @@ static void execute_item(const automation_queue_item_t *item)
         return;
     }
     strlcpy(exec.automation_name, def.name, sizeof(exec.automation_name));
+    int64_t deadline_mono = started_mono +
+                            (def.timeout_ms ? def.timeout_ms :
+                             CLAW_AUTOMATION_DEFAULT_TIMEOUT_MS);
     if (!item->manual && (!def.enabled || def.paused)) {
         exec.state = CLAW_AUTOMATION_STATE_SKIPPED;
         strlcpy(exec.error, "automation is disabled or paused", sizeof(exec.error));
@@ -964,9 +1040,25 @@ static void execute_item(const automation_queue_item_t *item)
         case CLAW_AUTOMATION_TYPE_REMINDER:
             run_reminder(&def, instruction, &exec, &result);
             break;
-        case CLAW_AUTOMATION_TYPE_AGENT_TASK:
-            run_agent(&def, instruction, &exec, &result);
+        case CLAW_AUTOMATION_TYPE_AGENT_TASK: {
+            int64_t remaining_ms = deadline_mono - automation_monotonic_ms();
+            uint32_t remaining_budget = 0;
+
+            if (def.token_budget > 0) {
+                uint32_t used = exec.prompt_tokens + exec.completion_tokens;
+
+                remaining_budget = used < def.token_budget ? def.token_budget - used : 0;
+            }
+            if (remaining_ms <= 0 || (def.token_budget > 0 && remaining_budget == 0)) {
+                exec.state = CLAW_AUTOMATION_STATE_TIMEOUT;
+                strlcpy(exec.error, "execution deadline or token budget exhausted",
+                        sizeof(exec.error));
+                break;
+            }
+            run_agent(&def, instruction, &exec, &result,
+                      (uint32_t)remaining_ms, remaining_budget);
             break;
+        }
         case CLAW_AUTOMATION_TYPE_MONITORING:
         case CLAW_AUTOMATION_TYPE_CAPABILITY_TASK:
         default:
@@ -995,8 +1087,10 @@ static void execute_item(const automation_queue_item_t *item)
              claw_automation_state_name(exec.state));
 
     automation_lock();
-    s_run.active_exec_id[0] = '\0';
-    s_run.active_automation_id[0] = '\0';
+    if (!s_run.slot_blocked) {
+        s_run.active_exec_id[0] = '\0';
+        s_run.active_automation_id[0] = '\0';
+    }
     automation_unlock();
     free(result);
     free(instruction);
@@ -1012,6 +1106,22 @@ static void automation_worker(void *arg)
         automation_queue_item_t item;
 
         if (xSemaphoreTake(s_run.wake, pdMS_TO_TICKS(1000)) != pdTRUE) {
+            if (s_run.slot_blocked) {
+                claw_core_handle_t core = claw_agent_mgr_get_root_core();
+                claw_core_diagnostics_t diag = {0};
+
+                if (!core || (claw_core_get_diagnostics(core, &diag) == ESP_OK &&
+                              diag.active_sessions == 0 && diag.queue_depth == 0)) {
+                    automation_lock();
+                    s_run.active_request_id = 0;
+                    s_run.active_exec_id[0] = '\0';
+                    s_run.active_automation_id[0] = '\0';
+                    s_run.slot_blocked = false;
+                    s_run.cancel_requested = false;
+                    automation_unlock();
+                }
+            }
+            automation_reconcile_transactions();
             if (!s_run.misfire_checked && esp_timer_get_time() > 8000000LL) {
                 automation_handle_misfire();
             }
@@ -1107,8 +1217,20 @@ esp_err_t claw_automation_create(const claw_automation_def_t *def,
         return ESP_ERR_INVALID_STATE;
     }
     free(existing);
+    cJSON *txn_def = claw_automation_def_to_json(copy);
+    esp_err_t txn_err = txn_def ? claw_automation_store_begin_txn(copy->id, txn_def,
+                                                                 instruction ? instruction : "") :
+                         ESP_ERR_NO_MEM;
+
+    cJSON_Delete(txn_def);
+    if (txn_err != ESP_OK) {
+        free(copy);
+        automation_unlock();
+        return txn_err;
+    }
     err_code = claw_automation_store_save_def(copy, instruction ? instruction : "");
     if (err_code != ESP_OK) {
+        (void)claw_automation_store_commit_txn(copy->id);
         free(copy);
         automation_unlock();
         return err_code;
@@ -1118,10 +1240,12 @@ esp_err_t claw_automation_create(const claw_automation_def_t *def,
         ESP_LOGW(TAG, "scheduler sync failed, rolling back: %s",
                  esp_err_to_name(err_code));
         (void)claw_automation_store_delete_def(copy->id);
+        (void)claw_automation_store_commit_txn(copy->id);
         free(copy);
         automation_unlock();
         return err_code;
     }
+    (void)claw_automation_store_commit_txn(copy->id);
     strlcpy(out_id, copy->id, out_id_size);
     free(copy);
     automation_unlock();
@@ -1182,6 +1306,18 @@ esp_err_t claw_automation_update(const char *id,
         automation_unlock();
         return err_code;
     }
+    cJSON *txn_def = claw_automation_def_to_json(copy);
+    esp_err_t txn_err = txn_def ? claw_automation_store_begin_txn(copy->id, txn_def,
+                                                                 instruction ? instruction : "") :
+                         ESP_ERR_NO_MEM;
+
+    cJSON_Delete(txn_def);
+    if (txn_err != ESP_OK) {
+        free(current_instruction);
+        free(copy);
+        automation_unlock();
+        return txn_err;
+    }
     err_code = claw_automation_store_save_def(copy, instruction ? instruction : "");
     if (err_code == ESP_OK) {
         err_code = claw_automation_sync_scheduler(copy);
@@ -1189,8 +1325,17 @@ esp_err_t claw_automation_update(const char *id,
     if (err_code != ESP_OK) {
         /* Restore the previous definition + instruction; never report a
          * successful update when the scheduler entry is inconsistent. */
-        (void)claw_automation_store_save_def(&old, current_instruction ?
-                                             current_instruction : "");
+        esp_err_t restore = claw_automation_store_save_def(
+                                &old, current_instruction ? current_instruction : "");
+
+        if (restore == ESP_OK) {
+            (void)claw_automation_store_commit_txn(copy->id);
+        } else {
+            /* Leave the transaction for boot reconciliation (roll forward). */
+            ESP_LOGE(TAG, "update rollback failed; transaction kept for recovery");
+        }
+    } else {
+        (void)claw_automation_store_commit_txn(copy->id);
     }
     free(current_instruction);
     free(copy);
@@ -1283,14 +1428,56 @@ esp_err_t claw_automation_dispatch(const char *automation_id, const char *event_
     if (!automation_id || !automation_id[0]) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!s_run.misfire_checked) {
-        automation_handle_misfire();
-    }
     if (load_or_default(automation_id, &def) != ESP_OK) {
         return ESP_ERR_NOT_FOUND;
     }
     if (!def.enabled || def.paused) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (!s_run.misfire_checked) {
+        automation_handle_misfire();
+    }
+    /* Interval catch-up fallback: the scheduler may skip past slots while the
+     * clock is being restored, so compare the last successful run directly. */
+    if (def.misfire == CLAW_AUTOMATION_MISFIRE_RUN_ONCE &&
+            def.schedule_kind == CLAW_AUTOMATION_SCHEDULE_INTERVAL &&
+            def.interval_ms > 0) {
+        cJSON *state = NULL;
+
+        (void)claw_automation_store_load_state(automation_id, &state);
+        cJSON *last = state ? cJSON_GetObjectItem(state, "last_run_ms") : NULL;
+        cJSON *marker = state ? cJSON_GetObjectItem(state, "misfire_marker") : NULL;
+        int64_t last_ms = cJSON_IsNumber(last) ? (int64_t)last->valuedouble : 0;
+        int64_t marker_ms = cJSON_IsNumber(marker) ? (int64_t)marker->valuedouble : -1;
+        int64_t now = automation_wall_ms();
+
+        cJSON_Delete(state);
+        if (last_ms > 0 && last_ms != marker_ms &&
+                now > last_ms + (int64_t)def.interval_ms * 2) {
+            automation_queue_item_t run = {0};
+
+            strlcpy(run.automation_id, automation_id, sizeof(run.automation_id));
+            run.scheduled_ms = now;
+            strlcpy(run.event_id, "misfire-interval", sizeof(run.event_id));
+            make_exec_id(run.exec_id, sizeof(run.exec_id));
+            if (queue_reserve(&run)) {
+                cJSON *st = NULL;
+
+                if (claw_automation_store_load_state(automation_id, &st) != ESP_OK ||
+                        !cJSON_IsObject(st)) {
+                    cJSON_Delete(st);
+                    st = cJSON_CreateObject();
+                }
+                if (st) {
+                    cJSON_DeleteItemFromObjectCaseSensitive(st, "misfire_marker");
+                    cJSON_AddNumberToObject(st, "misfire_marker", (double)last_ms);
+                    (void)claw_automation_store_save_state(automation_id, st);
+                    cJSON_Delete(st);
+                }
+                ESP_LOGW(TAG, "interval misfire catch-up queued for %s", automation_id);
+                return ESP_OK;
+            }
+        }
     }
     strlcpy(item.automation_id, automation_id, sizeof(item.automation_id));
     strlcpy(item.event_id, event_id ? event_id : "", sizeof(item.event_id));
@@ -1752,18 +1939,14 @@ void claw_automation_set_draft_ui_fn(claw_automation_draft_ui_fn fn, void *user_
     s_automation.draft_ui_user_ctx = user_ctx;
 }
 
-static void automation_handle_misfire(void)
+static void automation_reconcile_transactions(void)
 {
-    automation_lock();
-    if (s_run.misfire_checked) {
-        automation_unlock();
+    if (s_run.txn_checked) {
         return;
     }
-    s_run.misfire_checked = true;
-    automation_unlock();
     char *json = NULL;
 
-    if (claw_automation_store_list_json(0, 64, NULL, &json) != ESP_OK || !json) {
+    if (claw_automation_store_txn_list_json(&json) != ESP_OK || !json) {
         return;
     }
     cJSON *array = cJSON_Parse(json);
@@ -1773,12 +1956,98 @@ static void automation_handle_misfire(void)
         cJSON_Delete(array);
         return;
     }
+    bool retry = false;
+    cJSON *item = NULL;
+
+    cJSON_ArrayForEach(item, array) {
+        const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(item, "id"));
+        cJSON *def_json = cJSON_GetObjectItem(item, "def");
+        const char *instruction = cJSON_GetStringValue(
+                                      cJSON_GetObjectItem(item, "instruction"));
+        claw_automation_def_t *def = calloc(1, sizeof(*def));
+
+        if (!def || !id || !id[0] || !cJSON_IsObject(def_json) ||
+                claw_automation_def_from_json(def_json, def) != ESP_OK) {
+            free(def);
+            retry = true;
+            continue;
+        }
+        esp_err_t err = claw_automation_store_save_def(def,
+                                                       instruction ? instruction : "");
+        if (err == ESP_OK) {
+            err = claw_automation_sync_scheduler(def);
+        }
+        if (err == ESP_OK) {
+            (void)claw_automation_store_commit_txn(id);
+            ESP_LOGW(TAG, "reconciled automation transaction %s", id);
+        } else {
+            ESP_LOGE(TAG, "transaction %s reconciliation failed: %s", id,
+                     esp_err_to_name(err));
+            retry = true;
+        }
+        free(def);
+    }
+    cJSON_Delete(array);
+    if (!retry) {
+        s_run.txn_checked = true;
+    }
+}
+
+static bool automation_state_set_seen(const char *id, int seen)
+{
+    cJSON *state = NULL;
+    esp_err_t err = claw_automation_store_load_state(id, &state);
+
+    if (err != ESP_OK || !cJSON_IsObject(state)) {
+        cJSON_Delete(state);
+        state = cJSON_CreateObject();
+    }
+    if (!state) {
+        return false;
+    }
+    cJSON_DeleteItemFromObjectCaseSensitive(state, "misfire_seen");
+    cJSON_AddNumberToObject(state, "misfire_seen", seen);
+    err = claw_automation_store_save_state(id, state);
+    cJSON_Delete(state);
+    return err == ESP_OK;
+}
+
+static void automation_handle_misfire(void)
+{
+    if (time(NULL) < 1735689600) {
+        return; /* wait for a valid clock before evaluating calendar gaps */
+    }
+    automation_lock();
+    if (s_run.misfire_checked || s_run.misfire_running) {
+        automation_unlock();
+        return;
+    }
+    s_run.misfire_running = true;
+    automation_unlock();
+
+    bool retry = false;
+    char *json = NULL;
+
+    if (claw_automation_store_list_json(0, 64, NULL, &json) != ESP_OK || !json) {
+        retry = true;
+        json = NULL;
+        goto out;
+    }
+    cJSON *array = cJSON_Parse(json);
+
+    free(json);
+    if (!cJSON_IsArray(array)) {
+        cJSON_Delete(array);
+        retry = true;
+        goto out;
+    }
     cJSON *item = NULL;
 
     cJSON_ArrayForEach(item, array) {
         claw_automation_def_t *def = calloc(1, sizeof(*def));
 
         if (!def) {
+            retry = true;
             break;
         }
         if (claw_automation_def_from_json(item, def) != ESP_OK ||
@@ -1790,10 +2059,12 @@ static void automation_handle_misfire(void)
         cap_scheduler_snapshot_t snapshot;
 
         snprintf(sched_id, sizeof(sched_id), "auto_%s", def->id);
-        if (cap_scheduler_get_snapshot(sched_id, &snapshot) != ESP_OK ||
-                snapshot.missed_count <= 0) {
-            ESP_LOGI(TAG, "misfire check %s: no missed runs (snapshot=%d)", def->id,
-                     cap_scheduler_get_snapshot(sched_id, &snapshot));
+        if (cap_scheduler_get_snapshot(sched_id, &snapshot) != ESP_OK) {
+            retry = true; /* scheduler may not have loaded the entry yet */
+            free(def);
+            continue;
+        }
+        if (snapshot.missed_count <= 0) {
             free(def);
             continue;
         }
@@ -1802,10 +2073,9 @@ static void automation_handle_misfire(void)
         cJSON *seen_json = state ? cJSON_GetObjectItem(state, "misfire_seen") : NULL;
         int seen = cJSON_IsNumber(seen_json) ? (int)seen_json->valuedouble : 0;
 
+        cJSON_Delete(state);
         ESP_LOGI(TAG, "misfire check %s: missed=%d seen=%d", def->id,
                  snapshot.missed_count, seen);
-        bool queued = false;
-
         if (snapshot.missed_count > seen) {
             automation_queue_item_t run = {0};
 
@@ -1814,29 +2084,28 @@ static void automation_handle_misfire(void)
             snprintf(run.event_id, sizeof(run.event_id), "misfire-%d",
                      snapshot.missed_count);
             make_exec_id(run.exec_id, sizeof(run.exec_id));
-            queued = queue_reserve(&run);
-            if (queued) {
-                ESP_LOGW(TAG, "misfire run_once queued for %s (missed=%d)",
-                         def->id, snapshot.missed_count);
+            if (!queue_reserve(&run)) {
+                retry = true; /* queue full / already running: retry later */
+                free(def);
+                continue;
             }
+            ESP_LOGW(TAG, "misfire run_once queued for %s (missed=%d)",
+                     def->id, snapshot.missed_count);
         }
-        if (snapshot.missed_count > seen && !queued) {
-            free(def);
-            cJSON_Delete(state);
-            continue; /* leave misfire_seen unchanged; retry on a later event */
-        }
-        if (!state) {
-            state = cJSON_CreateObject();
-        }
-        if (state) {
-            cJSON_DeleteItemFromObjectCaseSensitive(state, "misfire_seen");
-            cJSON_AddNumberToObject(state, "misfire_seen", snapshot.missed_count);
-            (void)claw_automation_store_save_state(def->id, state);
-            cJSON_Delete(state);
+        if (!automation_state_set_seen(def->id, snapshot.missed_count)) {
+            retry = true;
         }
         free(def);
     }
     cJSON_Delete(array);
+
+out:
+    automation_lock();
+    s_run.misfire_running = false;
+    if (!retry) {
+        s_run.misfire_checked = true;
+    }
+    automation_unlock();
 }
 
 esp_err_t claw_automation_start(void)

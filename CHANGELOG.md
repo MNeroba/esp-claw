@@ -2,6 +2,27 @@
 
 ## 2026-12-08
 
+### Final lifecycle fixes (Automation Manager)
+
+* Execution results are persisted with `delivery=pending` **before** delivery; a
+  result that cannot be saved is never sent, and the delivery status is updated
+  and persisted afterwards.
+* Agent cancellation: `cancel_requested` is not cleared on submission, the timeout
+  drain result is checked, and the active slot is held until the Agent Core request
+  is confirmed finished; unconfirmed requests block the slot and are recovered only
+  when the core is idle.
+* One monotonic deadline and one token budget are shared by all retry attempts;
+  the next request's context size is included in the pre-call budget check and
+  `usage_estimated` is stored in execution history.
+* Per-automation tool lists are exclusive (global safe list is not an implicit
+  grant) and capabilities are re-checked immediately before execution.
+* `agent_task` with `on_change` receives the structured-result contract; an
+  unstructured reply is not treated as a change.
+* Definition, instruction and scheduler updates use a transaction journal
+  (`txn/<id>.json`) with boot/worker reconciliation; the experimental
+  `misfire: run_once` option is labelled as such in the UI.
+* Web UI rebuilt (189 592 B gzip).
+
 ### Reliability audit (Automation Manager)
 
 * **Data safety:** removed automatic DATA FATFS formatting and the boot repair
