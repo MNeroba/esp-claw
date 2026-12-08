@@ -406,7 +406,7 @@ void claw_memory_set_pinned_hint(bool present)
     s_memory.pinned_hint = present;
 }
 
-esp_err_t claw_memory_store(const claw_memory_item_t *item)
+static esp_err_t claw_memory_store_unlocked(const claw_memory_item_t *item)
 {
     claw_memory_item_t *prepared = NULL;
     esp_err_t err;
@@ -422,7 +422,6 @@ esp_err_t claw_memory_store(const claw_memory_item_t *item)
     err = claw_memory_store_prepared_item(prepared, "store", NULL, NULL);
     if (err == ESP_OK) {
         s_memory.items_generation++;
-        claw_memory_write_revision_bump();
         if (strstr(prepared->tags, "pinned")) {
             s_memory.pinned_hint = true;
         }
@@ -431,7 +430,7 @@ esp_err_t claw_memory_store(const claw_memory_item_t *item)
     return err;
 }
 
-esp_err_t claw_memory_store_with_result(claw_memory_item_t *item, bool *out_changed)
+static esp_err_t claw_memory_store_with_result_unlocked(claw_memory_item_t *item, bool *out_changed)
 {
     if (!s_memory.initialized || !item) {
         return ESP_ERR_INVALID_STATE;
@@ -441,7 +440,6 @@ esp_err_t claw_memory_store_with_result(claw_memory_item_t *item, bool *out_chan
 
     if (err == ESP_OK) {
         s_memory.items_generation++;
-        claw_memory_write_revision_bump();
         if (strstr(item->tags, "pinned")) {
             s_memory.pinned_hint = true;
         }
@@ -449,7 +447,7 @@ esp_err_t claw_memory_store_with_result(claw_memory_item_t *item, bool *out_chan
     return err;
 }
 
-esp_err_t claw_memory_recall(const claw_memory_query_t *query, char **out_json)
+static esp_err_t claw_memory_recall_unlocked(const claw_memory_query_t *query, char **out_json)
 {
     claw_memory_item_list_t items = {0};
     claw_memory_item_list_t matches = {0};
@@ -545,7 +543,7 @@ esp_err_t claw_memory_update(const claw_memory_item_t *item)
     return err;
 }
 
-esp_err_t claw_memory_update_with_result(claw_memory_item_t *item, bool *out_changed)
+static esp_err_t claw_memory_update_with_result_unlocked(claw_memory_item_t *item, bool *out_changed)
 {
     claw_memory_item_list_t items = {0};
     claw_memory_item_t *replacement = NULL;
@@ -627,7 +625,6 @@ esp_err_t claw_memory_update_with_result(claw_memory_item_t *item, bool *out_cha
         *out_changed = stored_changed || forgotten_changed;
     }
     s_memory.items_generation++;
-    claw_memory_write_revision_bump();
     if (strstr(replacement->tags, "pinned")) {
         s_memory.pinned_hint = true;
     }
@@ -643,7 +640,7 @@ esp_err_t claw_memory_forget(const char *memory_id)
     return claw_memory_forget_with_result(memory_id, NULL, NULL);
 }
 
-esp_err_t claw_memory_forget_with_result(const char *memory_id,
+static esp_err_t claw_memory_forget_with_result_unlocked(const char *memory_id,
                                          claw_memory_item_t *out_item,
                                          bool *out_changed)
 {
@@ -737,14 +734,13 @@ esp_err_t claw_memory_forget_with_result(const char *memory_id,
     claw_memory_item_list_free(&items);
     if (err == ESP_OK) {
         s_memory.items_generation++;
-        claw_memory_write_revision_bump();
         err = claw_memory_maybe_compact();
     }
     free(forgotten);
     return err;
 }
 
-esp_err_t claw_memory_list(char **out_json)
+static esp_err_t claw_memory_list_unlocked(char **out_json)
 {
     claw_memory_item_list_t items = {0};
     claw_memory_item_list_t filtered = {0};
@@ -1025,3 +1021,71 @@ const claw_core_context_provider_t claw_memory_long_term_provider = {
     .collect = claw_memory_long_term_collect,
     .user_ctx = NULL,
 };
+
+/* Serialize the entire records/index/markdown transaction, including partial
+ * failures. The lock is recursive for update -> forget and extraction apply. */
+esp_err_t claw_memory_store(const claw_memory_item_t *item)
+{
+    if (!s_memory.initialized || !s_memory.write_lock) return ESP_ERR_INVALID_STATE;
+    (void)claw_memory_write_guard_begin();
+    esp_err_t err = claw_memory_store_unlocked(item);
+    claw_memory_write_revision_bump();
+    claw_memory_write_guard_end();
+    return err;
+}
+
+/* Serialize the entire records/index/markdown transaction, including partial
+ * failures. The lock is recursive for update -> forget and extraction apply. */
+esp_err_t claw_memory_store_with_result(claw_memory_item_t *item, bool *out_changed)
+{
+    if (!s_memory.initialized || !s_memory.write_lock) return ESP_ERR_INVALID_STATE;
+    (void)claw_memory_write_guard_begin();
+    esp_err_t err = claw_memory_store_with_result_unlocked(item, out_changed);
+    claw_memory_write_revision_bump();
+    claw_memory_write_guard_end();
+    return err;
+}
+
+/* Serialize the entire records/index/markdown transaction, including partial
+ * failures. The lock is recursive for update -> forget and extraction apply. */
+esp_err_t claw_memory_update_with_result(claw_memory_item_t *item, bool *out_changed)
+{
+    if (!s_memory.initialized || !s_memory.write_lock) return ESP_ERR_INVALID_STATE;
+    (void)claw_memory_write_guard_begin();
+    esp_err_t err = claw_memory_update_with_result_unlocked(item, out_changed);
+    claw_memory_write_revision_bump();
+    claw_memory_write_guard_end();
+    return err;
+}
+
+/* Serialize the entire records/index/markdown transaction, including partial
+ * failures. The lock is recursive for update -> forget and extraction apply. */
+esp_err_t claw_memory_forget_with_result(const char *memory_id,
+                                         claw_memory_item_t *out_item,
+                                         bool *out_changed)
+{
+    if (!s_memory.initialized || !s_memory.write_lock) return ESP_ERR_INVALID_STATE;
+    (void)claw_memory_write_guard_begin();
+    esp_err_t err = claw_memory_forget_with_result_unlocked(memory_id, out_item, out_changed);
+    claw_memory_write_revision_bump();
+    claw_memory_write_guard_end();
+    return err;
+}
+
+esp_err_t claw_memory_recall(const claw_memory_query_t *query, char **out_json)
+{
+    if (!s_memory.initialized || !s_memory.write_lock) return ESP_ERR_INVALID_STATE;
+    (void)claw_memory_write_guard_begin();
+    esp_err_t err = claw_memory_recall_unlocked(query, out_json);
+    claw_memory_write_guard_end();
+    return err;
+}
+
+esp_err_t claw_memory_list(char **out_json)
+{
+    if (!s_memory.initialized || !s_memory.write_lock) return ESP_ERR_INVALID_STATE;
+    (void)claw_memory_write_guard_begin();
+    esp_err_t err = claw_memory_list_unlocked(out_json);
+    claw_memory_write_guard_end();
+    return err;
+}

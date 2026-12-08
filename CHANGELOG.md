@@ -2,6 +2,18 @@
 
 ## 2026-12-08
 
+### Memory 2.2 context-safety candidate
+
+* Enforce the selected history window's raw-byte and serialized JSON limits;
+  retain whole turns including consecutive user messages and tool sequences.
+* Serialize public memory mutation transactions and invalidate pending
+  extraction on partial failures as well as successful writes.
+* Distinguish successful final turns from failure traces and incomplete or
+  cancelled turns before scheduling memory extraction.
+* Add host history-window fixtures. ESP-IDF build, target flashing, automatic
+  incremental LLM summaries and aggregate context budgeting remain unverified
+  or outstanding; this is a source candidate, not a released firmware.
+
 ### Memory 2.2 completion hotfix
 
 * Preserve all post-summary history while it fits the safe byte budget; only use

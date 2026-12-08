@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "claw_memory_internal.h"
+#include "claw_memory_history_window.h"
 #include "claw_task.h"
 
 #include <errno.h>
@@ -35,7 +36,6 @@ typedef struct claw_memory_pending_summary {
 
 typedef struct claw_memory_async_extract_job {
     uint32_t request_id;
-    uint32_t generation;
     uint32_t revision;
     char *session_id;
     char *user_text;
@@ -62,19 +62,11 @@ typedef struct {
     TaskHandle_t task_handle;
     claw_llm_runtime_t *runtime;
     claw_memory_async_extract_job_t *jobs;
-    uint32_t generation;
 } claw_memory_async_extract_state_t;
 
 static claw_memory_pending_summary_t *s_pending_summaries = NULL;
 static claw_memory_async_extract_state_t s_async_extract = {0};
 static claw_memory_request_state_t *s_request_states = NULL;
-
-typedef struct {
-    uint32_t offset;
-    uint32_t length;
-    uint8_t record_type;
-    uint8_t backend_format;
-} __attribute__((packed)) claw_memory_session_index_entry_t;
 
 typedef struct {
     uint32_t magic;
@@ -168,7 +160,7 @@ static claw_memory_request_state_t *claw_memory_find_request_state(uint32_t requ
     return NULL;
 }
 
-esp_err_t claw_memory_request_mark_manual_write(uint32_t request_id)
+static esp_err_t claw_memory_request_mark_manual_write_unlocked(uint32_t request_id)
 {
     claw_memory_request_state_t *node = NULL;
 
@@ -188,12 +180,11 @@ esp_err_t claw_memory_request_mark_manual_write(uint32_t request_id)
     }
 
     node->manual_write = true;
-    s_async_extract.generation++;
     claw_memory_write_revision_bump();
     return ESP_OK;
 }
 
-static bool claw_memory_request_take_manual_write(uint32_t request_id)
+static bool claw_memory_request_take_manual_write_unlocked(uint32_t request_id)
 {
     claw_memory_request_state_t *node = s_request_states;
     claw_memory_request_state_t *prev = NULL;
@@ -224,7 +215,7 @@ static bool claw_memory_request_take_manual_write(uint32_t request_id)
     return manual_write;
 }
 
-static bool claw_memory_request_peek_manual_write(uint32_t request_id)
+static bool claw_memory_request_peek_manual_write_unlocked(uint32_t request_id)
 {
     claw_memory_request_state_t *node = s_request_states;
     while (node) {
@@ -232,6 +223,24 @@ static bool claw_memory_request_peek_manual_write(uint32_t request_id)
         node = node->next;
     }
     return false;
+}
+
+esp_err_t claw_memory_request_mark_manual_write(uint32_t request_id)
+{
+    if (!s_memory.write_lock) return ESP_ERR_INVALID_STATE;
+    (void)claw_memory_write_guard_begin();
+    esp_err_t err = claw_memory_request_mark_manual_write_unlocked(request_id);
+    claw_memory_write_guard_end();
+    return err;
+}
+
+static bool claw_memory_request_peek_manual_write(uint32_t request_id)
+{
+    if (!s_memory.write_lock) return false;
+    (void)claw_memory_write_guard_begin();
+    bool marked = claw_memory_request_peek_manual_write_unlocked(request_id);
+    claw_memory_write_guard_end();
+    return marked;
 }
 
 static claw_memory_async_extract_job_t *claw_memory_async_extract_find_job_locked(uint32_t request_id)
@@ -309,7 +318,7 @@ static void claw_memory_async_extract_task(void *arg)
                                                             &llm_text);
         if (err == ESP_OK) {
             uint32_t revision = claw_memory_write_guard_begin();
-            if (job->generation != s_async_extract.generation || job->revision != revision) {
+            if (job->revision != revision) {
                 err = ESP_ERR_INVALID_STATE;
             } else {
                 char *summary_list = NULL;
@@ -600,7 +609,6 @@ esp_err_t claw_memory_async_extract_ensure_started(const claw_core_request_t *re
     }
 
     job->request_id = request->request_id;
-    job->generation = s_async_extract.generation;
     job->revision = claw_memory_write_revision();
     job->session_id = dup_printf("%s", request->session_id);
     job->user_text = dup_printf("%s", request->user_text);
@@ -2156,6 +2164,18 @@ esp_err_t claw_memory_stage_note_callback(const claw_core_request_t *request,
     return ESP_OK;
 }
 
+static bool session_history_prepend_note(cJSON *array, const char *text)
+{
+    cJSON *note = cJSON_CreateObject();
+    if (!note || !cJSON_AddStringToObject(note, "role", "user") ||
+            !cJSON_AddStringToObject(note, "content", text) ||
+            !cJSON_InsertItemInArray(array, 0, note)) {
+        cJSON_Delete(note);
+        return false;
+    }
+    return true;
+}
+
 static esp_err_t claw_memory_history_recent_json(const char *session_id,
                                                   size_t recent_messages,
                                                   char **out_json)
@@ -2168,8 +2188,7 @@ static esp_err_t claw_memory_history_recent_json(const char *session_id,
     char summary[CLAW_MEMORY_COMPACT_SUMMARY_MAX] = {0};
     size_t skip = 0;
     size_t start = 0;
-    size_t visible = 0;
-    long data_size = 0;
+    const size_t context_bytes = 48U * 1024U;
     char *json = NULL;
     esp_err_t err;
 
@@ -2186,24 +2205,30 @@ static esp_err_t claw_memory_history_recent_json(const char *session_id,
         err = err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
         goto cleanup;
     }
-    (void)claw_memory_get_compaction(session_id, &skip, summary, sizeof(summary));
-    if (skip > index.count) skip = 0;
-    data_size = file_size_bytes(data_path);
-    start = skip;
-    if (data_size > 48 * 1024) {
-        start = index.count;
-        while (start > skip) {
-            start--;
-            uint8_t type = index.entries[start].record_type;
-            if (type == CLAW_CORE_CONTEXT_RECORD_USER ||
-                    type == CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL) {
-                visible++;
-            }
-            if (visible >= recent_messages) break;
-        }
-        while (start > skip && index.entries[start].record_type != CLAW_CORE_CONTEXT_RECORD_USER) {
-            start--;
-        }
+    /* Legacy compaction metadata has no history revision. At minimum reject
+     * impossible, empty or mid-turn coverage instead of starting in a tool
+     * sequence. Full revisioned summary coverage is a separate change. */
+    if (claw_memory_get_compaction(session_id, &skip, summary, sizeof(summary)) != ESP_OK ||
+            skip >= index.count || !summary[0] ||
+            !claw_history_turn_boundary(index.entries, skip,
+                    CLAW_CORE_CONTEXT_RECORD_USER, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL)) {
+        skip = 0;
+        summary[0] = '\0';
+    }
+    /* Allow for escaped summary text and the explicit omission note. */
+    size_t overhead = skip ? 6U * strlen(summary) + 128U : 0U;
+    if (!claw_history_window_select(index.entries, index.count, skip, recent_messages,
+            context_bytes - overhead, CLAW_CORE_CONTEXT_RECORD_USER,
+            CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, &start)) {
+        err = ESP_ERR_INVALID_SIZE;
+        goto cleanup;
+    }
+    if (start > skip &&
+            !claw_history_window_select(index.entries, index.count, skip, recent_messages,
+            context_bytes - overhead - 256U, CLAW_CORE_CONTEXT_RECORD_USER,
+            CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, &start)) {
+        err = ESP_ERR_INVALID_SIZE;
+        goto cleanup;
     }
     file = fopen(data_path, "rb");
     if (!file) { err = ESP_FAIL; goto cleanup; }
@@ -2214,37 +2239,35 @@ static esp_err_t claw_memory_history_recent_json(const char *session_id,
 
     if ((skip > 0 && summary[0]) || start > skip) {
         cJSON *array = cJSON_Parse(json);
-        cJSON *filtered = cJSON_CreateArray();
-        if (!cJSON_IsArray(array) || !filtered) {
-            cJSON_Delete(array); cJSON_Delete(filtered);
+        if (!cJSON_IsArray(array)) {
+            cJSON_Delete(array);
+            err = ESP_ERR_INVALID_RESPONSE;
+            goto cleanup;
+        }
+        if (start > skip && !session_history_prepend_note(array,
+                "[Older conversation omitted: it exceeded the safe context byte budget and has no summary yet.]")) {
+            cJSON_Delete(array);
             err = ESP_ERR_NO_MEM;
             goto cleanup;
         }
         if (skip > 0 && summary[0]) {
-            cJSON *note = cJSON_CreateObject();
             char note_text[CLAW_MEMORY_COMPACT_SUMMARY_MAX + 64];
             snprintf(note_text, sizeof(note_text), "[Compacted earlier conversation]\n%s", summary);
-            cJSON_AddStringToObject(note, "role", "user");
-            cJSON_AddStringToObject(note, "content", note_text);
-            cJSON_AddItemToArray(filtered, note);
+            if (!session_history_prepend_note(array, note_text)) {
+                cJSON_Delete(array);
+                err = ESP_ERR_NO_MEM;
+                goto cleanup;
+            }
         }
-        if (start > skip) {
-            cJSON *note = cJSON_CreateObject();
-            cJSON_AddStringToObject(note, "role", "user");
-            cJSON_AddStringToObject(note, "content",
-                "[Older conversation omitted: it exceeded the safe context byte budget and has no summary yet.]");
-            cJSON_AddItemToArray(filtered, note);
-        }
-        cJSON *item;
-        cJSON_ArrayForEach(item, array) {
-            cJSON *copy = cJSON_Duplicate(item, true);
-            if (copy) cJSON_AddItemToArray(filtered, copy);
-        }
-        char *rendered = cJSON_PrintUnformatted(filtered);
-        cJSON_Delete(array); cJSON_Delete(filtered);
+        char *rendered = cJSON_PrintUnformatted(array);
+        cJSON_Delete(array);
         if (!rendered) { err = ESP_ERR_NO_MEM; goto cleanup; }
         free(json);
         json = rendered;
+    }
+    if (strlen(json) > context_bytes) {
+        err = ESP_ERR_INVALID_SIZE;
+        goto cleanup;
     }
     *out_json = json;
     json = NULL;
@@ -2300,9 +2323,13 @@ esp_err_t claw_memory_persist_context_callback(const claw_core_context_persist_b
     xSemaphoreTakeRecursive(s_memory.history_lock, portMAX_DELAY);
     esp_err_t err = persist_context_unlocked(batch, user_ctx);
     xSemaphoreGiveRecursive(s_memory.history_lock);
-    if (err == ESP_OK && batch && batch->turn_completed && batch->request &&
-            !claw_memory_request_take_manual_write(batch->request->request_id)) {
-        (void)claw_memory_async_extract_ensure_started(batch->request);
+    if (batch && batch->turn_completed && batch->request && s_memory.write_lock) {
+        (void)claw_memory_write_guard_begin();
+        bool manual = claw_memory_request_take_manual_write_unlocked(batch->request->request_id);
+        if (err == ESP_OK && batch->turn_successful && !manual) {
+            (void)claw_memory_async_extract_ensure_started(batch->request);
+        }
+        claw_memory_write_guard_end();
     }
     return err;
 }
