@@ -2,6 +2,18 @@
 
 ## 2026-12-08
 
+### Intelligent Memory 2.2 adaptive context (partial)
+
+* Set memory extraction output budget to 512 tokens.
+* Build normal session context from the indexed recent range with compaction
+  metadata and user-boundary selection instead of loading/serializing full
+  history.
+* Wire recent-message count and add Context Management settings to the Memory
+  page (auto compaction, context target, recent messages, summary budget).
+* Firmware 3 340 688 B; frontend 215 433 B gzip.
+* Open: Context Budget Manager, automatic/incremental LLM summarization,
+  diagnostics/token counters and live long-dialog validation.
+
 ### Intelligent Memory 2.1 hotfix
 
 * Require a real query match before applying source/recency bonuses and scan all

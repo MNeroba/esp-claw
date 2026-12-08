@@ -55,6 +55,10 @@ typedef struct {
 #define APP_DEFAULT_IMAGE_AUTO_OPTIMIZE       "true"
 #define APP_DEFAULT_SESSION_RETENTION_DAYS    "0"
 #define APP_DEFAULT_MEMORY_MODE               "smart"
+#define APP_DEFAULT_AUTO_COMPACTION          "true"
+#define APP_DEFAULT_CONTEXT_TARGET           "16384"
+#define APP_DEFAULT_RECENT_MESSAGES          "12"
+#define APP_DEFAULT_SUMMARY_BUDGET           "1024"
 #define APP_DEFAULT_TG_AUTO_REGISTER         "true"
 #define APP_DEFAULT_SEARCH_BRAVE_KEY         ""
 #define APP_DEFAULT_SEARCH_PROVIDER          "tavily"
@@ -95,6 +99,10 @@ static const app_config_field_t s_fields[] = {
     APP_CONFIG_FIELD(image_auto_optimize, "img_auto_opt", APP_DEFAULT_IMAGE_AUTO_OPTIMIZE),
     APP_CONFIG_FIELD(session_retention_days, "sess_ret", APP_DEFAULT_SESSION_RETENTION_DAYS),
     APP_CONFIG_FIELD(memory_mode, "mem_mode", APP_DEFAULT_MEMORY_MODE),
+    APP_CONFIG_FIELD(auto_compaction, "auto_comp", APP_DEFAULT_AUTO_COMPACTION),
+    APP_CONFIG_FIELD(context_target_tokens, "ctx_target", APP_DEFAULT_CONTEXT_TARGET),
+    APP_CONFIG_FIELD(recent_messages, "recent_msg", APP_DEFAULT_RECENT_MESSAGES),
+    APP_CONFIG_FIELD(summary_budget, "sum_budget", APP_DEFAULT_SUMMARY_BUDGET),
     APP_CONFIG_FIELD(tg_auto_register, "tg_auto_reg", APP_DEFAULT_TG_AUTO_REGISTER),
     APP_CONFIG_FIELD(search_brave_key, "brave_key", APP_DEFAULT_SEARCH_BRAVE_KEY),
     APP_CONFIG_FIELD(search_provider, "search_provider", APP_DEFAULT_SEARCH_PROVIDER),
@@ -371,6 +379,10 @@ void app_config_to_claw(const app_config_t *config, app_claw_config_t *out)
     strlcpy(out->image_auto_optimize, config->image_auto_optimize, sizeof(out->image_auto_optimize));
     strlcpy(out->session_retention_days, config->session_retention_days, sizeof(out->session_retention_days));
     strlcpy(out->memory_mode, config->memory_mode, sizeof(out->memory_mode));
+    strlcpy(out->auto_compaction, config->auto_compaction, sizeof(out->auto_compaction));
+    strlcpy(out->context_target_tokens, config->context_target_tokens, sizeof(out->context_target_tokens));
+    strlcpy(out->recent_messages, config->recent_messages, sizeof(out->recent_messages));
+    strlcpy(out->summary_budget, config->summary_budget, sizeof(out->summary_budget));
     strlcpy(out->tg_auto_register, config->tg_auto_register, sizeof(out->tg_auto_register));
     strlcpy(out->search_brave_key, config->search_brave_key, sizeof(out->search_brave_key));
     strlcpy(out->search_provider, config->search_provider, sizeof(out->search_provider));

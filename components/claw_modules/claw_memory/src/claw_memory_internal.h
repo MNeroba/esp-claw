@@ -61,6 +61,7 @@ typedef struct {
     claw_memory_backend_format_t backend_format;
     uint32_t write_changes_since_compact;
     uint32_t next_memory_seq;
+    uint32_t recent_messages;
     /* Bumped whenever stored items change, so context providers can cache. */
     uint32_t items_generation;
     uint32_t write_revision;

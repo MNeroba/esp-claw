@@ -727,6 +727,7 @@ static esp_err_t init_memory(const app_claw_config_t *config, const app_claw_sto
             .supports_vision = app_claw_bool_is_true(config->llm_supports_vision),
             .image_remote_url_only = app_claw_bool_is_true(config->llm_image_remote_url_only),
         },
+        .recent_messages = (uint32_t)strtoul(config->recent_messages, NULL, 10),
 #if CONFIG_APP_CLAW_MEMORY_MODE_FULL
         .enable_async_extract_stage_note = config->memory_mode[0] == '\0' ||
                                            (strcmp(config->memory_mode, "off") != 0 &&

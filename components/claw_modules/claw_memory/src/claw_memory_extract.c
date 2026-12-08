@@ -81,6 +81,7 @@ static esp_err_t claw_memory_llm_chat_with_runtime(claw_llm_runtime_t *runtime,
                                     .messages = messages,
                                     .tools_json = NULL,
                                     .session_id = session_id,
+                                    .max_output_tokens = 512,
                                 },
                                 &response,
                                 out_error_message);

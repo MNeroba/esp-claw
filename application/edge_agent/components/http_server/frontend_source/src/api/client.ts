@@ -41,6 +41,10 @@ export type AppConfig = {
   tg_auto_register: string;
   session_retention_days: string;
   memory_mode: string;
+  auto_compaction: string;
+  context_target_tokens: string;
+  recent_messages: string;
+  summary_budget: string;
   search_brave_key: string;
   search_provider: string;
   search_tavily_key: string;
@@ -96,6 +100,10 @@ export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
   skills: ['enabled_lua_modules'],
   memory: [
     'memory_mode',
+    'auto_compaction',
+    'context_target_tokens',
+    'recent_messages',
+    'summary_budget',
   ],
   time: ['time_timezone'],
 };

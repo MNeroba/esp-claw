@@ -50,6 +50,10 @@ typedef struct {
     char image_auto_optimize[8];
     char session_retention_days[4];
     char memory_mode[8];
+    char auto_compaction[8];
+    char context_target_tokens[8];
+    char recent_messages[4];
+    char summary_budget[8];
     char tg_auto_register[8];
     char search_provider[16];
     char search_brave_key[APP_CONFIG_STR_LEN];

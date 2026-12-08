@@ -321,6 +321,7 @@ esp_err_t claw_memory_init(const claw_memory_config_t *config)
         config->max_tool_iterations : CLAW_MEMORY_DEFAULT_MAX_TOOL_ITERATIONS;
     s_memory.backend_format = claw_memory_backend_format_from_type(config->llm.backend_type);
     s_memory.next_memory_seq = claw_memory_now_sec() % 10000U;
+    s_memory.recent_messages = config->recent_messages ? config->recent_messages : 12;
 
     if (claw_memory_join_path(s_memory.markdown_path,
                               sizeof(s_memory.markdown_path),

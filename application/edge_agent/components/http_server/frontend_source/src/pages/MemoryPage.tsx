@@ -10,6 +10,7 @@ import { CollapsibleConfigBlock } from '../components/ui/ConfigBlocks';
 import { Button } from '../components/ui/Button';
 import { Banner } from '../components/ui/Banner';
 import { markDirty } from '../state/dirty';
+import { Switch } from '../components/ui/Switch';
 import { requestConfirm } from '../state/confirm';
 import { pushToast } from '../state/toast';
 
@@ -56,6 +57,10 @@ export const MemoryPage: Component = () => {
   const [refreshing, setRefreshing] = createSignal(false);
   const [initialized, setInitialized] = createSignal(false);
   const [memoryMode, setMemoryMode] = createSignal('smart');
+  const [autoCompaction, setAutoCompaction] = createSignal(true);
+  const [contextTarget, setContextTarget] = createSignal('16384');
+  const [recentMessages, setRecentMessages] = createSignal('12');
+  const [summaryBudget, setSummaryBudget] = createSignal('1024');
 
   /** Every HTTP load/save for a path gets a token. A response may only update
    *  the editor while it is still the newest operation for that path. */
@@ -85,7 +90,21 @@ export const MemoryPage: Component = () => {
     if (configured === 'off' || configured === 'manual' || configured === 'smart') {
       setMemoryMode(configured);
     }
+    setAutoCompaction(appConfig().auto_compaction !== 'false');
+    setContextTarget(appConfig().context_target_tokens || '16384');
+    setRecentMessages(appConfig().recent_messages || '12');
+    setSummaryBudget(appConfig().summary_budget || '1024');
   });
+
+  const saveContext = async (values: Record<string, string>) => {
+    try {
+      await ensureConfigGroups(['memory']);
+      await saveConfig(values);
+      pushToast(t('memoryContextSaved') as string, 'success', 2500);
+    } catch (e) {
+      setGlobalError((e as Error).message);
+    }
+  };
 
   const changeMemoryMode = async (value: string) => {
     setMemoryMode(value);
@@ -295,6 +314,32 @@ export const MemoryPage: Component = () => {
           <p class="m-0 mt-2 text-xs leading-relaxed text-[var(--color-text-muted)]">
             {t('memoryModeHint') as string}
           </p>
+        </div>
+      
+        <div class="mt-4 border-t border-[var(--color-border-subtle)] pt-4">
+          <Switch
+            checked={autoCompaction()}
+            onChange={(checked) => {
+              setAutoCompaction(checked);
+              void saveContext({ auto_compaction: checked ? 'true' : 'false' });
+            }}
+            label={t('memoryAutoCompaction') as string}
+            hint={t('memoryAutoCompactionHint') as string}
+          />
+          <div class="mt-3 grid gap-3 sm:grid-cols-3">
+            <SelectInput label={t('memoryContextTarget') as string} value={contextTarget()}
+              onChange={(event) => { setContextTarget(event.currentTarget.value); void saveContext({ context_target_tokens: event.currentTarget.value }); }}>
+              <option value="8192">8192</option><option value="16384">16384</option><option value="32768">32768</option>
+            </SelectInput>
+            <SelectInput label={t('memoryRecentMessages') as string} value={recentMessages()}
+              onChange={(event) => { setRecentMessages(event.currentTarget.value); void saveContext({ recent_messages: event.currentTarget.value }); }}>
+              <option value="6">6</option><option value="12">12</option><option value="20">20</option>
+            </SelectInput>
+            <SelectInput label={t('memorySummaryBudget') as string} value={summaryBudget()}
+              onChange={(event) => { setSummaryBudget(event.currentTarget.value); void saveContext({ summary_budget: event.currentTarget.value }); }}>
+              <option value="512">512</option><option value="1024">1024</option><option value="2048">2048</option>
+            </SelectInput>
+          </div>
         </div>
       </section>
       <div class="divide-y divide-[var(--color-border-subtle)] mt-2">

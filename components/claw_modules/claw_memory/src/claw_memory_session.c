@@ -2156,7 +2156,83 @@ esp_err_t claw_memory_stage_note_callback(const claw_core_request_t *request,
     return ESP_OK;
 }
 
-static esp_err_t claw_memory_session_history_collect(const claw_core_request_t *request,
+static esp_err_t claw_memory_history_recent_json(const char *session_id,
+                                                  size_t recent_messages,
+                                                  char **out_json)
+{
+    char *data_path = NULL;
+    char *idx_path = NULL;
+    FILE *file = NULL;
+    claw_memory_session_index_t index = {0};
+    claw_memory_session_index_t view = {0};
+    char summary[CLAW_MEMORY_COMPACT_SUMMARY_MAX] = {0};
+    size_t skip = 0;
+    size_t start = 0;
+    char *json = NULL;
+    esp_err_t err;
+
+    if (!session_id || !out_json) return ESP_ERR_INVALID_ARG;
+    *out_json = NULL;
+    data_path = claw_memory_session_path_dup(session_id);
+    if (!data_path) return ESP_ERR_NO_MEM;
+    idx_path = session_history_idx_path_dup(data_path);
+    if (!idx_path) { free(data_path); return ESP_ERR_NO_MEM; }
+    err = session_history_validate_pair(data_path, idx_path, &index);
+    if (err != ESP_OK || index.count == 0) {
+        session_history_index_free(&index);
+        free(data_path); free(idx_path);
+        return err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
+    }
+    (void)claw_memory_get_compaction(session_id, &skip, summary, sizeof(summary));
+    if (skip > index.count) skip = 0;
+    start = index.count > recent_messages ? index.count - recent_messages : 0;
+    if (start < skip) start = skip;
+    while (start > skip && index.entries[start].record_type != CLAW_CORE_CONTEXT_RECORD_USER) {
+        start--;
+    }
+    file = fopen(data_path, "rb");
+    if (!file) {
+        session_history_index_free(&index);
+        free(data_path); free(idx_path);
+        return ESP_FAIL;
+    }
+    view.entries = index.entries + start;
+    view.count = index.count - start;
+    err = session_history_load_indexed_json(file, &view, &json);
+    fclose(file);
+    session_history_index_free(&index);
+    free(data_path); free(idx_path);
+    if (err != ESP_OK) { free(json); return err; }
+
+    if (skip > 0 && summary[0]) {
+        cJSON *array = cJSON_Parse(json);
+        cJSON *filtered = cJSON_CreateArray();
+        cJSON *note = cJSON_CreateObject();
+        if (!cJSON_IsArray(array) || !filtered || !note) {
+            cJSON_Delete(array); cJSON_Delete(filtered); cJSON_Delete(note);
+            free(json); return ESP_ERR_NO_MEM;
+        }
+        char note_text[CLAW_MEMORY_COMPACT_SUMMARY_MAX + 64];
+        snprintf(note_text, sizeof(note_text), "[Compacted earlier conversation]\n%s", summary);
+        cJSON_AddStringToObject(note, "role", "user");
+        cJSON_AddStringToObject(note, "content", note_text);
+        cJSON_AddItemToArray(filtered, note);
+        cJSON *item;
+        cJSON_ArrayForEach(item, array) {
+            cJSON *copy = cJSON_Duplicate(item, true);
+            if (copy) cJSON_AddItemToArray(filtered, copy);
+        }
+        char *rendered = cJSON_PrintUnformatted(filtered);
+        cJSON_Delete(array); cJSON_Delete(filtered);
+        if (!rendered) { free(json); return ESP_ERR_NO_MEM; }
+        free(json);
+        json = rendered;
+    }
+    *out_json = json;
+    return ESP_OK;
+}
+
+esp_err_t claw_memory_session_history_collect(const claw_core_request_t *request,
                                                      claw_core_context_t *out_context,
                                                      void *user_ctx)
 {
@@ -2171,56 +2247,13 @@ static esp_err_t claw_memory_session_history_collect(const claw_core_request_t *
 
     memset(out_context, 0, sizeof(*out_context));
 
-    err = claw_memory_session_load_json_alloc(request->session_id, &content);
+    err = claw_memory_history_recent_json(request->session_id, s_memory.recent_messages, &content);
     if (err != ESP_OK) {
         return err;
     }
     if (!content || !content[0] || strcmp(content, "[]") == 0) {
         free(content);
         return ESP_ERR_NOT_FOUND;
-    }
-
-    /* An explicit /compact marker folds the oldest records into one summary
-     * message without touching the stored history file. */
-    size_t skip = 0;
-    char summary[CLAW_MEMORY_COMPACT_SUMMARY_MAX];
-
-    if (claw_memory_get_compaction(request->session_id, &skip, summary, sizeof(summary)) == ESP_OK &&
-            skip > 0) {
-        cJSON *array = cJSON_Parse(content);
-        size_t total = cJSON_IsArray(array) ? (size_t)cJSON_GetArraySize(array) : 0;
-
-        if (total > skip) {
-            cJSON *filtered = cJSON_CreateArray();
-            cJSON *note = cJSON_CreateObject();
-
-            if (filtered && note) {
-                char note_text[CLAW_MEMORY_COMPACT_SUMMARY_MAX + 64];
-
-                snprintf(note_text, sizeof(note_text),
-                         "[Compacted earlier conversation]\n%s", summary);
-                cJSON_AddStringToObject(note, "role", "user");
-                cJSON_AddStringToObject(note, "content", note_text);
-                cJSON_AddItemToArray(filtered, note);
-                note = NULL;
-                for (size_t i = skip; i < total; i++) {
-                    cJSON *copy = cJSON_Duplicate(cJSON_GetArrayItem(array, (int)i), true);
-
-                    if (copy) {
-                        cJSON_AddItemToArray(filtered, copy);
-                    }
-                }
-                char *rendered = cJSON_PrintUnformatted(filtered);
-
-                if (rendered) {
-                    free(content);
-                    content = rendered;
-                }
-            }
-            cJSON_Delete(note);
-            cJSON_Delete(filtered);
-        }
-        cJSON_Delete(array);
     }
 
     out_context->kind = CLAW_CORE_CONTEXT_KIND_MESSAGES;

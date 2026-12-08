@@ -202,3 +202,52 @@ lock remains follow-up work.
 - No new live LLM requests were made for this hotfix; cross-session retrieval and
   duplicate/correction tests remain unverified in this increment.
 - Firmware 3 339 216 B; frontend 214 697 B gzip.
+
+---
+
+# 2.2 adaptive context increment
+
+## Implemented
+
+- Memory extraction now sets an explicit `max_output_tokens=512`.
+- Normal session-history context is built from the existing history index rather
+  than loading the complete session JSON:
+  - validates the data/index pair;
+  - applies existing compaction metadata before selecting records;
+  - reads only the recent index range;
+  - starts at a user-record boundary to preserve turn/tool sequences;
+  - injects the existing compaction summary note when present.
+- The `recent_messages` setting is wired into the history provider (default 12).
+- Web UI Memory now exposes:
+  - Automatic compaction (persisted; see limitations);
+  - Input context target 8192/16384/32768;
+  - Recent messages 6/12/20;
+  - Summary budget 512/1024/2048.
+  Defaults are enabled / 16384 / 12 / 1024, RU/EN.
+- Existing memory data, profile, skills and automations were not changed.
+
+## Not implemented
+
+This increment does **not** claim the full 2.2 feature set:
+
+- no new Context Budget Manager or token-bucket enforcement for system prompt,
+  profile, pinned, memory, summary, tools and current request;
+- no automatic LLM summarization/compaction and no incremental summary position;
+- `auto_compaction` and `summary_budget` are persisted settings but are not yet
+  consumed by a summarizer;
+- the existing manual `/compact` path still loads the full history for summary
+  generation (normal context reads now use the indexed range);
+- no new compaction/auxiliary diagnostics or token-usage counters;
+- no live long-dialog OpenCode Go test, so input-token reduction and context
+  latency are not measured.
+
+## Verification
+
+- `idf.py build` passes; application partition flashed.
+- Frontend typecheck/build passes.
+- Boot passes.
+- Context defaults are readable: `auto_compaction=true`,
+  `context_target_tokens=16384`, `recent_messages=12`, `summary_budget=1024`.
+- Existing user memory was not modified.
+
+Firmware 3 340 688 B; frontend 215 433 B gzip.

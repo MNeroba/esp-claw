@@ -60,6 +60,10 @@ static const config_field_def_t CONFIG_FIELDS[] = {
     CONFIG_FIELD("llm",          image_auto_optimize),
     CONFIG_FIELD("im",           session_retention_days),
     CONFIG_FIELD("memory",       memory_mode),
+    CONFIG_FIELD("memory",       auto_compaction),
+    CONFIG_FIELD("memory",       context_target_tokens),
+    CONFIG_FIELD("memory",       recent_messages),
+    CONFIG_FIELD("memory",       summary_budget),
 
     CONFIG_FIELD("im",           tg_bot_token),
     CONFIG_FIELD("im",           tg_admin_user_id),
