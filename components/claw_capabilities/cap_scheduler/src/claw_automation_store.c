@@ -709,8 +709,11 @@ esp_err_t claw_automation_store_commit_txn(const char *id)
     char path[CLAW_AUTOMATION_PATH_MAX];
 
     txn_path(path, sizeof(path), id);
-    remove(path);
-    return ESP_OK;
+    if (remove(path) == 0 || errno == ENOENT) {
+        return ESP_OK;
+    }
+    ESP_LOGE(TAG, "could not remove transaction journal %s: errno=%d", path, errno);
+    return ESP_FAIL;
 }
 
 esp_err_t claw_automation_store_txn_list_json(char **out_json)
@@ -740,6 +743,16 @@ esp_err_t claw_automation_store_txn_list_json(char **out_json)
             strlcat(path, "/", sizeof(path));
             strlcat(path, entry->d_name, sizeof(path));
             if (read_file_alloc(path, 40000, &json) != ESP_OK) {
+                cJSON *bad = cJSON_CreateObject();
+
+                if (bad) {
+                    char id[CLAW_AUTOMATION_ID_LEN];
+                    strlcpy(id, entry->d_name, sizeof(id));
+                    id[strlen(id) - 5] = '\0';
+                    cJSON_AddStringToObject(bad, "id", id);
+                    cJSON_AddStringToObject(bad, "error", "unreadable");
+                    cJSON_AddItemToArray(array, bad);
+                }
                 continue;
             }
             cJSON *root = cJSON_Parse(json);
@@ -748,6 +761,16 @@ esp_err_t claw_automation_store_txn_list_json(char **out_json)
             if (cJSON_IsObject(root)) {
                 cJSON_AddItemToArray(array, root);
             } else {
+                cJSON *bad = cJSON_CreateObject();
+
+                if (bad) {
+                    char id[CLAW_AUTOMATION_ID_LEN];
+                    strlcpy(id, entry->d_name, sizeof(id));
+                    id[strlen(id) - 5] = '\0';
+                    cJSON_AddStringToObject(bad, "id", id);
+                    cJSON_AddStringToObject(bad, "error", "corrupt");
+                    cJSON_AddItemToArray(array, bad);
+                }
                 cJSON_Delete(root);
             }
         }
@@ -1163,6 +1186,72 @@ esp_err_t claw_automation_store_history_json(const char *automation_id,
     cJSON_Delete(array);
     free(files);
     return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+esp_err_t claw_automation_store_add_execution_metrics(const char *exec_id,
+                                                      uint32_t iterations,
+                                                      uint32_t tool_calls,
+                                                      uint32_t prompt_tokens,
+                                                      uint32_t completion_tokens,
+                                                      bool usage_estimated)
+{
+    const size_t max_files = 512;
+    history_file_t *files = calloc(max_files, sizeof(history_file_t));
+    esp_err_t err = ESP_ERR_NO_MEM;
+
+    if (!files) {
+        return ESP_ERR_NO_MEM;
+    }
+    size_t count = collect_history_files(NULL, files, max_files);
+
+    err = ESP_ERR_NOT_FOUND;
+    for (size_t i = 0; i < count; i++) {
+        if (strstr(files[i].path, exec_id) == NULL) {
+            continue;
+        }
+        char *json = read_json_file(files[i].path);
+
+        if (!json) {
+            err = ESP_FAIL;
+            break;
+        }
+        cJSON *root = cJSON_Parse(json);
+
+        free(json);
+        if (!cJSON_IsObject(root)) {
+            cJSON_Delete(root);
+            err = ESP_ERR_INVALID_RESPONSE;
+            break;
+        }
+        cJSON *v;
+        v = cJSON_GetObjectItem(root, "iterations");
+        cJSON_ReplaceItemInObjectCaseSensitive(root, "iterations",
+            cJSON_CreateNumber((cJSON_IsNumber(v) ? (double)v->valuedouble : 0) + iterations));
+        v = cJSON_GetObjectItem(root, "tool_calls");
+        cJSON_ReplaceItemInObjectCaseSensitive(root, "tool_calls",
+            cJSON_CreateNumber((cJSON_IsNumber(v) ? (double)v->valuedouble : 0) + tool_calls));
+        v = cJSON_GetObjectItem(root, "prompt_tokens");
+        cJSON_ReplaceItemInObjectCaseSensitive(root, "prompt_tokens",
+            cJSON_CreateNumber((cJSON_IsNumber(v) ? (double)v->valuedouble : 0) + prompt_tokens));
+        v = cJSON_GetObjectItem(root, "completion_tokens");
+        cJSON_ReplaceItemInObjectCaseSensitive(root, "completion_tokens",
+            cJSON_CreateNumber((cJSON_IsNumber(v) ? (double)v->valuedouble : 0) + completion_tokens));
+        cJSON_ReplaceItemInObjectCaseSensitive(root, "usage_estimated",
+            cJSON_CreateBool(usage_estimated ||
+                cJSON_IsTrue(cJSON_GetObjectItem(root, "usage_estimated"))));
+        char *rendered = cJSON_PrintUnformatted(root);
+
+        cJSON_Delete(root);
+        if (!rendered) {
+            err = ESP_ERR_NO_MEM;
+            break;
+        }
+        err = write_atomic(files[i].path, rendered, strlen(rendered));
+        free(rendered);
+        break;
+    }
+    free(files);
+    return err;
 }
 
 esp_err_t claw_automation_store_execution_json(const char *exec_id, char **out_json)

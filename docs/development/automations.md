@@ -284,6 +284,21 @@ Device (ESP32-S3 N16R8, `ota_1`):
   `/task_run`, `/task_edit` call the same manager (interactive Telegram checks
   remain administrator-only).
 
+## Final stabilization (ccd5096f)
+
+* The queue cannot pop while `slot_blocked`; the worker waits on the exact Agent
+  Core request id and clears the slot only after a real response. Drain usage is
+  merged into the execution record. Unconfirmed drains do not spin the CPU.
+* Cancellation before request-id assignment, before retries and after backoff is
+  honored. Cancellation is not reset until the request is confirmed finished.
+* Token budget subtracts a content-based estimate of system prompt, messages,
+  tool schemas/arguments/results before choosing the output cap. Estimates are
+  bounded and allocation-free; total usage/iterations/tool calls accumulate over
+  attempts and drain. This is an estimate, not a tokenizer-accurate reservation.
+* Transaction reconciliation is dirty-driven and locked: stale revisions are
+  discarded, unreadable journals are kept for diagnostics, journal deletion is
+  checked, and the scheduler is re-synced after roll-forward.
+
 ## Corrective audit changes (a0753454)
 
 * Automatic DATA formatting and the boot repair call were removed;
@@ -350,6 +365,9 @@ Device (ESP32-S3 N16R8, `ota_1`):
   interval catch-up fallback are present, but the on-device boot test still did
   not produce a catch-up execution. The UI labels the option **experimental**;
   do not rely on it for critical schedules.
+* An unconfirmed Agent Core drain blocks the single automation worker until the
+  request returns; this is deliberate to preserve slot ownership and means a core
+  that never answers will stall automations until reboot.
 
 ## Limitations
 

@@ -108,7 +108,7 @@ Implemented:
 - Web UI: draft confirmation in Web Chat, capability select, storage/scheduler
   warnings, real delivery status, timezone notes.
 
-Verified on device: build/flash (3 266 384 B), no format on boot, reminder/agent
+Verified on device: build/flash (3 268 560 B), no format on boot, reminder/agent
 success, output cap, duplicate 409, cancel, draft confirm/single-use, cron/time
 validation, capability allowlist, Web UI embedded.
 
@@ -138,3 +138,33 @@ Not verified / known:
 Regression checks: reminder success/stored, agent success with `changed=false`
 and delivery skipped for unstructured on_change, cancel -> cancelled, build/flash
 3.26 MB, no DATA format, NVS untouched.
+
+## Final stabilization (ccd5096f)
+
+- `queue_pop()` refuses to run while `slot_blocked`; the worker waits for the
+  exact request id and only an actual response clears the slot. Drain metrics are
+  merged into the persisted execution. A blocked slot does not busy-loop.
+- Cancellation before request-id assignment is handled explicitly; cancellation
+  is checked before every retry and after backoff.
+- Context budget is estimated from actual strings (system prompt, messages, tool
+  schemas/arguments/results) with a bounded allocation-free walk; it is subtracted
+  from the remaining budget before output cap selection. Total iterations/tool
+  calls/tokens are accumulated across attempts and drain.
+- Transaction reconciliation is dirty-driven, runs under the automation lock,
+  discards stale revisions, keeps unreadable journals for diagnostics, checks
+  journal deletion, and re-syncs the scheduler. Mutations mark the journal dirty.
+
+Actual checks:
+
+| Check | Result |
+|---|---|
+| Queue gating: A times out, B queued | B started only after A finished |
+| Immediate cancel | `cancelled`, slot released |
+| Long context, budget 300 | failed before LLM: `automation context exceeds remaining token budget` |
+| Injected unfinished txn, reboot | definition+instruction rolled forward (rev 2), journal removed |
+| Create/update/run after reconciliation | pass (txn journal committed each time) |
+| Firmware | 3 268 560 B |
+
+Unverified by design/limitation: an unconfirmed drain blocks the single automation
+worker until the request returns; there is no hard timeout that would safely release
+the slot. Misfire `run_once` stays experimental.

@@ -2,6 +2,22 @@
 
 ## 2026-12-08
 
+### Final stabilization (Automation Manager)
+
+* Queue pop is blocked while an execution slot awaits confirmation; the worker
+  waits on the exact Agent Core request id, does not treat arbitrary receive errors
+  as completion, merges drain usage into the execution record and avoids busy-looping.
+* Cancellation before request-id assignment, before retries and after backoff is
+  handled; the cancellation flag is kept until final completion.
+* Token budget now subtracts a bounded content-based estimate of the actual next
+  request context before choosing the output cap; iteration/tool-call/token usage
+  accumulates across attempts and drain; `usage_estimated` is persisted.
+* Transaction reconciliation is dirty-driven, locked and revision-aware; stale
+  journals are discarded, unreadable journals are preserved, commit failures are
+  retried, and scheduler state is re-synced after roll-forward.
+* Firmware rebuilt (3 268 560 B); docs updated. Misfire `run_once` remains
+  experimental.
+
 ### Final lifecycle fixes (Automation Manager)
 
 * Execution results are persisted with `delivery=pending` **before** delivery; a

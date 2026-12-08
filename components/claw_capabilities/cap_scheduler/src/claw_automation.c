@@ -156,7 +156,8 @@ static struct {
     volatile bool cancel_requested;
     bool misfire_checked;
     bool misfire_running;
-    bool txn_checked;
+    volatile bool txn_checked;
+    volatile bool txn_dirty;
     bool slot_blocked;
     uint32_t next_exec_seq;
 } s_run;
@@ -178,6 +179,7 @@ static void automation_unlock(void)
 static bool automation_storage_available(void);
 static void automation_handle_misfire(void);
 static void automation_reconcile_transactions(void);
+static void automation_mark_txn_dirty(void);
 
 static int64_t automation_wall_ms(void)
 {
@@ -241,7 +243,7 @@ static bool queue_pop(automation_queue_item_t *out)
     bool ok = false;
 
     automation_lock();
-    if (s_run.count > 0) {
+    if (!s_run.slot_blocked && s_run.count > 0) {
         *out = s_run.queue[s_run.head];
         s_run.head = (s_run.head + 1) % CLAW_AUTOMATION_QUEUE_LEN;
         s_run.count--;
@@ -658,7 +660,9 @@ static void run_agent(const claw_automation_def_t *def,
                       claw_automation_execution_t *exec,
                       char **out_result,
                       uint32_t timeout_ms,
-                      uint32_t token_budget)
+                      uint32_t token_budget,
+                      uint32_t max_iterations,
+                      uint32_t max_tool_calls)
 {
     char session_id[CLAW_SESSION_MGR_ID_SIZE];
 
@@ -717,8 +721,8 @@ static void run_agent(const claw_automation_def_t *def,
     input.target_chat_id = def->id;
     input.token_budget = token_budget;
     input.max_output_tokens = def->max_output_tokens;
-    input.max_iterations = def->max_iterations;
-    input.max_tool_calls = def->max_tool_calls;
+    input.max_iterations = max_iterations;
+    input.max_tool_calls = max_tool_calls;
 
     esp_err_t err = claw_agent_mgr_post_root_message(&input, 5000, &receipt);
 
@@ -734,14 +738,24 @@ static void run_agent(const claw_automation_def_t *def,
         strlcpy(exec->error, "automation session is busy", sizeof(exec->error));
         return;
     }
+    claw_core_response_t response = {0};
+    bool request_confirmed = false;
+
     exec->request_id = receipt.run_id;
     automation_lock();
     s_run.active_request_id = receipt.run_id;
     s_run.slot_blocked = false;
+    bool cancelled_before_id = s_run.cancel_requested;
     automation_unlock();
-
-    claw_core_response_t response = {0};
-    bool request_confirmed = false;
+    if (cancelled_before_id) {
+        (void)claw_agent_mgr_cancel_root_request(receipt.run_id);
+        exec->state = CLAW_AUTOMATION_STATE_CANCELLED;
+        strlcpy(exec->error, "cancelled before request id", sizeof(exec->error));
+        automation_lock();
+        s_run.slot_blocked = true; /* drain before releasing the slot */
+        automation_unlock();
+        goto done;
+    }
 
     err = claw_agent_mgr_receive_root_for(receipt.run_id, &response, timeout_ms);
     if (err == ESP_ERR_TIMEOUT) {
@@ -752,10 +766,14 @@ static void run_agent(const claw_automation_def_t *def,
             claw_core_response_t drained = {0};
 
             drain_err = claw_agent_mgr_receive_root_for(receipt.run_id, &drained, 2000);
-            free(drained.text);
-            free(drained.error_message);
-            free(drained.target_channel);
-            free(drained.target_chat_id);
+            if (drain_err == ESP_OK) {
+                exec->iterations += drained.iterations;
+                exec->tool_calls += drained.tool_calls;
+                exec->prompt_tokens += drained.prompt_tokens;
+                exec->completion_tokens += drained.completion_tokens;
+                exec->usage_estimated = exec->usage_estimated || drained.usage_estimated;
+            }
+            claw_core_response_free(&drained);
         }
         if (drain_err == ESP_ERR_TIMEOUT) {
             exec->state = CLAW_AUTOMATION_STATE_FAILED;
@@ -770,10 +788,16 @@ static void run_agent(const claw_automation_def_t *def,
         strlcpy(exec->error, "execution timeout", sizeof(exec->error));
         goto done;
     }
-    request_confirmed = err != ESP_ERR_TIMEOUT;
+    request_confirmed = err == ESP_OK;
     if (err != ESP_OK) {
         exec->state = CLAW_AUTOMATION_STATE_FAILED;
         snprintf(exec->error, sizeof(exec->error), "receive: %s", esp_err_to_name(err));
+        if (err != ESP_ERR_TIMEOUT) {
+            /* A non-response error does not prove the request finished. */
+            automation_lock();
+            s_run.slot_blocked = true;
+            automation_unlock();
+        }
         goto done;
     }
     exec->iterations += response.iterations;
@@ -1032,6 +1056,14 @@ static void execute_item(const automation_queue_item_t *item)
     uint32_t attempt = 0;
 
     for (;;) {
+        automation_lock();
+        bool cancelled_now = s_run.cancel_requested;
+        automation_unlock();
+        if (cancelled_now) {
+            exec.state = CLAW_AUTOMATION_STATE_CANCELLED;
+            strlcpy(exec.error, "cancelled", sizeof(exec.error));
+            break;
+        }
         free(result);
         result = NULL;
         exec.state = CLAW_AUTOMATION_STATE_RUNNING;
@@ -1049,6 +1081,27 @@ static void execute_item(const automation_queue_item_t *item)
 
                 remaining_budget = used < def.token_budget ? def.token_budget - used : 0;
             }
+            uint32_t remaining_iterations = 0;
+            uint32_t remaining_tools = 0;
+
+            if (def.max_iterations > 0) {
+                if (exec.iterations >= def.max_iterations) {
+                    exec.state = CLAW_AUTOMATION_STATE_FAILED;
+                    strlcpy(exec.error, "execution iteration limit reached",
+                            sizeof(exec.error));
+                    break;
+                }
+                remaining_iterations = def.max_iterations - exec.iterations;
+            }
+            if (def.max_tool_calls > 0) {
+                if (exec.tool_calls >= def.max_tool_calls) {
+                    exec.state = CLAW_AUTOMATION_STATE_FAILED;
+                    strlcpy(exec.error, "execution tool call limit reached",
+                            sizeof(exec.error));
+                    break;
+                }
+                remaining_tools = def.max_tool_calls - exec.tool_calls;
+            }
             if (remaining_ms <= 0 || (def.token_budget > 0 && remaining_budget == 0)) {
                 exec.state = CLAW_AUTOMATION_STATE_TIMEOUT;
                 strlcpy(exec.error, "execution deadline or token budget exhausted",
@@ -1056,7 +1109,8 @@ static void execute_item(const automation_queue_item_t *item)
                 break;
             }
             run_agent(&def, instruction, &exec, &result,
-                      (uint32_t)remaining_ms, remaining_budget);
+                      (uint32_t)remaining_ms, remaining_budget,
+                      remaining_iterations, remaining_tools);
             break;
         }
         case CLAW_AUTOMATION_TYPE_MONITORING:
@@ -1077,6 +1131,14 @@ static void execute_item(const automation_queue_item_t *item)
         ESP_LOGW(TAG, "retrying automation %s after transient failure (%u/%u)",
                  def.id, (unsigned)attempt, (unsigned)def.retries);
         vTaskDelay(pdMS_TO_TICKS(1000));
+        automation_lock();
+        bool cancel_after_backoff = s_run.cancel_requested;
+        automation_unlock();
+        if (cancel_after_backoff) {
+            exec.state = CLAW_AUTOMATION_STATE_CANCELLED;
+            strlcpy(exec.error, "cancelled during retry backoff", sizeof(exec.error));
+            break;
+        }
     }
 
     exec.finished_ms = automation_wall_ms();
@@ -1098,6 +1160,58 @@ static void execute_item(const automation_queue_item_t *item)
              claw_automation_state_name(exec.state));
 }
 
+static bool automation_service_blocked_request(void)
+{
+    uint32_t request_id;
+    char exec_id[CLAW_AUTOMATION_EXEC_ID_LEN];
+
+    automation_lock();
+    request_id = s_run.active_request_id;
+    strlcpy(exec_id, s_run.active_exec_id, sizeof(exec_id));
+    automation_unlock();
+    if (request_id == 0) {
+        automation_lock();
+        s_run.active_exec_id[0] = '\0';
+        s_run.active_automation_id[0] = '\0';
+        s_run.slot_blocked = false;
+        s_run.cancel_requested = false;
+        automation_unlock();
+        return true;
+    }
+    claw_core_response_t response = {0};
+    esp_err_t err = claw_agent_mgr_receive_root_for(request_id, &response, 1000);
+
+    if (err == ESP_OK) {
+        if (exec_id[0]) {
+            esp_err_t patch = claw_automation_store_add_execution_metrics(
+                                  exec_id, response.iterations, response.tool_calls,
+                                  response.prompt_tokens, response.completion_tokens,
+                                  response.usage_estimated);
+
+            if (patch != ESP_OK) {
+                ESP_LOGW(TAG, "could not record drained metrics for %s: %s",
+                         exec_id, esp_err_to_name(patch));
+            }
+        }
+        claw_core_response_free(&response);
+        automation_lock();
+        s_run.active_request_id = 0;
+        s_run.active_exec_id[0] = '\0';
+        s_run.active_automation_id[0] = '\0';
+        s_run.slot_blocked = false;
+        s_run.cancel_requested = false;
+        automation_unlock();
+        return true;
+    }
+    /* Only a real response confirms completion. Do not free the slot on an
+     * arbitrary receive error or on timeout. */
+    if (err != ESP_ERR_TIMEOUT) {
+        ESP_LOGW(TAG, "blocked request %" PRIu32 " receive error: %s",
+                 request_id, esp_err_to_name(err));
+    }
+    return false;
+}
+
 static void automation_worker(void *arg)
 {
     (void)arg;
@@ -1105,29 +1219,22 @@ static void automation_worker(void *arg)
     for (;;) {
         automation_queue_item_t item;
 
-        if (xSemaphoreTake(s_run.wake, pdMS_TO_TICKS(1000)) != pdTRUE) {
-            if (s_run.slot_blocked) {
-                claw_core_handle_t core = claw_agent_mgr_get_root_core();
-                claw_core_diagnostics_t diag = {0};
-
-                if (!core || (claw_core_get_diagnostics(core, &diag) == ESP_OK &&
-                              diag.active_sessions == 0 && diag.queue_depth == 0)) {
-                    automation_lock();
-                    s_run.active_request_id = 0;
-                    s_run.active_exec_id[0] = '\0';
-                    s_run.active_automation_id[0] = '\0';
-                    s_run.slot_blocked = false;
-                    s_run.cancel_requested = false;
-                    automation_unlock();
-                }
+        if (s_run.slot_blocked) {
+            /* Wait for the exact request that could not be drained before
+             * accepting anything else from the queue. */
+            if (!automation_service_blocked_request()) {
+                vTaskDelay(pdMS_TO_TICKS(200));
             }
+            continue;
+        }
+        if (xSemaphoreTake(s_run.wake, pdMS_TO_TICKS(1000)) != pdTRUE) {
             automation_reconcile_transactions();
             if (!s_run.misfire_checked && esp_timer_get_time() > 8000000LL) {
                 automation_handle_misfire();
             }
             continue;
         }
-        while (queue_pop(&item)) {
+        while (!s_run.slot_blocked && queue_pop(&item)) {
             execute_item(&item);
         }
     }
@@ -1228,6 +1335,7 @@ esp_err_t claw_automation_create(const claw_automation_def_t *def,
         automation_unlock();
         return txn_err;
     }
+    automation_mark_txn_dirty();
     err_code = claw_automation_store_save_def(copy, instruction ? instruction : "");
     if (err_code != ESP_OK) {
         (void)claw_automation_store_commit_txn(copy->id);
@@ -1245,7 +1353,9 @@ esp_err_t claw_automation_create(const claw_automation_def_t *def,
         automation_unlock();
         return err_code;
     }
-    (void)claw_automation_store_commit_txn(copy->id);
+    if (claw_automation_store_commit_txn(copy->id) != ESP_OK) {
+        automation_mark_txn_dirty();
+    }
     strlcpy(out_id, copy->id, out_id_size);
     free(copy);
     automation_unlock();
@@ -1318,6 +1428,7 @@ esp_err_t claw_automation_update(const char *id,
         automation_unlock();
         return txn_err;
     }
+    automation_mark_txn_dirty();
     err_code = claw_automation_store_save_def(copy, instruction ? instruction : "");
     if (err_code == ESP_OK) {
         err_code = claw_automation_sync_scheduler(copy);
@@ -1334,8 +1445,8 @@ esp_err_t claw_automation_update(const char *id,
             /* Leave the transaction for boot reconciliation (roll forward). */
             ESP_LOGE(TAG, "update rollback failed; transaction kept for recovery");
         }
-    } else {
-        (void)claw_automation_store_commit_txn(copy->id);
+    } else if (claw_automation_store_commit_txn(copy->id) != ESP_OK) {
+        automation_mark_txn_dirty();
     }
     free(current_instruction);
     free(copy);
@@ -1349,7 +1460,10 @@ esp_err_t claw_automation_remove(const char *id)
         return ESP_ERR_INVALID_ARG;
     }
     (void)claw_automation_remove_scheduler(id);
-    return claw_automation_store_delete_def(id);
+    esp_err_t err = claw_automation_store_delete_def(id);
+
+    automation_mark_txn_dirty();
+    return err;
 }
 
 esp_err_t claw_automation_set_enabled(const char *id, bool enabled)
@@ -1368,6 +1482,7 @@ esp_err_t claw_automation_set_enabled(const char *id, bool enabled)
     if (err == ESP_OK) {
         (void)claw_automation_sync_scheduler(&def);
     }
+    automation_mark_txn_dirty();
     free(instruction);
     return err;
 }
@@ -1391,6 +1506,7 @@ esp_err_t claw_automation_pause(const char *id)
         snprintf(sched_id, sizeof(sched_id), "auto_%s", id);
         (void)cap_scheduler_pause(sched_id);
     }
+    automation_mark_txn_dirty();
     free(instruction);
     return err;
 }
@@ -1412,6 +1528,7 @@ esp_err_t claw_automation_resume(const char *id)
     if (err == ESP_OK) {
         (void)claw_automation_sync_scheduler(&def);
     }
+    automation_mark_txn_dirty();
     free(instruction);
     return err;
 }
@@ -1939,9 +2056,14 @@ void claw_automation_set_draft_ui_fn(claw_automation_draft_ui_fn fn, void *user_
     s_automation.draft_ui_user_ctx = user_ctx;
 }
 
+static void automation_mark_txn_dirty(void)
+{
+    s_run.txn_dirty = true;
+}
+
 static void automation_reconcile_transactions(void)
 {
-    if (s_run.txn_checked) {
+    if (s_run.txn_checked && !s_run.txn_dirty) {
         return;
     }
     char *json = NULL;
@@ -1959,18 +2081,36 @@ static void automation_reconcile_transactions(void)
     bool retry = false;
     cJSON *item = NULL;
 
+    automation_lock();
     cJSON_ArrayForEach(item, array) {
         const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(item, "id"));
         cJSON *def_json = cJSON_GetObjectItem(item, "def");
         const char *instruction = cJSON_GetStringValue(
                                       cJSON_GetObjectItem(item, "instruction"));
+        const char *error = cJSON_GetStringValue(cJSON_GetObjectItem(item, "error"));
         claw_automation_def_t *def = calloc(1, sizeof(*def));
 
-        if (!def || !id || !id[0] || !cJSON_IsObject(def_json) ||
+        if (!def || !id || !id[0] || error || !cJSON_IsObject(def_json) ||
                 claw_automation_def_from_json(def_json, def) != ESP_OK) {
+            /* Unreadable journals are kept for diagnostics and retried; they are
+             * never reported as successfully reconciled. */
             free(def);
             retry = true;
             continue;
+        }
+        claw_automation_def_t current;
+
+        if (load_or_default(id, &current) == ESP_OK) {
+            if (current.revision >= def->revision) {
+                if (claw_automation_store_commit_txn(id) != ESP_OK) {
+                    retry = true;
+                } else {
+                    ESP_LOGW(TAG, "discarded stale transaction %s (rev %u <= %u)",
+                             id, (unsigned)def->revision, (unsigned)current.revision);
+                }
+                free(def);
+                continue;
+            }
         }
         esp_err_t err = claw_automation_store_save_def(def,
                                                        instruction ? instruction : "");
@@ -1978,8 +2118,11 @@ static void automation_reconcile_transactions(void)
             err = claw_automation_sync_scheduler(def);
         }
         if (err == ESP_OK) {
-            (void)claw_automation_store_commit_txn(id);
-            ESP_LOGW(TAG, "reconciled automation transaction %s", id);
+            if (claw_automation_store_commit_txn(id) != ESP_OK) {
+                retry = true;
+            } else {
+                ESP_LOGW(TAG, "reconciled automation transaction %s", id);
+            }
         } else {
             ESP_LOGE(TAG, "transaction %s reconciliation failed: %s", id,
                      esp_err_to_name(err));
@@ -1990,7 +2133,9 @@ static void automation_reconcile_transactions(void)
     cJSON_Delete(array);
     if (!retry) {
         s_run.txn_checked = true;
+        s_run.txn_dirty = false;
     }
+    automation_unlock();
 }
 
 static bool automation_state_set_seen(const char *id, int seen)

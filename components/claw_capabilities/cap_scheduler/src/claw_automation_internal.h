@@ -72,6 +72,7 @@ esp_err_t claw_automation_store_load_draft(const char *draft_id, char **out_json
 esp_err_t claw_automation_store_list_drafts_json(const char *owner, char **out_json);
 esp_err_t claw_automation_store_begin_txn(const char *id, cJSON *def, const char *instruction);
 esp_err_t claw_automation_store_commit_txn(const char *id);
+esp_err_t claw_automation_store_add_execution_metrics(const char *exec_id, uint32_t iterations, uint32_t tool_calls, uint32_t prompt_tokens, uint32_t completion_tokens, bool usage_estimated);
 esp_err_t claw_automation_store_txn_list_json(char **out_json);
 esp_err_t claw_automation_store_delete_draft(const char *draft_id);
 esp_err_t claw_automation_store_claim_draft(const char *draft_id);

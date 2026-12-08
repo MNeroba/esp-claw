@@ -36,6 +36,38 @@ static bool tool_call_is_valid(const claw_llm_tool_call_t *tool_call)
     return true;
 }
 
+/* Bounded, allocation-free estimate of the next request's textual context.
+ * Counts actual strings (including tool arguments/results) rather than a fixed
+ * per-message amount. The cap prevents pathological inputs from dominating. */
+static uint32_t estimate_json_chars(const cJSON *node, uint32_t cap)
+{
+    uint32_t chars = 8;
+
+    if (!node || cap <= chars) {
+        return 0;
+    }
+    if (cJSON_IsString(node) && node->valuestring) {
+        size_t len = strlen(node->valuestring);
+
+        if (len > cap - chars) {
+            len = cap - chars;
+        }
+        chars += (uint32_t)len;
+    } else if (cJSON_IsObject(node) || cJSON_IsArray(node)) {
+        const cJSON *child = NULL;
+
+        cJSON_ArrayForEach(child, node) {
+            if (chars >= cap) {
+                break;
+            }
+            uint32_t part = estimate_json_chars(child, cap - chars);
+
+            chars += part;
+        }
+    }
+    return chars > cap ? cap : chars;
+}
+
 static bool tool_calls_are_valid(const claw_llm_response_t *response)
 {
     size_t i;
@@ -355,23 +387,25 @@ void claw_core_agent_loop_task(void *arg)
                     err = ESP_ERR_INVALID_STATE;
                     goto finish_request;
                 }
-                /* Include a conservative estimate of the next request context
-                 * (system prompt + messages + tool schemas) before spending the
-                 * remaining budget. */
-                uint64_t context_tokens =
-                    (uint64_t)(strlen(system_prompt ? system_prompt : "") / 4) +
-                    (uint64_t)cJSON_GetArraySize(messages) * 128ULL +
-                    (uint64_t)(strlen(tools_json ? tools_json : "") / 4);
+                /* Estimate the actual next request context (system prompt,
+                 * messages, tool schemas, tool arguments and tool results)
+                 * without serializing a second copy of the JSON tree. */
+                uint64_t context_chars = strlen(system_prompt ? system_prompt : "") +
+                                         strlen(tools_json ? tools_json : "") +
+                                         estimate_json_chars(messages, 262144);
+                uint64_t context_tokens = context_chars / 4 + 32;
+                uint64_t remaining_after_context = remaining > context_tokens ?
+                                                  remaining - context_tokens : 0;
 
-                if (context_tokens >= remaining) {
+                if (remaining_after_context == 0) {
                     response.view.error_message = claw_utils_string_dup(
                         "automation context exceeds remaining token budget");
                     err = ESP_ERR_INVALID_STATE;
                     goto finish_request;
                 }
-                if (effective_max_output == 0 || effective_max_output > remaining) {
-                    effective_max_output = remaining > UINT32_MAX ? UINT32_MAX :
-                                           (uint32_t)remaining;
+                if (effective_max_output == 0 || effective_max_output > remaining_after_context) {
+                    effective_max_output = remaining_after_context > UINT32_MAX ?
+                                           UINT32_MAX : (uint32_t)remaining_after_context;
                 }
             }
             claw_core_control_set_phase(core, CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP);
