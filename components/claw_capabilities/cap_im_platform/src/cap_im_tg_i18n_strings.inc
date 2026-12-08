@@ -251,6 +251,7 @@ X("remind_failed", "Could not schedule the reminder: %s", "Не удалось �
 X("remind_bad_time", "Could not parse the delay. Use 30s, 10m, 2h or 1d.", "Не удалось разобрать задержку. Используйте 30s, 10m, 2h или 1d.")
 X("remind_empty", "The reminder text is empty.", "Текст напоминания пуст.")
 X("remind_usage", "Usage: /remind [delay] text", "Использование: /remind [задержка] текст")
+X("remind_disabled", "Notifications are disabled. Enable them in /settings to receive reminders.", "Уведомления отключены. Включите их в /settings, чтобы получать напоминания.")
 X("remind_limit", "The scheduler is full (%d tasks). Delete a task first.", "Планировщик заполнен (%d задач). Сначала удалите задачу.")
 X("remind_timezone", "Device time zone: %s", "Часовой пояс устройства: %s")
 

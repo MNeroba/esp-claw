@@ -405,6 +405,9 @@ esp_err_t cap_im_tg_cmd_remind(const cap_im_tg_cmd_ctx_t *ctx)
     time_t now = time(NULL);
     bool wall_clock;
 
+    if (!cap_im_tg_ui_config().notifications) {
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "remind_disabled"));
+    }
     if (!cursor[0]) {
         cap_im_tg_pending_set(CAP_IM_TG_PENDING_REMIND);
         return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "remind_prompt"));

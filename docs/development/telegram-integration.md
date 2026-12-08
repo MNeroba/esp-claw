@@ -111,6 +111,8 @@ localized notice if invoked directly.
   registers `ru`, `en`, and a default scope so both behaviours are covered.
 * Settings changed from Telegram are persisted through a hook into the
   application config; no flash write happens per message.
+* The **Notifications** switch gates scheduled reminders (`/remind` explains how
+  to re-enable them); the **Live progress** switch removes the progress message.
 
 ## Command menu registration
 
