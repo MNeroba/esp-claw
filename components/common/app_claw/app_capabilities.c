@@ -487,6 +487,8 @@ static esp_err_t app_cap_tg_persist_ui(const cap_im_tg_ui_config_t *ui, void *us
                 sizeof(config->tg_live_progress));
         strlcpy(config->tg_notifications, ui->notifications ? "true" : "false",
                 sizeof(config->tg_notifications));
+        strlcpy(config->tg_quick_actions, ui->quick_actions ? "true" : "false",
+                sizeof(config->tg_quick_actions));
         strlcpy(config->tg_auto_register, ui->auto_register_commands ? "true" : "false",
                 sizeof(config->tg_auto_register));
         err = app_claw_apply_config(config);
@@ -505,6 +507,7 @@ static esp_err_t app_cap_register_im_tg(const app_claw_config_t *config,
                             .language = app_cap_tg_language(config->tg_language),
                             .live_progress = app_cap_bool_is_true(config->tg_live_progress),
                             .notifications = app_cap_bool_is_true(config->tg_notifications),
+                            .quick_actions = app_cap_bool_is_true(config->tg_quick_actions),
                             .auto_register_commands = config->tg_auto_register[0] == '\0' ||
                                                       app_cap_bool_is_true(config->tg_auto_register),
                         }),

@@ -50,6 +50,7 @@ typedef struct {
 #define APP_DEFAULT_TG_LANGUAGE              "auto"
 #define APP_DEFAULT_TG_LIVE_PROGRESS         "true"
 #define APP_DEFAULT_TG_NOTIFICATIONS         "true"
+#define APP_DEFAULT_TG_QUICK_ACTIONS         "false"
 #define APP_DEFAULT_TG_AUTO_REGISTER         "true"
 #define APP_DEFAULT_SEARCH_BRAVE_KEY         ""
 #define APP_DEFAULT_SEARCH_PROVIDER          "tavily"
@@ -85,6 +86,7 @@ static const app_config_field_t s_fields[] = {
     APP_CONFIG_FIELD(tg_language, "tg_language", APP_DEFAULT_TG_LANGUAGE),
     APP_CONFIG_FIELD(tg_live_progress, "tg_live_prog", APP_DEFAULT_TG_LIVE_PROGRESS),
     APP_CONFIG_FIELD(tg_notifications, "tg_notify", APP_DEFAULT_TG_NOTIFICATIONS),
+    APP_CONFIG_FIELD(tg_quick_actions, "tg_quick_act", APP_DEFAULT_TG_QUICK_ACTIONS),
     APP_CONFIG_FIELD(tg_auto_register, "tg_auto_reg", APP_DEFAULT_TG_AUTO_REGISTER),
     APP_CONFIG_FIELD(search_brave_key, "brave_key", APP_DEFAULT_SEARCH_BRAVE_KEY),
     APP_CONFIG_FIELD(search_provider, "search_provider", APP_DEFAULT_SEARCH_PROVIDER),
@@ -356,6 +358,7 @@ void app_config_to_claw(const app_config_t *config, app_claw_config_t *out)
     strlcpy(out->tg_language, config->tg_language, sizeof(out->tg_language));
     strlcpy(out->tg_live_progress, config->tg_live_progress, sizeof(out->tg_live_progress));
     strlcpy(out->tg_notifications, config->tg_notifications, sizeof(out->tg_notifications));
+    strlcpy(out->tg_quick_actions, config->tg_quick_actions, sizeof(out->tg_quick_actions));
     strlcpy(out->tg_auto_register, config->tg_auto_register, sizeof(out->tg_auto_register));
     strlcpy(out->search_brave_key, config->search_brave_key, sizeof(out->search_brave_key));
     strlcpy(out->search_provider, config->search_provider, sizeof(out->search_provider));

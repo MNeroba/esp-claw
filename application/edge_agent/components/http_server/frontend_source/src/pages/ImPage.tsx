@@ -20,6 +20,7 @@ type ImForm = {
   tg_language: TelegramLanguage;
   tg_live_progress: boolean;
   tg_notifications: boolean;
+  tg_quick_actions: boolean;
   tg_auto_register: boolean;
 };
 
@@ -51,6 +52,7 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
       tg_language: telegramLanguage(config.tg_language),
       tg_live_progress: telegramFlag(config.tg_live_progress, true),
       tg_notifications: telegramFlag(config.tg_notifications, true),
+      tg_quick_actions: telegramFlag(config.tg_quick_actions, false),
       tg_auto_register: telegramFlag(config.tg_auto_register, true),
     }),
     fromForm: (form) => ({
@@ -60,6 +62,7 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
       tg_language: form.tg_language,
       tg_live_progress: form.tg_live_progress ? 'true' : 'false',
       tg_notifications: form.tg_notifications ? 'true' : 'false',
+      tg_quick_actions: form.tg_quick_actions ? 'true' : 'false',
       tg_auto_register: form.tg_auto_register ? 'true' : 'false',
     }),
   });
@@ -176,6 +179,12 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
             onChange={(checked) => tab.setForm('tg_notifications', checked)}
             label={t('tgNotifications') as string}
             hint={t('tgNotificationsHint') as string}
+          />
+          <Switch
+            checked={tab.form.tg_quick_actions}
+            onChange={(checked) => tab.setForm('tg_quick_actions', checked)}
+            label={t('tgQuickActions') as string}
+            hint={t('tgQuickActionsHint') as string}
           />
           <Switch
             checked={tab.form.tg_auto_register}

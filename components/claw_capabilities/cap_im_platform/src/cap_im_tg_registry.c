@@ -531,6 +531,13 @@ static void cap_im_tg_cb_settings(const cap_im_tg_cmd_ctx_t *ctx,
         cap_im_tg_cmd_settings(ctx);
         return;
     }
+    if (strcmp(verb, "qa") == 0) {
+        config.quick_actions = strcmp(arg, "1") == 0;
+        (void)cap_im_tg_ui_config_save(&config);
+        if (!config.quick_actions) cap_im_tg_clear_quick_actions();
+        cap_im_tg_cmd_settings(ctx);
+        return;
+    }
     if (strcmp(verb, "menu") == 0) {
         if (strcmp(arg, "refresh") == 0) {
             esp_err_t err = cap_im_tg_request_command_sync(true);

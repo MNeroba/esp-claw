@@ -623,6 +623,9 @@ export const en = {
   tgLiveProgress: 'Live progress',
   tgLiveProgressHint:
     'Updates one message in place while the agent works, instead of sending a separate message per step.',
+  tgQuickActions: 'Quick actions below replies',
+  tgQuickActionsHint:
+    'Adds Retry, Continue and Save as skill buttons to the final agent reply.',
   tgNotifications: 'Notifications',
   tgNotificationsHint: 'Lets the device send unsolicited messages to the administrator chat.',
   tgAutoRegister: 'Automatic command registration',

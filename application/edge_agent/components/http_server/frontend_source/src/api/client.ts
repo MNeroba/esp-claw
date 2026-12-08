@@ -35,6 +35,7 @@ export type AppConfig = {
   tg_language: string;
   tg_live_progress: string;
   tg_notifications: string;
+  tg_quick_actions: string;
   tg_auto_register: string;
   search_brave_key: string;
   search_provider: string;
@@ -75,6 +76,7 @@ export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
     'tg_language',
     'tg_live_progress',
     'tg_notifications',
+    'tg_quick_actions',
     'tg_auto_register',
   ],
   search: [

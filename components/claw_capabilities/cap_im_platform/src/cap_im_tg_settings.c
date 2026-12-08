@@ -18,6 +18,7 @@ static cap_im_tg_ui_config_t s_ui = {
     .language = CAP_IM_TG_LANGUAGE_AUTO,
     .live_progress = true,
     .notifications = true,
+    .quick_actions = false,
     .auto_register_commands = true,
 };
 

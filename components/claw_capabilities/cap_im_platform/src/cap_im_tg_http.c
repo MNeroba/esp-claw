@@ -23,6 +23,14 @@
 
 static const char *TAG = "cap_im_tg_http";
 
+/* Telegram counts decoded visible text (UTF-16 units), not HTML bytes. Keep a
+ * small margin below the 4096 API limit for entity/counting edge cases. */
+#define CAP_IM_TG_HTML_VISIBLE_LIMIT 4000U
+
+static char s_quick_chat_id[32];
+static char s_quick_message_id[24];
+static portMUX_TYPE s_quick_lock = portMUX_INITIALIZER_UNLOCKED;
+
 static bool cap_im_tg_response_is_not_modified(const char *response);
 
 #define CAP_IM_TG_API_BASE           "https://api.telegram.org"
@@ -682,47 +690,96 @@ esp_err_t cap_im_tg_api_send_text_document(const char *chat_id,
     return err;
 }
 
-static esp_err_t cap_im_tg_send_html_chunk(const char *chat_id,
-                                           const char *html,
-                                           bool *out_parse_error)
+static esp_err_t cap_im_tg_send_html_part(const char *chat_id,
+                                          const char *html,
+                                          const char *reply_markup_json,
+                                          bool *out_parse_error,
+                                          char *out_message_id,
+                                          size_t out_message_id_size)
 {
     cJSON *body = cJSON_CreateObject();
+    char *response = NULL;
     esp_err_t err;
 
-    if (out_parse_error) {
-        *out_parse_error = false;
-    }
-    if (!body) {
-        return ESP_ERR_NO_MEM;
-    }
-    cJSON_AddStringToObject(body, "chat_id", chat_id);
-    cJSON_AddStringToObject(body, "text", html);
-    cJSON_AddStringToObject(body, "parse_mode", "HTML");
-    cJSON_AddBoolToObject(body, "disable_web_page_preview", true);
-    err = cap_im_tg_send_json("sendMessage", body, NULL);
-    if (err == ESP_ERR_INVALID_RESPONSE && out_parse_error) {
-        *out_parse_error = true;
-    }
-    return err;
-}
+    if (out_parse_error) *out_parse_error = false;
+    if (out_message_id && out_message_id_size) out_message_id[0] = '\0';
+    if (!body) return ESP_ERR_NO_MEM;
 
-static esp_err_t cap_im_tg_send_html_markup(const char *chat_id,
-                                            const char *html,
-                                            const char *reply_markup_json)
-{
-    cJSON *body = cJSON_CreateObject();
-    esp_err_t err;
-
-    if (!body) {
-        return ESP_ERR_NO_MEM;
-    }
     cJSON_AddStringToObject(body, "chat_id", chat_id);
     cJSON_AddStringToObject(body, "text", html);
     cJSON_AddStringToObject(body, "parse_mode", "HTML");
     cJSON_AddBoolToObject(body, "disable_web_page_preview", true);
     cap_im_tg_add_markup(body, reply_markup_json);
-    err = cap_im_tg_send_json("sendMessage", body, NULL);
+    err = cap_im_tg_send_json("sendMessage", body, &response);
+    if (err == ESP_ERR_INVALID_RESPONSE && out_parse_error) {
+        *out_parse_error = true;
+    }
+    if (err == ESP_OK && response && out_message_id && out_message_id_size) {
+        cJSON *root = cJSON_Parse(response);
+        cJSON *result = cJSON_GetObjectItem(root, "result");
+        cJSON *id = cJSON_IsObject(result) ? cJSON_GetObjectItem(result, "message_id") : NULL;
+
+        if (cJSON_IsNumber(id)) {
+            snprintf(out_message_id, out_message_id_size, "%lld", (long long)id->valuedouble);
+        }
+        cJSON_Delete(root);
+    }
+    free(response);
     return err;
+}
+
+static esp_err_t cap_im_tg_send_plain_part(const char *chat_id,
+                                           const char *text,
+                                           char *out_message_id,
+                                           size_t out_message_id_size)
+{
+    cJSON *body = cJSON_CreateObject();
+    char *response = NULL;
+    esp_err_t err;
+
+    if (out_message_id && out_message_id_size) out_message_id[0] = '\0';
+    if (!body) return ESP_ERR_NO_MEM;
+    cJSON_AddStringToObject(body, "chat_id", chat_id);
+    cJSON_AddStringToObject(body, "text", text);
+    cJSON_AddBoolToObject(body, "disable_web_page_preview", true);
+    err = cap_im_tg_send_json("sendMessage", body, &response);
+    if (err == ESP_OK && response && out_message_id && out_message_id_size) {
+        cJSON *root = cJSON_Parse(response);
+        cJSON *result = cJSON_GetObjectItem(root, "result");
+        cJSON *id = cJSON_IsObject(result) ? cJSON_GetObjectItem(result, "message_id") : NULL;
+
+        if (cJSON_IsNumber(id)) {
+            snprintf(out_message_id, out_message_id_size, "%lld", (long long)id->valuedouble);
+        }
+        cJSON_Delete(root);
+    }
+    free(response);
+    return err;
+}
+
+static void cap_im_tg_remember_quick_actions(const char *chat_id, const char *message_id)
+{
+    taskENTER_CRITICAL(&s_quick_lock);
+    strlcpy(s_quick_chat_id, chat_id ? chat_id : "", sizeof(s_quick_chat_id));
+    strlcpy(s_quick_message_id, message_id ? message_id : "", sizeof(s_quick_message_id));
+    taskEXIT_CRITICAL(&s_quick_lock);
+}
+
+void cap_im_tg_clear_quick_actions(void)
+{
+    char chat_id[sizeof(s_quick_chat_id)];
+    char message_id[sizeof(s_quick_message_id)];
+
+    taskENTER_CRITICAL(&s_quick_lock);
+    strlcpy(chat_id, s_quick_chat_id, sizeof(chat_id));
+    strlcpy(message_id, s_quick_message_id, sizeof(message_id));
+    s_quick_chat_id[0] = '\0';
+    s_quick_message_id[0] = '\0';
+    taskEXIT_CRITICAL(&s_quick_lock);
+
+    if (chat_id[0] && message_id[0]) {
+        (void)cap_im_tg_api_clear_markup(chat_id, message_id);
+    }
 }
 
 static char *cap_im_tg_answer_markup(void)
@@ -743,66 +800,103 @@ static char *cap_im_tg_answer_markup(void)
     return json;
 }
 
+static esp_err_t cap_im_tg_send_markdown_common(const char *chat_id,
+                                                const char *markdown,
+                                                bool with_actions)
+{
+    char *html;
+    cap_im_tg_html_stream_t stream = {0};
+    const char *chunk = NULL;
+    size_t chunk_len = 0;
+    char *markup = NULL;
+    char last_message_id[24] = {0};
+    esp_err_t err = ESP_OK;
+    bool sent_any = false;
+    bool quick_enabled = cap_im_tg_ui_config().quick_actions;
+
+    if (!chat_id || !markdown) return ESP_ERR_INVALID_ARG;
+    if (!cap_im_tg_chat_is_admin(chat_id)) {
+        ESP_LOGW(TAG, "Blocked Telegram send to a non-admin chat");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!cap_im_tg_bot_token()[0]) return ESP_ERR_INVALID_STATE;
+
+    if (with_actions) {
+        /* Old quick actions belong to the previous interactive answer. */
+        cap_im_tg_clear_quick_actions();
+    }
+
+    html = cap_im_tg_markdown_to_html(markdown);
+    if (!html || !html[0]) {
+        free(html);
+        return ESP_ERR_NO_MEM;
+    }
+    if (cap_im_tg_html_stream_init(&stream, html, CAP_IM_TG_HTML_VISIBLE_LIMIT) != 0) {
+        free(html);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    for (;;) {
+        int next = cap_im_tg_html_stream_next(&stream, &chunk, &chunk_len);
+        if (next == 0) break;
+        if (next < 0) {
+            err = (next == CAP_IM_TG_HTML_ERR_NOMEM) ? ESP_ERR_NO_MEM : ESP_ERR_INVALID_ARG;
+            break;
+        }
+        bool parse_error = false;
+        bool final = stream.done;
+        markup = (with_actions && quick_enabled && final) ? cap_im_tg_answer_markup() : NULL;
+        err = cap_im_tg_send_html_part(chat_id, chunk, markup, &parse_error,
+                                       last_message_id, sizeof(last_message_id));
+        if (parse_error) {
+            free(markup);
+            markup = NULL;
+            /* Only this part is retried, as plain visible text. The raw
+             * Markdown source is never sent and the rest of the answer is not
+             * replayed. */
+            char *plain = cap_im_tg_html_to_plain(chunk);
+            if (!plain) {
+                err = ESP_ERR_NO_MEM;
+            } else {
+                err = cap_im_tg_send_plain_part(chat_id, plain, last_message_id,
+                                                sizeof(last_message_id));
+                free(plain);
+            }
+        }
+        if (err != ESP_OK) {
+            free(markup);
+            markup = NULL;
+            if (sent_any) {
+                /* Partial delivery: report the error, never resend the full
+                 * answer and never treat a timeout as confirmation. */
+                err = (err == ESP_ERR_TIMEOUT) ? ESP_ERR_TIMEOUT : ESP_FAIL;
+            }
+            break;
+        }
+        sent_any = true;
+        if (markup && last_message_id[0]) {
+            cap_im_tg_remember_quick_actions(chat_id, last_message_id);
+        }
+        free(markup);
+        markup = NULL;
+    }
+
+    cap_im_tg_html_stream_free(&stream);
+    free(html);
+    if (err == ESP_OK && !sent_any) err = ESP_FAIL;
+    return err;
+}
+
 esp_err_t cap_im_tg_send_answer(const char *chat_id,
                                 const char *markdown,
                                 bool with_actions)
 {
-    char *markup = with_actions ? cap_im_tg_answer_markup() : NULL;
-    char *html;
-    bool parse_error = false;
-    esp_err_t err;
-
-    if (!chat_id || !markdown) {
-        free(markup);
-        return ESP_ERR_INVALID_ARG;
-    }
-    html = cap_im_tg_markdown_to_html(markdown);
-    if (!html || !html[0] || strlen(html) > CAP_IM_TG_TEXT_CHUNK) {
-        free(html);
-        err = cap_im_tg_api_send_markup(chat_id, markdown, markup);
-        free(markup);
-        return err;
-    }
-    err = cap_im_tg_send_html_markup(chat_id, html, markup);
-    free(html);
-    free(markup);
-    if (err == ESP_ERR_INVALID_RESPONSE) {
-        parse_error = true;
-    }
-    if (parse_error || err != ESP_OK) {
-        /* Markup failed: deliver the answer without quick actions rather than
-         * losing it. */
-        return cap_im_tg_api_send_text(chat_id, markdown);
-    }
-    return ESP_OK;
+    return cap_im_tg_send_markdown_common(chat_id, markdown, with_actions);
 }
 
 esp_err_t cap_im_tg_send_formatted(const char *chat_id, const char *markdown)
 {
-    char *html;
-    bool parse_error = false;
-    esp_err_t err;
-
-    if (!chat_id || !markdown) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    html = cap_im_tg_markdown_to_html(markdown);
-    if (!html || !html[0]) {
-        free(html);
-        return cap_im_tg_api_send_text(chat_id, markdown);
-    }
-    /* A single message must carry the markup: splitting HTML would break
-     * tags, and retrying after a partial delivery would duplicate text. */
-    if (strlen(html) > CAP_IM_TG_TEXT_CHUNK) {
-        free(html);
-        return cap_im_tg_api_send_text(chat_id, markdown);
-    }
-    err = cap_im_tg_send_html_chunk(chat_id, html, &parse_error);
-    free(html);
-    if (parse_error || err != ESP_OK) {
-        return cap_im_tg_api_send_text(chat_id, markdown);
-    }
-    return ESP_OK;
+    return cap_im_tg_send_markdown_common(chat_id, markdown, false);
 }
 
 /* Public outbound entry point used by the event router binding. */

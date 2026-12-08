@@ -2,6 +2,26 @@
 
 ## 2026-12-08
 
+### Telegram formatting and quick actions
+
+* Replaced the long-answer raw-Markdown fallback with an HTML stream splitter
+  that measures visible UTF-16 units (4000-unit margin), prefers paragraph/
+  newline/space boundaries, closes and reopens tags, and sends the final chunk
+  only with quick-action markup.
+* Added per-chunk HTML parse-error fallback to plain visible text; never resends
+  the whole answer, never sends raw Markdown for an over-limit part, and treats
+  timeouts as errors rather than delivery confirmation.
+* Extended the Markdown renderer with italic, bullet lists, escaped link
+  attributes and long Russian/Latvian/emoji coverage.
+* Added persistent `tg_quick_actions` (default false) to app config, Web UI
+  Settings → Telegram → Interface, and Telegram `/settings`; Retry/Continue/
+  Save-as-skill markup is allocated only when enabled and attached only to the
+  last interactive chunk. Previous quick-action markup is cleared when known.
+* Host markdown tests pass; config persistence true/restart/true/false/restart
+  verified. End-to-end Telegram delivery was not exercised because no safe
+  disposable chat was available.
+* Frontend 211 792 B gzip; final firmware 3 310 096 B, flashed to application partition.
+
 ### Phase 3 — XIP experiment, context budget and admission
 
 * Fixed XIP experiment configs by unsetting `CONFIG_SPIRAM_XIP_FROM_PSRAM` (it

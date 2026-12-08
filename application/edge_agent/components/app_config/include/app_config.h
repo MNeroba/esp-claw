@@ -45,6 +45,7 @@ typedef struct {
     char tg_language[8];
     char tg_live_progress[8];
     char tg_notifications[8];
+    char tg_quick_actions[8];
     char tg_auto_register[8];
     char search_provider[16];
     char search_brave_key[APP_CONFIG_STR_LEN];

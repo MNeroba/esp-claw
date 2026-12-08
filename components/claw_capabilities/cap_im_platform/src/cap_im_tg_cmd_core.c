@@ -378,6 +378,7 @@ esp_err_t cap_im_tg_cmd_language(const cap_im_tg_cmd_ctx_t *ctx)
 
 static void cap_im_tg_settings_keyboard(bool live_progress,
                                         bool notifications,
+                                        bool quick_actions,
                                         char **out)
 {
     cJSON *keyboard = cap_im_tg_kb_new();
@@ -409,6 +410,15 @@ static void cap_im_tg_settings_keyboard(bool live_progress,
     (void)cap_im_tg_kb_add(keyboard,
                            notifications ? "◼ Notifications" : "◻ Notifications",
                            notifications ? "cfg:nt:0" : "cfg:nt:1");
+    {
+        char quick_label[80];
+        snprintf(quick_label, sizeof(quick_label), "%s: %s",
+                 cap_im_tg_tr(cap_im_tg_lang_current(), "settings_quick_actions"),
+                 cap_im_tg_tr(cap_im_tg_lang_current(),
+                              quick_actions ? "settings_on" : "settings_off"));
+        (void)cap_im_tg_kb_add(keyboard, quick_label,
+                               quick_actions ? "cfg:qa:0" : "cfg:qa:1");
+    }
     (void)cap_im_tg_kb_add(keyboard,
                            cap_im_tg_tr(cap_im_tg_lang_current(), "btn_refresh"),
                            "cfg:menu:refresh");
@@ -466,6 +476,10 @@ esp_err_t cap_im_tg_cmd_settings(const cap_im_tg_cmd_ctx_t *ctx)
              cap_im_tg_tr(ctx->lang, "settings_notifications"),
              cap_im_tg_tr(ctx->lang, config.notifications ? "settings_on" : "settings_off"));
     cap_im_tg_append(text, sizeof(text), &used, line);
+    snprintf(line, sizeof(line), "\n%s: %s",
+             cap_im_tg_tr(ctx->lang, "settings_quick_actions"),
+             cap_im_tg_tr(ctx->lang, config.quick_actions ? "settings_on" : "settings_off"));
+    cap_im_tg_append(text, sizeof(text), &used, line);
 
     const char *state_label = cap_im_tg_tr(ctx->lang,
                                            strcmp(state, "ok") == 0 ? "menu_state_ok"
@@ -490,7 +504,8 @@ esp_err_t cap_im_tg_cmd_settings(const cap_im_tg_cmd_ctx_t *ctx)
     }
     cJSON_Delete(status);
 
-    cap_im_tg_settings_keyboard(config.live_progress, config.notifications, &keyboard);
+    cap_im_tg_settings_keyboard(config.live_progress, config.notifications,
+                                config.quick_actions, &keyboard);
     esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, keyboard);
 
     free(keyboard);

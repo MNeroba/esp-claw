@@ -47,6 +47,8 @@ typedef struct {
     bool live_progress;
     /** Deliver unsolicited device notifications to the admin chat. */
     bool notifications;
+    /** Attach Retry/Continue/Save-as-skill buttons to final agent replies. */
+    bool quick_actions;
     /** Re-register the native command menu when the command set changes. */
     bool auto_register_commands;
 } cap_im_tg_ui_config_t;

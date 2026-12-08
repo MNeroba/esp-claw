@@ -63,6 +63,7 @@ static const config_field_def_t CONFIG_FIELDS[] = {
     CONFIG_FIELD("im",           tg_language),
     CONFIG_FIELD("im",           tg_live_progress),
     CONFIG_FIELD("im",           tg_notifications),
+    CONFIG_FIELD("im",           tg_quick_actions),
     CONFIG_FIELD("im",           tg_auto_register),
 
     CONFIG_FIELD("search",       search_brave_key),
@@ -450,6 +451,7 @@ static esp_err_t config_post_handler(httpd_req_t *req)
                 strcmp(field->name, "tg_send_reasoning") == 0 ||
                 strcmp(field->name, "tg_live_progress") == 0 ||
                 strcmp(field->name, "tg_notifications") == 0 ||
+                strcmp(field->name, "tg_quick_actions") == 0 ||
                 strcmp(field->name, "tg_auto_register") == 0) &&
                 !is_boolean_string(item->valuestring)) {
             cJSON_Delete(root);
