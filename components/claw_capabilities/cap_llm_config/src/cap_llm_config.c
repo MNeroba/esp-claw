@@ -312,6 +312,82 @@ static void write_status(const cap_llm_config_t *config, char *output, size_t ou
              config->supports_vision[0] ? config->supports_vision : "false");
 }
 
+
+/* Product UIs need the same configuration data as the CLI without parsing
+ * human-readable text. The API token is never part of this snapshot. */
+static void write_status_json(const cap_llm_config_t *config, char *output, size_t output_size)
+{
+    cJSON *root = cJSON_CreateObject();
+    cJSON *reasoning = cJSON_CreateArray();
+    cJSON *models = cJSON_CreateArray();
+    const cap_llm_preset_t *preset = NULL;
+    char *json;
+
+    if (!root || !reasoning || !models) {
+        cJSON_Delete(root);
+        cJSON_Delete(reasoning);
+        cJSON_Delete(models);
+        snprintf(output, output_size, "{}");
+        return;
+    }
+    for (size_t i = 0; i < sizeof(s_presets) / sizeof(s_presets[0]); i++) {
+        if (config->base_url[0] && strcmp(config->base_url, s_presets[i].base_url) == 0) {
+            preset = &s_presets[i];
+            break;
+        }
+    }
+    cJSON_AddStringToObject(root, "backend_type", config->backend_type);
+    cJSON_AddStringToObject(root, "endpoint_provider", config->endpoint_provider);
+    cJSON_AddStringToObject(root, "base_url", config->base_url);
+    cJSON_AddStringToObject(root, "model", config->model);
+    cJSON_AddStringToObject(root, "reasoning_effort",
+                            config->reasoning_effort[0] ? config->reasoning_effort : "medium");
+    cJSON_AddNumberToObject(root, "max_tokens", atoi(config->max_tokens));
+    cJSON_AddBoolToObject(root, "supports_tools",
+                          strcmp(config->supports_tools, "true") == 0);
+    cJSON_AddBoolToObject(root, "supports_vision",
+                          strcmp(config->supports_vision, "true") == 0);
+    cJSON_AddBoolToObject(root, "token_configured", config->api_key[0] != '\0');
+    cJSON_AddStringToObject(root, "preset_id", preset ? preset->id : "");
+
+    /* Effort levels accepted by this backend family. The per-model catalog is
+     * fetched by the Web UI, not by the firmware. */
+    if (strcmp(config->backend_type, "openai_responses") == 0) {
+        static const char *const levels[] = { "minimal", "low", "medium", "high", "xhigh" };
+        for (size_t i = 0; i < sizeof(levels) / sizeof(levels[0]); i++) {
+            cJSON_AddItemToArray(reasoning, cJSON_CreateString(levels[i]));
+        }
+    } else if (strcmp(config->backend_type, "anthropic_compatible") == 0) {
+        static const char *const levels[] = { "low", "medium", "high", "max" };
+        for (size_t i = 0; i < sizeof(levels) / sizeof(levels[0]); i++) {
+            cJSON_AddItemToArray(reasoning, cJSON_CreateString(levels[i]));
+        }
+    } else {
+        static const char *const levels[] = { "none", "minimal", "low", "medium", "high", "xhigh", "max" };
+        for (size_t i = 0; i < sizeof(levels) / sizeof(levels[0]); i++) {
+            cJSON_AddItemToArray(reasoning, cJSON_CreateString(levels[i]));
+        }
+    }
+    if (preset && preset->model[0] && strcmp(preset->model, config->model) != 0) {
+        cJSON_AddItemToArray(models, cJSON_CreateString(preset->model));
+    }
+    cJSON_AddItemToObject(root, "reasoning_options", reasoning);
+    cJSON_AddItemToObject(root, "model_options", models);
+
+    json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!json) {
+        snprintf(output, output_size, "{}");
+        return;
+    }
+    if (strlen(json) >= output_size) {
+        snprintf(output, output_size, "{}");
+    } else {
+        strlcpy(output, json, output_size);
+    }
+    free(json);
+}
+
 static bool config_ready(const cap_llm_config_t *config)
 {
     return config->backend_type[0] && config->model[0] &&
@@ -402,6 +478,12 @@ static esp_err_t llm_config_execute(const char *input_json,
 
     if (strcmp(subcommand, "status") == 0 || strcmp(subcommand, "show") == 0) {
         write_status(config, output, output_size);
+        err = ESP_OK;
+        goto cleanup;
+    }
+
+    if (strcmp(subcommand, "status_json") == 0) {
+        write_status_json(config, output, output_size);
         err = ESP_OK;
         goto cleanup;
     }
@@ -541,6 +623,25 @@ static esp_err_t llm_config_execute(const char *input_json,
         if (has_model) {
             strlcpy(config->model, parse_buf->model, sizeof(config->model));
         }
+        err = save_config(config, output, output_size);
+        goto cleanup;
+    }
+
+    if (strcmp(subcommand, "max-tokens") == 0 || strcmp(subcommand, "tokens") == 0) {
+        bool has_value = false;
+        long value;
+
+        err = read_token(&cursor, parse_buf->model, sizeof(parse_buf->model), &has_value);
+        if (err != ESP_OK) {
+            goto cleanup;
+        }
+        value = has_value ? strtol(parse_buf->model, NULL, 10) : 0;
+        if (!has_value || value < 256 || value > 32768) {
+            strlcpy(output, "Usage: /llm max-tokens <256-32768>", output_size);
+            err = ESP_OK;
+            goto cleanup;
+        }
+        snprintf(config->max_tokens, sizeof(config->max_tokens), "%ld", value);
         err = save_config(config, output, output_size);
         goto cleanup;
     }

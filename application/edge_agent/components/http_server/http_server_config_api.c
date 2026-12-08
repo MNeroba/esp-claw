@@ -60,6 +60,10 @@ static const config_field_def_t CONFIG_FIELDS[] = {
     CONFIG_FIELD("im",           tg_bot_token),
     CONFIG_FIELD("im",           tg_admin_user_id),
     CONFIG_FIELD("im",           tg_send_reasoning),
+    CONFIG_FIELD("im",           tg_language),
+    CONFIG_FIELD("im",           tg_live_progress),
+    CONFIG_FIELD("im",           tg_notifications),
+    CONFIG_FIELD("im",           tg_auto_register),
 
     CONFIG_FIELD("search",       search_brave_key),
     CONFIG_FIELD("search",       search_provider),
@@ -443,7 +447,10 @@ static esp_err_t config_post_handler(httpd_req_t *req)
         if ((strcmp(field->name, "llm_supports_tools") == 0 ||
                 strcmp(field->name, "llm_supports_vision") == 0 ||
                 strcmp(field->name, "llm_image_remote_url_only") == 0 ||
-                strcmp(field->name, "tg_send_reasoning") == 0) &&
+                strcmp(field->name, "tg_send_reasoning") == 0 ||
+                strcmp(field->name, "tg_live_progress") == 0 ||
+                strcmp(field->name, "tg_notifications") == 0 ||
+                strcmp(field->name, "tg_auto_register") == 0) &&
                 !is_boolean_string(item->valuestring)) {
             cJSON_Delete(root);
             free(config);

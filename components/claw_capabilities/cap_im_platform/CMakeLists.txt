@@ -2,6 +2,23 @@ set(srcs
     "src/cap_im_attachment.c"
     "src/cap_im_tg.c"
     "src/cap_im_tg_commands.c"
+    "src/cap_im_tg_http.c"
+    "src/cap_im_tg_markdown.c"
+    "src/cap_im_tg_i18n.c"
+    "src/cap_im_tg_kb.c"
+    "src/cap_im_tg_menu.c"
+    "src/cap_im_tg_progress.c"
+    "src/cap_im_tg_registry.c"
+    "src/cap_im_tg_settings.c"
+    "src/cap_im_tg_util.c"
+    "src/cap_im_tg_cmd_core.c"
+    "src/cap_im_tg_cmd_dialog.c"
+    "src/cap_im_tg_cmd_llm.c"
+    "src/cap_im_tg_cmd_memory.c"
+    "src/cap_im_tg_cmd_skill.c"
+    "src/cap_im_tg_cmd_scheduler.c"
+    "src/cap_im_tg_cmd_files.c"
+    "src/cap_im_tg_cmd_system.c"
 )
 
 idf_component_register(
@@ -14,10 +31,13 @@ idf_component_register(
         claw_core
         claw_manager
         claw_skill
+        claw_memory
         cap_skill_mgr
         claw_utils
         claw_event_router
         esp_http_client
         esp_timer
+        esp_wifi
+        esp_app_format
         freertos
 )

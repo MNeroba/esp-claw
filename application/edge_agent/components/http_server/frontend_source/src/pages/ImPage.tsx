@@ -1,13 +1,14 @@
 import { createSignal, Show, type Component } from 'solid-js';
 
-import type { AppConfig } from '../api/client';
+import type { AppConfig, TelegramLanguage } from '../api/client';
 import { Banner } from '../components/ui/Banner';
-import { TextInput } from '../components/ui/FormField';
+import { SelectInput, TextInput } from '../components/ui/FormField';
 import { Switch } from '../components/ui/Switch';
 import { PageHeader } from '../components/ui/PageHeader';
 import { SavePanel } from '../components/ui/SavePanel';
 import { RestartConfirmModal } from '../components/system/RestartConfirmModal';
 import { TabShell } from '../components/layout/TabShell';
+import { TelegramCommandMenu } from '../components/im/TelegramCommandMenu';
 import { t } from '../i18n';
 import { createConfigTab } from '../state/configTab';
 import { pushToast } from '../state/toast';
@@ -16,10 +17,27 @@ type ImForm = {
   tg_bot_token: string;
   tg_admin_user_id: string;
   tg_send_reasoning: boolean;
+  tg_language: TelegramLanguage;
+  tg_live_progress: boolean;
+  tg_notifications: boolean;
+  tg_auto_register: boolean;
 };
 
 function isValidTelegramAdminUserId(value: string): boolean {
   return /^[1-9]\d{0,19}$/.test(value);
+}
+
+/** `auto` is the firmware default, so unknown and absent values fall back to it. */
+function telegramLanguage(value: string | undefined): TelegramLanguage {
+  return value === 'ru' || value === 'en' ? value : 'auto';
+}
+
+/** Boolean settings are stored as "true"/"false" strings. An absent value means
+ *  the firmware default, which is enabled for all three switches. */
+function telegramFlag(value: string | undefined, fallback: boolean): boolean {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return fallback;
 }
 
 export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
@@ -30,11 +48,19 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
       tg_bot_token: config.tg_bot_token ?? '',
       tg_admin_user_id: config.tg_admin_user_id ?? '',
       tg_send_reasoning: config.tg_send_reasoning === 'true',
+      tg_language: telegramLanguage(config.tg_language),
+      tg_live_progress: telegramFlag(config.tg_live_progress, true),
+      tg_notifications: telegramFlag(config.tg_notifications, true),
+      tg_auto_register: telegramFlag(config.tg_auto_register, true),
     }),
     fromForm: (form) => ({
       tg_bot_token: form.tg_bot_token.trim(),
       tg_admin_user_id: form.tg_admin_user_id.trim(),
       tg_send_reasoning: form.tg_send_reasoning ? 'true' : 'false',
+      tg_language: form.tg_language,
+      tg_live_progress: form.tg_live_progress ? 'true' : 'false',
+      tg_notifications: form.tg_notifications ? 'true' : 'false',
+      tg_auto_register: form.tg_auto_register ? 'true' : 'false',
     }),
   });
   const [validationError, setValidationError] = createSignal<string | null>(null);
@@ -112,6 +138,67 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
           />
         </div>
       </section>
+
+      <section class="border-t border-[var(--color-border-subtle)] px-5 py-5">
+        <div class="mb-4 border-b border-[var(--color-border-subtle)] pb-3">
+          <h2 class="m-0 text-[0.95rem] font-semibold text-[var(--color-text-primary)]">
+            {t('tgInterfaceTitle')}
+          </h2>
+          <p class="m-0 mt-1 max-w-2xl text-xs leading-relaxed text-[var(--color-text-muted)]">
+            {t('tgInterfaceHint')}
+          </p>
+        </div>
+
+        <div class="max-w-md">
+          <SelectInput
+            label={t('tgLanguage') as string}
+            hint={t('tgLanguageHint') as string}
+            value={tab.form.tg_language}
+            onChange={(event) =>
+              tab.setForm('tg_language', telegramLanguage(event.currentTarget.value))
+            }
+          >
+            <option value="auto">{t('tgLanguageAuto')}</option>
+            <option value="ru">{t('tgLanguageRu')}</option>
+            <option value="en">{t('tgLanguageEn')}</option>
+          </SelectInput>
+        </div>
+
+        <div class="mt-5 grid gap-x-6 gap-y-4 sm:grid-cols-2">
+          <Switch
+            checked={tab.form.tg_live_progress}
+            onChange={(checked) => tab.setForm('tg_live_progress', checked)}
+            label={t('tgLiveProgress') as string}
+            hint={t('tgLiveProgressHint') as string}
+          />
+          <Switch
+            checked={tab.form.tg_notifications}
+            onChange={(checked) => tab.setForm('tg_notifications', checked)}
+            label={t('tgNotifications') as string}
+            hint={t('tgNotificationsHint') as string}
+          />
+          <Switch
+            checked={tab.form.tg_auto_register}
+            onChange={(checked) => tab.setForm('tg_auto_register', checked)}
+            label={t('tgAutoRegister') as string}
+            hint={t('tgAutoRegisterHint') as string}
+          />
+        </div>
+
+        <div class="mt-5 border-t border-[var(--color-border-subtle)] pt-4">
+          <div class="flex flex-wrap items-center gap-2">
+            <Switch checked={false} disabled label={t('tgStreaming') as string} />
+            <span class="inline-flex items-center rounded-full border border-[var(--color-border-subtle)] bg-white/[0.03] px-2 py-0.5 text-[0.7rem] text-[var(--color-text-muted)]">
+              {t('tgStreamingUnavailable')}
+            </span>
+          </div>
+          <p class="m-0 mt-2 max-w-2xl text-xs leading-relaxed text-[var(--color-text-muted)]">
+            {t('tgStreamingNote')}
+          </p>
+        </div>
+      </section>
+
+      <TelegramCommandMenu />
 
       <SavePanel
         dirty={tab.dirty()}

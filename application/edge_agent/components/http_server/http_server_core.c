@@ -110,6 +110,7 @@ esp_err_t http_server_start(void)
     ESP_RETURN_ON_ERROR(http_server_register_lua_app_routes(s_ctx.server), TAG, "Failed to register Lua app routes");
 #endif
     ESP_RETURN_ON_ERROR(http_server_register_webim_routes(s_ctx.server), TAG, "Failed to register Web IM routes");
+    ESP_RETURN_ON_ERROR(http_server_register_tg_routes(s_ctx.server), TAG, "Failed to register Telegram routes");
     ESP_RETURN_ON_ERROR(http_server_register_webim_session_routes(s_ctx.server), TAG, "Failed to register session routes");
     ESP_RETURN_ON_ERROR(httpd_register_err_handler(s_ctx.server, HTTPD_404_NOT_FOUND, http_server_captive_404_handler),
                         TAG, "Failed to register captive 404 handler");

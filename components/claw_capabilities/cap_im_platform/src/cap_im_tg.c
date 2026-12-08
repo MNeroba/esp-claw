@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "cap_im_tg.h"
+#include "cap_im_tg_internal.h"
 #include "cap_im_tg_commands.h"
 #include "cap_im_attachment.h"
 #include "claw_utils_string.h"
@@ -18,6 +19,10 @@
 #include <sys/types.h>
 
 #include "cJSON.h"
+#include "claw_agent_mgr.h"
+#include "claw_cap.h"
+#include "claw_core.h"
+#include "claw_memory.h"
 #include "claw_task.h"
 #include "claw_event_publisher.h"
 #include "esp_crt_bundle.h"
@@ -72,6 +77,7 @@ typedef struct {
 
 typedef struct {
     char bot_token[192];
+    char bot_username[64];
     char admin_user_id[32];
     char attachment_root_dir[128];
     size_t max_inbound_file_bytes;
@@ -89,6 +95,37 @@ typedef struct {
 
 static EXT_RAM_BSS_ATTR cap_im_tg_state_t s_tg;
 static bool s_tg_initialized;
+
+static bool cap_im_tg_is_allowed_chat_id(const char *chat_id);
+
+/* ------------------------------------------------------------------------ */
+/* State accessors shared with the command, transport and progress modules. */
+/* ------------------------------------------------------------------------ */
+
+const char *cap_im_tg_bot_token(void)
+{
+    return s_tg.bot_token;
+}
+
+const char *cap_im_tg_admin_id(void)
+{
+    return s_tg.admin_user_id;
+}
+
+const char *cap_im_tg_bot_username(void)
+{
+    return s_tg.bot_username;
+}
+
+bool cap_im_tg_is_started(void)
+{
+    return s_tg.poll_task != NULL;
+}
+
+bool cap_im_tg_chat_is_admin(const char *chat_id)
+{
+    return cap_im_tg_is_allowed_chat_id(chat_id);
+}
 
 
 static void cap_im_tg_init_defaults(void)
@@ -130,7 +167,7 @@ static bool cap_im_tg_is_authorized_private_message(const char *sender_id, const
            strcmp(chat_id, sender_id) == 0;
 }
 
-static int64_t cap_im_tg_now_ms(void)
+int64_t cap_im_tg_now_ms(void)
 {
     return esp_timer_get_time() / 1000LL;
 }
@@ -203,89 +240,7 @@ static esp_err_t cap_im_tg_http_event_handler(esp_http_client_event_t *event)
     return ESP_OK;
 }
 
-static esp_err_t cap_im_tg_api_call(const char *method,
-                                    const char *body_json,
-                                    char **out_response)
-{
-    cap_im_tg_http_resp_t resp = {0};
-    esp_http_client_config_t config = {0};
-    esp_http_client_handle_t client = NULL;
-    char *url = NULL;
-    int needed;
-    esp_err_t err;
-    int status;
-
-    if (!method || !out_response) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (s_tg.bot_token[0] == '\0') {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    needed = snprintf(NULL, 0, "%s/bot%s/%s", CAP_IM_TG_API_BASE, s_tg.bot_token, method);
-    if (needed < 0) {
-        return ESP_FAIL;
-    }
-
-    url = calloc(1, (size_t)needed + 1);
-    resp.buf = calloc(1, CAP_IM_TG_HTTP_RESP_INIT);
-    if (!url || !resp.buf) {
-        free(url);
-        free(resp.buf);
-        return ESP_ERR_NO_MEM;
-    }
-
-    resp.cap = CAP_IM_TG_HTTP_RESP_INIT;
-    snprintf(url, (size_t)needed + 1, "%s/bot%s/%s", CAP_IM_TG_API_BASE, s_tg.bot_token, method);
-
-    config.url = url;
-    config.event_handler = cap_im_tg_http_event_handler;
-    config.user_data = &resp;
-    config.timeout_ms = (CAP_IM_TG_POLL_TIMEOUT_S + 5) * 1000;
-    config.buffer_size = 2048;
-    config.buffer_size_tx = 2048;
-    config.crt_bundle_attach = esp_crt_bundle_attach;
-#ifdef CONFIG_HTTP_REUSE_ENABLE
-    config.keep_alive_enable = true;
-#endif
-
-    client = esp_http_client_init(&config);
-    if (!client) {
-        free(url);
-        free(resp.buf);
-        return ESP_FAIL;
-    }
-
-    if (body_json) {
-        esp_http_client_set_method(client, HTTP_METHOD_POST);
-        esp_http_client_set_header(client, "Content-Type", "application/json");
-        esp_http_client_set_post_field(client, body_json, strlen(body_json));
-    }
-
-    err = esp_http_client_perform(client);
-    status = esp_http_client_get_status_code(client);
-    esp_http_client_cleanup(client);
-    free(url);
-
-    if (err != ESP_OK) {
-        free(resp.buf);
-        return err;
-    }
-
-    if (status < 200 || status >= 300) {
-        bool parse_error = status == 400 && resp.buf &&
-                           (strstr(resp.buf, "can't parse entities") ||
-                            strstr(resp.buf, "can't find end of the entity"));
-        ESP_LOGW(TAG, "Telegram API error %d: %s", status, resp.buf ? resp.buf : "");
-        free(resp.buf);
-        return parse_error ? ESP_ERR_INVALID_RESPONSE : ESP_FAIL;
-    }
-
-    *out_response = resp.buf;
-    return ESP_OK;
-}
-
-static void cap_im_tg_stop_typing(void)
+void cap_im_tg_stop_typing(void)
 {
     s_tg.typing_active = false;
 }
@@ -337,7 +292,7 @@ static void cap_im_tg_start_typing(void)
     s_tg.typing_active = true;
     BaseType_t ok = claw_task_create(&(claw_task_config_t) {
                                          .name = "tg_typing",
-                                         .stack_size = 4096,
+                                         .stack_size = 6144,
                                          .priority = 4,
                                          .core_id = tskNO_AFFINITY,
                                          .stack_policy = CLAW_TASK_STACK_PREFER_PSRAM,
@@ -352,10 +307,10 @@ static void cap_im_tg_start_typing(void)
     }
 }
 
-static esp_err_t cap_im_tg_publish_inbound_text(const char *chat_id,
-                                                const char *sender_id,
-                                                const char *message_id,
-                                                const char *content)
+esp_err_t cap_im_tg_publish_text(const char *chat_id,
+                                 const char *sender_id,
+                                 const char *message_id,
+                                 const char *content)
 {
     if (!content || !content[0]) {
         return ESP_OK;
@@ -517,6 +472,98 @@ static char *cap_im_tg_get_file_path(const char *file_id)
     return copy;
 }
 
+/* Hand a freshly saved inbound file to the agent. Images go through the
+ * existing media pipeline (inspect_image) only when the active model really
+ * supports vision; voice messages require a configured STT backend. */
+static void cap_im_tg_forward_saved_attachment(const char *chat_id,
+                                               const char *sender_id,
+                                               const char *message_id,
+                                               const char *attachment_kind,
+                                               const char *saved_path,
+                                               const char *original_filename,
+                                               const char *caption)
+{
+    cap_im_tg_lang_t lang = cap_im_tg_lang_current();
+    char prompt[1024];
+    char output[1200];
+
+    if (!chat_id || !saved_path || !attachment_kind) {
+        return;
+    }
+    if (strcmp(attachment_kind, "voice") == 0) {
+        const cap_im_tg_stt_provider_t *stt = cap_im_tg_stt_provider();
+        char *transcript = NULL;
+
+        if (!stt) {
+            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "voice_no_stt"));
+            return;
+        }
+        if (stt->transcribe(saved_path, "audio/ogg", &transcript, stt->user_ctx) != ESP_OK ||
+                !transcript || !transcript[0]) {
+            cap_im_tg_fmt(prompt, sizeof(prompt), lang, "voice_failed", "transcription failed");
+            (void)cap_im_tg_api_send_text(chat_id, prompt);
+            free(transcript);
+            return;
+        }
+        (void)cap_im_tg_publish_text(chat_id, sender_id, message_id, transcript);
+        free(transcript);
+        return;
+    }
+
+    if (strcmp(attachment_kind, "photo") == 0) {
+        claw_core_handle_t core = claw_agent_mgr_get_root_core();
+        claw_core_diagnostics_t diag = {0};
+        bool vision = core && claw_core_get_diagnostics(core, &diag) == ESP_OK &&
+                      diag.supports_vision;
+
+        if (!vision || !cap_im_tg_command_has_capability("inspect_image")) {
+            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "photo_vision_off"));
+            return;
+        }
+        cJSON *input = cJSON_CreateObject();
+        char *input_json;
+        esp_err_t err;
+
+        if (!input) {
+            return;
+        }
+        cJSON_AddStringToObject(input, "path", saved_path);
+        cJSON_AddStringToObject(input, "prompt",
+                                "Describe this image in detail, including any visible text.");
+        input_json = cJSON_PrintUnformatted(input);
+        cJSON_Delete(input);
+        if (!input_json) {
+            return;
+        }
+        err = cap_im_tg_call_cap("inspect_image", input_json, output, sizeof(output));
+        free(input_json);
+        if (err != ESP_OK || !output[0]) {
+            cap_im_tg_fmt(prompt, sizeof(prompt), lang, "photo_analysis_failed",
+                          esp_err_to_name(err));
+            (void)cap_im_tg_api_send_text(chat_id, prompt);
+            return;
+        }
+        if (snprintf(prompt, sizeof(prompt),
+                     "The administrator sent a photo. Automatic image analysis:\n%s\nCaption: %s\nSaved at: %s",
+                     output,
+                     (caption && caption[0]) ? caption : "(none)",
+                     saved_path) >= (int)sizeof(prompt)) {
+            prompt[sizeof(prompt) - 1] = '\0';
+        }
+        (void)cap_im_tg_publish_text(chat_id, sender_id, message_id, prompt);
+        return;
+    }
+
+    if (snprintf(prompt, sizeof(prompt),
+                 "The administrator sent a file named %s.\nSaved at: %s\nCaption: %s\nUse /files or the file tools to inspect it.",
+                 (original_filename && original_filename[0]) ? original_filename : "file",
+                 saved_path,
+                 (caption && caption[0]) ? caption : "(none)") >= (int)sizeof(prompt)) {
+        prompt[sizeof(prompt) - 1] = '\0';
+    }
+    (void)cap_im_tg_publish_text(chat_id, sender_id, message_id, prompt);
+}
+
 static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
                                            const char *sender_id,
                                            const char *message_id,
@@ -616,6 +663,13 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
     }
 
     ESP_LOGI(TAG, "Saved Telegram %s to %s (%u bytes)", attachment_kind, saved_path, (unsigned int)bytes);
+    cap_im_tg_forward_saved_attachment(chat_id,
+                                       sender_id,
+                                       message_id,
+                                       attachment_kind,
+                                       saved_path,
+                                       original_filename,
+                                       caption);
     return ESP_OK;
 }
 
@@ -700,58 +754,118 @@ static bool cap_im_tg_queue_attachment(const char *chat_id,
     return true;
 }
 
-static void cap_im_tg_handle_update(cJSON *update_json)
+static bool cap_im_tg_command_mention_is_ours(char *command)
 {
-    cJSON *update_id_json;
-    cJSON *message_json;
-    cJSON *chat_json;
-    cJSON *chat_id_json;
-    cJSON *from_json;
-    cJSON *from_id_json;
-    cJSON *message_id_json;
-    cJSON *text_json;
-    cJSON *document_json;
-    cJSON *photo_json;
-    const char *caption = NULL;
-    char update_key[32];
+    char *at = strchr(command, '@');
+
+    if (!at) {
+        return true;
+    }
+    *at = '\0';
+    if (!s_tg.bot_username[0]) {
+        /* getMe has not answered yet: accept the command rather than dropping
+         * an administrator request. */
+        return true;
+    }
+    return strcasecmp(at + 1, s_tg.bot_username) == 0;
+}
+
+static void cap_im_tg_handle_callback_query(cJSON *query)
+{
+    cJSON *id_json = cJSON_GetObjectItem(query, "id");
+    cJSON *from_json = cJSON_GetObjectItem(query, "from");
+    cJSON *from_id_json = cJSON_IsObject(from_json) ? cJSON_GetObjectItem(from_json, "id") : NULL;
+    cJSON *data_json = cJSON_GetObjectItem(query, "data");
+    cJSON *message_json = cJSON_GetObjectItem(query, "message");
+    cJSON *chat_json = cJSON_IsObject(message_json) ? cJSON_GetObjectItem(message_json, "chat") : NULL;
+    cJSON *chat_id_json = cJSON_IsObject(chat_json) ? cJSON_GetObjectItem(chat_json, "id") : NULL;
+    cJSON *message_id_json = cJSON_IsObject(message_json) ? cJSON_GetObjectItem(message_json, "message_id") : NULL;
+    cJSON *language_json = cJSON_IsObject(from_json) ? cJSON_GetObjectItem(from_json, "language_code") : NULL;
+    const char *callback_id = cJSON_GetStringValue(id_json);
+    const char *data = cJSON_GetStringValue(data_json);
     char chat_id[32];
     char sender_id[32];
     char message_id[32];
-    int64_t update_id;
+    cap_im_tg_lang_t lang;
 
-    if (!cJSON_IsObject(update_json)) {
+    if (!callback_id || !data || !cJSON_IsNumber(from_id_json) || !cJSON_IsNumber(chat_id_json)) {
         return;
     }
+    snprintf(chat_id, sizeof(chat_id), "%" PRId64, (int64_t)chat_id_json->valuedouble);
+    snprintf(sender_id, sizeof(sender_id), "%" PRId64, (int64_t)from_id_json->valuedouble);
+    if (cJSON_IsNumber(message_id_json)) {
+        snprintf(message_id, sizeof(message_id), "%" PRId64, (int64_t)message_id_json->valuedouble);
+    } else {
+        message_id[0] = '\0';
+    }
 
-    update_id_json = cJSON_GetObjectItem(update_json, "update_id");
-    message_json = cJSON_GetObjectItem(update_json, "message");
-    if (!cJSON_IsNumber(update_id_json) || !cJSON_IsObject(message_json)) {
+    if (!cap_im_tg_is_authorized_private_message(sender_id, chat_id)) {
+        ESP_LOGW(TAG, "Ignored Telegram callback from a non-admin chat");
+        (void)cap_im_tg_api_answer_callback(callback_id, NULL, false);
         return;
     }
+    cap_im_tg_lang_note_client(cJSON_GetStringValue(language_json));
+    lang = cap_im_tg_lang_resolve(cJSON_GetStringValue(language_json));
+    ESP_LOGI(TAG, "Telegram callback data=%s", data);
+    cap_im_tg_registry_handle_callback(chat_id,
+                                       sender_id,
+                                       message_id,
+                                       callback_id,
+                                       data,
+                                       lang);
+}
 
-    update_id = (int64_t)update_id_json->valuedouble;
-    if (update_id >= s_tg.next_update_id) {
-        s_tg.next_update_id = update_id + 1;
-    }
+static void cap_im_tg_handle_voice(cJSON *voice_json,
+                                   const char *chat_id,
+                                   const char *sender_id,
+                                   const char *message_id,
+                                   cap_im_tg_lang_t lang)
+{
+    const char *file_id = cJSON_GetStringValue(cJSON_GetObjectItem(voice_json, "file_id"));
+    const char *mime = cJSON_GetStringValue(cJSON_GetObjectItem(voice_json, "mime_type"));
 
-    snprintf(update_key, sizeof(update_key), "%" PRId64, update_id);
-    if (cap_im_tg_dedup_check_and_record(update_key)) {
+    if (!cap_im_tg_stt_provider()) {
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "voice_no_stt"));
         return;
     }
-
-    chat_json = cJSON_GetObjectItem(message_json, "chat");
-    from_json = cJSON_GetObjectItem(message_json, "from");
-    message_id_json = cJSON_GetObjectItem(message_json, "message_id");
-    if (!cJSON_IsObject(chat_json) || !cJSON_IsNumber(message_id_json)) {
+    if (!file_id || !file_id[0] || !s_tg.enable_inbound_attachments) {
         return;
     }
+    if (cap_im_tg_queue_attachment(chat_id,
+                                   sender_id,
+                                   message_id,
+                                   "voice",
+                                   file_id,
+                                   "voice.ogg",
+                                   mime && mime[0] ? mime : "audio/ogg",
+                                   NULL,
+                                   "voice")) {
+        cap_im_tg_start_typing();
+    }
+}
 
-    chat_id_json = cJSON_GetObjectItem(chat_json, "id");
-    from_id_json = cJSON_IsObject(from_json) ? cJSON_GetObjectItem(from_json, "id") : NULL;
-    if (!cJSON_IsNumber(chat_id_json)) {
+static void cap_im_tg_handle_message(cJSON *message_json)
+{
+    cJSON *chat_json = cJSON_GetObjectItem(message_json, "chat");
+    cJSON *from_json = cJSON_GetObjectItem(message_json, "from");
+    cJSON *from_id_json = cJSON_IsObject(from_json) ? cJSON_GetObjectItem(from_json, "id") : NULL;
+    cJSON *language_json = cJSON_IsObject(from_json) ? cJSON_GetObjectItem(from_json, "language_code") : NULL;
+    cJSON *chat_id_json = cJSON_IsObject(chat_json) ? cJSON_GetObjectItem(chat_json, "id") : NULL;
+    cJSON *message_id_json = cJSON_GetObjectItem(message_json, "message_id");
+    cJSON *text_json = cJSON_GetObjectItem(message_json, "text");
+    cJSON *document_json = cJSON_GetObjectItem(message_json, "document");
+    cJSON *voice_json = cJSON_GetObjectItem(message_json, "voice");
+    cJSON *photo_json = cap_im_tg_select_best_photo(message_json);
+    const char *caption = cJSON_GetStringValue(cJSON_GetObjectItem(message_json, "caption"));
+    char chat_id[32];
+    char sender_id[32];
+    char message_id[32];
+    cap_im_tg_lang_t lang;
+
+    if (!cJSON_IsObject(chat_json) || !cJSON_IsNumber(message_id_json) ||
+            !cJSON_IsNumber(chat_id_json)) {
         return;
     }
-
     snprintf(chat_id, sizeof(chat_id), "%" PRId64, (int64_t)chat_id_json->valuedouble);
     if (cJSON_IsNumber(from_id_json)) {
         snprintf(sender_id, sizeof(sender_id), "%" PRId64, (int64_t)from_id_json->valuedouble);
@@ -764,80 +878,126 @@ static void cap_im_tg_handle_update(cJSON *update_json)
         ESP_LOGW(TAG, "Ignored Telegram message from non-admin or non-private chat");
         return;
     }
+    cap_im_tg_lang_note_client(cJSON_GetStringValue(language_json));
+    lang = cap_im_tg_lang_resolve(cJSON_GetStringValue(language_json));
 
-    caption = cJSON_GetStringValue(cJSON_GetObjectItem(message_json, "caption"));
-    photo_json = cap_im_tg_select_best_photo(message_json);
     if (s_tg.enable_inbound_attachments && photo_json) {
         const char *file_id = cJSON_GetStringValue(cJSON_GetObjectItem(photo_json, "file_id"));
 
         ESP_LOGI(TAG, "Telegram photo message=%s chat=%s", message_id, chat_id);
-
-        if (file_id && file_id[0]) {
-            if (cap_im_tg_queue_attachment(chat_id,
-                                       sender_id,
-                                       message_id,
-                                       "photo",
-                                       file_id,
-                                       "photo.jpg",
-                                       "image/jpeg",
-                                       caption,
-                                       "image")) {
-                cap_im_tg_start_typing();
-            }
+        if (file_id && file_id[0] &&
+                cap_im_tg_queue_attachment(chat_id,
+                                           sender_id,
+                                           message_id,
+                                           "photo",
+                                           file_id,
+                                           "photo.jpg",
+                                           "image/jpeg",
+                                           caption,
+                                           "image")) {
+            cap_im_tg_start_typing();
         }
     }
 
-    document_json = cJSON_GetObjectItem(message_json, "document");
     if (s_tg.enable_inbound_attachments && cJSON_IsObject(document_json)) {
         const char *file_id = cJSON_GetStringValue(cJSON_GetObjectItem(document_json, "file_id"));
         const char *file_name = cJSON_GetStringValue(cJSON_GetObjectItem(document_json, "file_name"));
         const char *mime = cJSON_GetStringValue(cJSON_GetObjectItem(document_json, "mime_type"));
 
-        ESP_LOGI(TAG,
-                 "Telegram document message=%s chat=%s filename=%s",
-                 message_id,
-                 chat_id,
-                 file_name ? file_name : "");
-
-        if (file_id && file_id[0]) {
-            if (cap_im_tg_queue_attachment(chat_id,
-                                       sender_id,
-                                       message_id,
-                                       "document",
-                                       file_id,
-                                       file_name,
-                                       mime,
-                                       caption,
-                                       "file")) {
-                cap_im_tg_start_typing();
-            }
+        ESP_LOGI(TAG, "Telegram document message=%s chat=%s filename=%s",
+                 message_id, chat_id, file_name ? file_name : "");
+        if (file_id && file_id[0] &&
+                cap_im_tg_queue_attachment(chat_id,
+                                           sender_id,
+                                           message_id,
+                                           "document",
+                                           file_id,
+                                           file_name,
+                                           mime,
+                                           caption,
+                                           "file")) {
+            cap_im_tg_start_typing();
         }
     }
 
-    text_json = cJSON_GetObjectItem(message_json, "text");
-    if (cJSON_IsString(text_json) && text_json->valuestring && text_json->valuestring[0]) {
-        if (cap_im_tg_commands_handle(chat_id, sender_id, message_id, text_json->valuestring, cap_im_tg_publish_inbound_text)) {
-            if (strncmp(text_json->valuestring, "/stop", 5) == 0 &&
-                    (text_json->valuestring[5] == '\0' || text_json->valuestring[5] == ' ' ||
-                     text_json->valuestring[5] == '@')) {
+    if (cJSON_IsObject(voice_json)) {
+        cap_im_tg_handle_voice(voice_json, chat_id, sender_id, message_id, lang);
+    }
+
+    if (!cJSON_IsString(text_json) || !text_json->valuestring || !text_json->valuestring[0]) {
+        return;
+    }
+
+    char *text = text_json->valuestring;
+    if (text[0] != '/' &&
+            cap_im_tg_registry_continue_pending(chat_id, sender_id, message_id, text, lang)) {
+        ESP_LOGI(TAG, "Handled pending dialog answer from admin");
+        return;
+    }
+    if (text[0] == '/') {
+        cap_im_tg_pending_clear();
+        if (!cap_im_tg_commands_handle(chat_id, sender_id, message_id, text, lang)) {
+            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "err_unknown_command"));
+        } else {
+            if (strncmp(text, "/stop", 5) == 0 &&
+                    (text[5] == '\0' || text[5] == ' ' || text[5] == '@')) {
                 cap_im_tg_stop_typing();
             }
             ESP_LOGI(TAG, "Handled Telegram command from admin");
-        } else {
-            cap_im_tg_start_typing();
-            if (cap_im_tg_publish_inbound_text(chat_id,
-                                                  sender_id,
-                                                  message_id,
-                                                  text_json->valuestring) == ESP_OK) {
-                ESP_LOGI(TAG, "Telegram inbound %s: %.48s%s",
-                         chat_id,
-                         text_json->valuestring,
-                         strlen(text_json->valuestring) > 48 ? "..." : "");
-            } else {
-                cap_im_tg_stop_typing();
-                ESP_LOGW(TAG, "Failed to publish Telegram inbound message");
-            }
         }
+        return;
+    }
+
+    cap_im_tg_start_typing();
+    cap_im_tg_progress_begin(chat_id);
+    cap_im_tg_note_last_request(text, "");
+    if (cap_im_tg_publish_text(chat_id, sender_id, message_id, text) == ESP_OK) {
+        ESP_LOGI(TAG, "Telegram inbound %s: %.48s%s",
+                 chat_id,
+                 text,
+                 strlen(text) > 48 ? "..." : "");
+    } else {
+        cap_im_tg_stop_typing();
+        cap_im_tg_progress_finish(chat_id, true, true);
+        ESP_LOGW(TAG, "Failed to publish Telegram inbound message");
+    }
+}
+
+static void cap_im_tg_handle_update(cJSON *update_json)
+{
+    cJSON *update_id_json;
+    cJSON *message_json;
+    cJSON *callback_json;
+    char update_key[32];
+    int64_t update_id;
+
+    if (!cJSON_IsObject(update_json)) {
+        return;
+    }
+
+    update_id_json = cJSON_GetObjectItem(update_json, "update_id");
+    if (!cJSON_IsNumber(update_id_json)) {
+        return;
+    }
+    update_id = (int64_t)update_id_json->valuedouble;
+    if (update_id >= s_tg.next_update_id) {
+        s_tg.next_update_id = update_id + 1;
+    }
+
+    snprintf(update_key, sizeof(update_key), "%" PRId64, update_id);
+    if (cap_im_tg_dedup_check_and_record(update_key)) {
+        return;
+    }
+
+    callback_json = cJSON_GetObjectItem(update_json, "callback_query");
+    if (cJSON_IsObject(callback_json)) {
+        cap_im_tg_handle_callback_query(callback_json);
+        return;
+    }
+
+    message_json = cJSON_GetObjectItem(update_json, "message");
+    if (cJSON_IsObject(message_json)) {
+        cap_im_tg_handle_message(message_json);
     }
 }
 
@@ -893,86 +1053,6 @@ static esp_err_t cap_im_tg_poll_once(void)
 
     cJSON_Delete(root);
     return ESP_OK;
-}
-
-static esp_err_t cap_im_tg_send_text_chunk(const char *chat_id, const char *message)
-{
-    cJSON *body = NULL;
-    char *body_json = NULL;
-    char *resp = NULL;
-    esp_err_t err;
-
-    body = cJSON_CreateObject();
-    if (!body) {
-        return ESP_ERR_NO_MEM;
-    }
-
-    cJSON_AddStringToObject(body, "chat_id", chat_id);
-    cJSON_AddStringToObject(body, "text", message);
-    cJSON_AddStringToObject(body, "parse_mode", "Markdown");
-    cJSON_AddBoolToObject(body, "disable_web_page_preview", true);
-    body_json = cJSON_PrintUnformatted(body);
-    cJSON_Delete(body);
-    if (!body_json) {
-        return ESP_ERR_NO_MEM;
-    }
-
-    err = cap_im_tg_api_call("sendMessage", body_json, &resp);
-    free(body_json);
-    free(resp);
-    if (err == ESP_ERR_INVALID_RESPONSE) {
-        body = cJSON_CreateObject();
-        if (!body) {
-            return ESP_ERR_NO_MEM;
-        }
-        cJSON_AddStringToObject(body, "chat_id", chat_id);
-        cJSON_AddStringToObject(body, "text", message);
-        cJSON_AddBoolToObject(body, "disable_web_page_preview", true);
-        body_json = cJSON_PrintUnformatted(body);
-        cJSON_Delete(body);
-        if (!body_json) {
-            return ESP_ERR_NO_MEM;
-        }
-        err = cap_im_tg_api_call("sendMessage", body_json, &resp);
-        free(body_json);
-        free(resp);
-    }
-    return err;
-}
-
-static void cap_im_tg_markdown_for_telegram(char *text)
-{
-    if (!text) {
-        return;
-    }
-
-    bool in_fenced_code = false;
-    bool in_inline_code = false;
-    size_t i = 0;
-    while (text[i]) {
-        if (text[i] == '`' && text[i + 1] == '`' && text[i + 2] == '`') {
-            in_fenced_code = !in_fenced_code;
-            i += 3;
-            continue;
-        }
-        if (text[i] == '`' && !in_fenced_code) {
-            in_inline_code = !in_inline_code;
-            i++;
-            continue;
-        }
-        if (!in_fenced_code && !in_inline_code && text[i] == '*' && text[i + 1] == '*' &&
-                (i == 0 || text[i - 1] != '*') && text[i + 2] != '*') {
-            char *close = strstr(text + i + 2, "**");
-            if (close && close[2] != '*') {
-                size_t close_index = (size_t)(close - text) - 1;
-                memmove(text + i, text + i + 1, strlen(text + i));
-                memmove(text + close_index, text + close_index + 1, strlen(text + close_index));
-                i++;
-                continue;
-            }
-        }
-        i++;
-    }
 }
 
 static const char *cap_im_tg_basename(const char *path)
@@ -1322,6 +1402,28 @@ static esp_err_t cap_im_tg_gateway_init(void)
     return ESP_OK;
 }
 
+static void cap_im_tg_completion_observer(const claw_core_completion_summary_t *summary,
+                                          void *user_ctx)
+{
+    (void)user_ctx;
+    if (!summary) {
+        return;
+    }
+    cap_im_tg_note_last_tools(summary->tool_calls_csv);
+}
+
+static void cap_im_tg_refresh_bot_identity(void)
+{
+    char username[64];
+
+    if (cap_im_tg_api_get_me(username, sizeof(username)) == ESP_OK) {
+        strlcpy(s_tg.bot_username, username, sizeof(s_tg.bot_username));
+        ESP_LOGI(TAG, "Telegram bot identity: @%s", s_tg.bot_username);
+    } else {
+        ESP_LOGW(TAG, "Telegram getMe failed; command mentions are accepted as-is");
+    }
+}
+
 static esp_err_t cap_im_tg_gateway_start(void)
 {
     BaseType_t ok;
@@ -1344,7 +1446,7 @@ static esp_err_t cap_im_tg_gateway_start(void)
     }
     ok = claw_task_create(&(claw_task_config_t){
                               .name = "tg_attach",
-                              .stack_size = 8192,
+                              .stack_size = 16384,
                               .priority = 5,
                               .core_id = tskNO_AFFINITY,
                               .stack_policy = CLAW_TASK_STACK_PREFER_PSRAM,
@@ -1360,7 +1462,7 @@ static esp_err_t cap_im_tg_gateway_start(void)
     }
     ok = claw_task_create(&(claw_task_config_t){
                               .name = "tg_poll",
-                              .stack_size = 6144,
+                              .stack_size = 10240,
                               .priority = 5,
                               .core_id = tskNO_AFFINITY,
                               .stack_policy = CLAW_TASK_STACK_PREFER_PSRAM,
@@ -1379,6 +1481,20 @@ static esp_err_t cap_im_tg_gateway_start(void)
         return ESP_FAIL;
     }
 
+    cap_im_tg_refresh_bot_identity();
+    claw_core_handle_t core = claw_agent_mgr_get_root_core();
+
+    static bool observer_registered;
+
+    if (core && !observer_registered) {
+        if (claw_core_add_completion_observer(core, cap_im_tg_completion_observer, NULL) == ESP_OK) {
+            observer_registered = true;
+        }
+    }
+    (void)cap_im_tg_progress_start();
+    (void)cap_im_tg_menu_start();
+    (void)cap_im_tg_scheduler_setup();
+    (void)cap_im_tg_request_command_sync(true);
     return ESP_OK;
 }
 
@@ -1388,6 +1504,9 @@ static esp_err_t cap_im_tg_gateway_stop(void)
 
     cap_im_tg_stop_typing();
     s_tg.stop_requested = true;
+    (void)cap_im_tg_menu_stop();
+    (void)cap_im_tg_progress_stop();
+    cap_im_tg_registry_reset();
     while (s_tg.poll_task && xTaskGetTickCount() < deadline) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -1470,7 +1589,12 @@ static esp_err_t cap_im_tg_send_message_execute(const char *input_json,
         cap_im_tg_stop_typing();
     }
 
-    err = cap_im_tg_send_text(chat_id, message);
+    bool is_stage = event_type && strcmp(event_type, "agent_stage") == 0;
+
+    err = cap_im_tg_send_answer(chat_id, message, !is_stage);
+    if (event_type && strcmp(event_type, "out_message") == 0) {
+        cap_im_tg_progress_finish(chat_id, false, err != ESP_OK);
+    }
     cJSON_Delete(root);
     if (err != ESP_OK) {
         snprintf(output, output_size, "Error: %s", esp_err_to_name(err));
@@ -1628,7 +1752,13 @@ esp_err_t cap_im_tg_set_token(const char *bot_token)
         return ESP_ERR_INVALID_ARG;
     }
 
+    bool changed = strcmp(s_tg.bot_token, bot_token) != 0;
+
     strlcpy(s_tg.bot_token, bot_token, sizeof(s_tg.bot_token));
+    if (changed) {
+        s_tg.bot_username[0] = '\0';
+        (void)cap_im_tg_request_command_sync(true);
+    }
     s_tg.next_update_id = 0;
     memset(s_tg.seen_update_keys, 0, sizeof(s_tg.seen_update_keys));
     s_tg.seen_update_idx = 0;
@@ -1645,7 +1775,12 @@ esp_err_t cap_im_tg_set_admin_user_id(const char *admin_user_id)
         return ESP_ERR_INVALID_ARG;
     }
 
+    bool changed = strcmp(s_tg.admin_user_id, admin_user_id) != 0;
+
     strlcpy(s_tg.admin_user_id, admin_user_id, sizeof(s_tg.admin_user_id));
+    if (changed) {
+        (void)cap_im_tg_request_command_sync(true);
+    }
     return ESP_OK;
 }
 
@@ -1693,59 +1828,6 @@ esp_err_t cap_im_tg_stop(void)
     return cap_im_tg_gateway_stop();
 }
 
-esp_err_t cap_im_tg_send_text(const char *chat_id, const char *text)
-{
-    if (!s_tg_initialized) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    size_t text_len;
-    size_t offset = 0;
-    esp_err_t last_err = ESP_OK;
-
-    if (!chat_id || !text || text[0] == '\0') {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (!cap_im_tg_is_allowed_chat_id(chat_id)) {
-        ESP_LOGW(TAG, "Blocked Telegram send to a non-admin chat");
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (s_tg.bot_token[0] == '\0') {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    text_len = strlen(text);
-    while (offset < text_len) {
-        size_t chunk_len = text_len - offset;
-        char *chunk = NULL;
-        esp_err_t err;
-
-        if (chunk_len > CAP_IM_TG_MAX_MSG_LEN) {
-            chunk_len = claw_utils_utf8_prefix_len(text + offset, CAP_IM_TG_MAX_MSG_LEN);
-            if (chunk_len == 0) {
-                return ESP_ERR_INVALID_ARG;
-            }
-        }
-
-        chunk = calloc(1, chunk_len + 1);
-        if (!chunk) {
-            return ESP_ERR_NO_MEM;
-        }
-
-        memcpy(chunk, text + offset, chunk_len);
-        cap_im_tg_markdown_for_telegram(chunk);
-        err = cap_im_tg_send_text_chunk(chat_id, chunk);
-        free(chunk);
-        if (err != ESP_OK) {
-            last_err = err;
-        }
-
-        offset += chunk_len;
-    }
-
-    return last_err;
-}
-
 esp_err_t cap_im_tg_send_image(const char *chat_id, const char *path, const char *caption)
 {
     if (!s_tg_initialized) {
@@ -1760,4 +1842,24 @@ esp_err_t cap_im_tg_send_file(const char *chat_id, const char *path, const char 
         return ESP_ERR_INVALID_STATE;
     }
     return cap_im_tg_send_media(chat_id, path, caption, false);
+}
+
+esp_err_t cap_im_tg_http_send_document(const char *chat_id,
+                                       const char *path,
+                                       const char *caption)
+{
+    if (!s_tg_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return cap_im_tg_send_media(chat_id, path, caption, false);
+}
+
+esp_err_t cap_im_tg_http_send_photo(const char *chat_id,
+                                    const char *path,
+                                    const char *caption)
+{
+    if (!s_tg_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return cap_im_tg_send_media(chat_id, path, caption, true);
 }

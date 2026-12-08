@@ -69,6 +69,26 @@ static void claw_core_free_runtime(claw_core_state_t *core)
     free(core);
 }
 
+/* Copy the non-secret parts of the active LLM configuration into the state
+ * snapshot used by diagnostics and progress UIs. Callers must not hold
+ * inflight_lock here. */
+static void claw_core_cache_llm_identity(claw_core_state_t *core)
+{
+    if (!core) {
+        return;
+    }
+    if (core->inflight_lock) {
+        xSemaphoreTake(core->inflight_lock, portMAX_DELAY);
+    }
+    strlcpy(core->diagnostics_model,
+            core->llm_config.model ? core->llm_config.model : "",
+            sizeof(core->diagnostics_model));
+    core->diagnostics_supports_vision = core->llm_config.supports_vision;
+    if (core->inflight_lock) {
+        xSemaphoreGive(core->inflight_lock);
+    }
+}
+
 esp_err_t claw_core_create(const claw_core_config_t *config, claw_core_handle_t *out_core)
 {
     claw_core_state_t *core = NULL;
@@ -152,6 +172,9 @@ esp_err_t claw_core_create(const claw_core_config_t *config, claw_core_handle_t 
     llm_config.supports_vision = config->supports_vision;
     llm_config.image_remote_url_only = config->image_remote_url_only;
     err = claw_core_llm_config_copy(&core->llm_config, &llm_config);
+    if (err == ESP_OK) {
+        claw_core_cache_llm_identity(core);
+    }
     if (err != ESP_OK) {
         claw_core_free_runtime(core);
         return err;
@@ -204,6 +227,7 @@ esp_err_t claw_core_update_llm_config(claw_core_handle_t core,
     if (core->llm_lock) {
         xSemaphoreGive(core->llm_lock);
     }
+    claw_core_cache_llm_identity(core);
 
     ESP_LOGI(core->log_tag,
              "LLM config updated backend=%s base_url=%s model=%s token=%s",
@@ -371,6 +395,16 @@ esp_err_t claw_core_get_diagnostics(claw_core_handle_t core, claw_core_diagnosti
     out_snapshot->successful_runs = core->diagnostics_successful_runs;
     out_snapshot->failed_runs = core->diagnostics_failed_runs;
     out_snapshot->last_run_failed = core->diagnostics_last_run_failed;
+    strlcpy(out_snapshot->active_session_id,
+            core->inflight_session_id,
+            sizeof(out_snapshot->active_session_id));
+    strlcpy(out_snapshot->current_tool,
+            core->diagnostics_current_tool,
+            sizeof(out_snapshot->current_tool));
+    strlcpy(out_snapshot->model,
+            core->diagnostics_model,
+            sizeof(out_snapshot->model));
+    out_snapshot->supports_vision = core->diagnostics_supports_vision;
     for (claw_core_pending_run_t *run = core->pending_runs; run; run = run->next) {
         bool seen = false;
         if (run->session_id && run->session_id[0]) {

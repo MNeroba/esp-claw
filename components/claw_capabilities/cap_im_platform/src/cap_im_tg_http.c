@@ -1,0 +1,737 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Telegram Bot API transport: JSON calls, plain replies, HTML replies with a
+ * plain-text fallback, inline keyboards, message editing, generated-file
+ * uploads and long-message chunking.
+ */
+#include "cap_im_tg_internal.h"
+#include "cap_im_tg_markdown.h"
+
+#include <ctype.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "claw_utils_string.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
+#include "esp_log.h"
+
+static const char *TAG = "cap_im_tg_http";
+
+#define CAP_IM_TG_API_BASE           "https://api.telegram.org"
+#define CAP_IM_TG_HTTP_RESP_INIT     2048
+#define CAP_IM_TG_HTTP_RESP_MAX      (512 * 1024)
+#define CAP_IM_TG_HTTP_TIMEOUT_MS    25000
+#define CAP_IM_TG_HTTP_RX_BUFFER     2048
+#define CAP_IM_TG_MULTIPART_BOUNDARY "----espclawtgboundary"
+#define CAP_IM_TG_CAPTION_MAX        1024
+#define CAP_IM_TG_FILENAME_MAX       96
+#define CAP_IM_TG_DOCUMENT_MAX_BYTES (256 * 1024)
+
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+    bool overflow;
+} cap_im_tg_http_resp_t;
+
+static esp_err_t cap_im_tg_http_event_handler(esp_http_client_event_t *event)
+{
+    cap_im_tg_http_resp_t *resp = (cap_im_tg_http_resp_t *)event->user_data;
+
+    if (!resp || event->event_id != HTTP_EVENT_ON_DATA || event->data_len <= 0) {
+        return ESP_OK;
+    }
+    if (resp->len + (size_t)event->data_len + 1 > CAP_IM_TG_HTTP_RESP_MAX) {
+        resp->overflow = true;
+        return ESP_OK;
+    }
+    if (resp->len + (size_t)event->data_len + 1 > resp->cap) {
+        size_t new_cap = resp->cap ? resp->cap * 2 : CAP_IM_TG_HTTP_RESP_INIT;
+
+        while (new_cap < resp->len + (size_t)event->data_len + 1) {
+            new_cap *= 2;
+        }
+        char *tmp = realloc(resp->buf, new_cap);
+        if (!tmp) {
+            return ESP_ERR_NO_MEM;
+        }
+        resp->buf = tmp;
+        resp->cap = new_cap;
+    }
+    memcpy(resp->buf + resp->len, event->data, (size_t)event->data_len);
+    resp->len += (size_t)event->data_len;
+    resp->buf[resp->len] = '\0';
+    return ESP_OK;
+}
+
+static char *cap_im_tg_http_build_url(const char *method)
+{
+    const char *token = cap_im_tg_bot_token();
+    int needed;
+    char *url;
+
+    if (!method || !token || !token[0]) {
+        return NULL;
+    }
+    needed = snprintf(NULL, 0, "%s/bot%s/%s", CAP_IM_TG_API_BASE, token, method);
+    if (needed < 0) {
+        return NULL;
+    }
+    url = calloc(1, (size_t)needed + 1);
+    if (url) {
+        snprintf(url, (size_t)needed + 1, "%s/bot%s/%s", CAP_IM_TG_API_BASE, token, method);
+    }
+    return url;
+}
+
+static void cap_im_tg_http_apply_config(esp_http_client_config_t *config,
+                                        const char *url,
+                                        cap_im_tg_http_resp_t *resp)
+{
+    memset(config, 0, sizeof(*config));
+    config->url = url;
+    config->event_handler = cap_im_tg_http_event_handler;
+    config->user_data = resp;
+    config->timeout_ms = CAP_IM_TG_HTTP_TIMEOUT_MS;
+    config->buffer_size = CAP_IM_TG_HTTP_RX_BUFFER;
+    config->buffer_size_tx = CAP_IM_TG_HTTP_RX_BUFFER;
+    config->crt_bundle_attach = esp_crt_bundle_attach;
+#ifdef CONFIG_HTTP_REUSE_ENABLE
+    config->keep_alive_enable = true;
+#endif
+}
+
+esp_err_t cap_im_tg_api_call(const char *method, const char *body_json, char **out_response)
+{
+    cap_im_tg_http_resp_t resp = {0};
+    esp_http_client_config_t config;
+    esp_http_client_handle_t client = NULL;
+    char *url = NULL;
+    esp_err_t err;
+    int status;
+
+    if (!method) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (out_response) {
+        *out_response = NULL;
+    }
+    url = cap_im_tg_http_build_url(method);
+    if (!url) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    resp.buf = calloc(1, CAP_IM_TG_HTTP_RESP_INIT);
+    if (!resp.buf) {
+        free(url);
+        return ESP_ERR_NO_MEM;
+    }
+    resp.cap = CAP_IM_TG_HTTP_RESP_INIT;
+
+    cap_im_tg_http_apply_config(&config, url, &resp);
+    client = esp_http_client_init(&config);
+    if (!client) {
+        free(url);
+        free(resp.buf);
+        return ESP_FAIL;
+    }
+    if (body_json) {
+        esp_http_client_set_method(client, HTTP_METHOD_POST);
+        esp_http_client_set_header(client, "Content-Type", "application/json");
+        esp_http_client_set_post_field(client, body_json, (int)strlen(body_json));
+    }
+
+    err = esp_http_client_perform(client);
+    status = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    free(url);
+
+    if (err != ESP_OK) {
+        free(resp.buf);
+        return err;
+    }
+    if (resp.overflow) {
+        free(resp.buf);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (status < 200 || status >= 300) {
+        bool parse_error = status == 400 && resp.buf &&
+                           (strstr(resp.buf, "can't parse entities") ||
+                            strstr(resp.buf, "can't find end of the entity"));
+        ESP_LOGW(TAG, "Telegram API %s failed: http=%d %s", method, status,
+                 resp.buf ? resp.buf : "");
+        free(resp.buf);
+        return parse_error ? ESP_ERR_INVALID_RESPONSE : ESP_FAIL;
+    }
+    if (out_response) {
+        *out_response = resp.buf;
+    } else {
+        free(resp.buf);
+    }
+    return ESP_OK;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Plain text sending                                                       */
+/* ------------------------------------------------------------------------ */
+
+static size_t cap_im_tg_chunk_length(const char *text, size_t remaining)
+{
+    if (remaining <= CAP_IM_TG_TEXT_CHUNK) {
+        return remaining;
+    }
+    size_t len = claw_utils_utf8_prefix_len(text, CAP_IM_TG_TEXT_CHUNK);
+
+    if (len == 0) {
+        return 0;
+    }
+    /* Prefer a newline boundary in the last quarter of the chunk. */
+    for (size_t i = len; i > len - len / 4 && i > 0; i--) {
+        if (text[i - 1] == '\n') {
+            return i;
+        }
+    }
+    return len;
+}
+
+static esp_err_t cap_im_tg_send_json(const char *method,
+                                     cJSON *body,
+                                     char **out_response)
+{
+    char *body_json;
+    esp_err_t err;
+
+    if (!body) {
+        return ESP_ERR_NO_MEM;
+    }
+    body_json = cJSON_PrintUnformatted(body);
+    cJSON_Delete(body);
+    if (!body_json) {
+        return ESP_ERR_NO_MEM;
+    }
+    err = cap_im_tg_api_call(method, body_json, out_response);
+    free(body_json);
+    return err;
+}
+
+static void cap_im_tg_add_markup(cJSON *body, const char *reply_markup_json)
+{
+    cJSON *markup;
+
+    if (!body || !reply_markup_json || !reply_markup_json[0]) {
+        return;
+    }
+    markup = cJSON_Parse(reply_markup_json);
+    if (markup) {
+        cJSON_AddItemToObject(body, "reply_markup", markup);
+    }
+}
+
+esp_err_t cap_im_tg_api_send_text(const char *chat_id, const char *text)
+{
+    return cap_im_tg_api_send_markup(chat_id, text, NULL);
+}
+
+esp_err_t cap_im_tg_api_send_markup(const char *chat_id,
+                                    const char *text,
+                                    const char *reply_markup_json)
+{
+    size_t text_len;
+    size_t offset = 0;
+    esp_err_t last_err = ESP_OK;
+
+    if (!chat_id || !text) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!cap_im_tg_chat_is_admin(chat_id)) {
+        ESP_LOGW(TAG, "Blocked Telegram send to a non-admin chat");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!cap_im_tg_bot_token()[0]) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    text_len = strlen(text);
+    if (text_len == 0) {
+        return ESP_OK;
+    }
+
+    while (offset < text_len) {
+        size_t chunk_len = cap_im_tg_chunk_length(text + offset, text_len - offset);
+        char *chunk = NULL;
+        cJSON *body = NULL;
+
+        if (chunk_len == 0) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        chunk = calloc(1, chunk_len + 1);
+        if (!chunk) {
+            return ESP_ERR_NO_MEM;
+        }
+        memcpy(chunk, text + offset, chunk_len);
+
+        body = cJSON_CreateObject();
+        if (body) {
+            cJSON_AddStringToObject(body, "chat_id", chat_id);
+            cJSON_AddStringToObject(body, "text", chunk);
+            cJSON_AddBoolToObject(body, "disable_web_page_preview", true);
+            /* Attach the keyboard to the last chunk only: the reply_markup
+             * belongs to the message the user should interact with. */
+            if (offset + chunk_len >= text_len) {
+                cap_im_tg_add_markup(body, reply_markup_json);
+            }
+        }
+        last_err = cap_im_tg_send_json("sendMessage", body, NULL);
+        free(chunk);
+        if (last_err != ESP_OK) {
+            ESP_LOGW(TAG, "sendMessage failed: %s", esp_err_to_name(last_err));
+        }
+        offset += chunk_len;
+    }
+    return last_err;
+}
+
+static bool cap_im_tg_response_is_not_modified(const char *response)
+{
+    return response && strstr(response, "message is not modified") != NULL;
+}
+
+esp_err_t cap_im_tg_api_edit_markup(const char *chat_id,
+                                    const char *message_id,
+                                    const char *text,
+                                    const char *reply_markup_json,
+                                    bool *out_unchanged)
+{
+    cJSON *body;
+    char *response = NULL;
+    esp_err_t err;
+
+    if (out_unchanged) {
+        *out_unchanged = false;
+    }
+    if (!chat_id || !message_id || !text) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!cap_im_tg_chat_is_admin(chat_id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    body = cJSON_CreateObject();
+    if (!body) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(body, "chat_id", chat_id);
+    cJSON_AddStringToObject(body, "message_id", message_id);
+    cJSON_AddStringToObject(body, "text", text);
+    cJSON_AddBoolToObject(body, "disable_web_page_preview", true);
+    cap_im_tg_add_markup(body, reply_markup_json);
+
+    err = cap_im_tg_send_json("editMessageText", body, &response);
+    if (err != ESP_OK && cap_im_tg_response_is_not_modified(response)) {
+        if (out_unchanged) {
+            *out_unchanged = true;
+        }
+        err = ESP_OK;
+    }
+    free(response);
+    return err;
+}
+
+esp_err_t cap_im_tg_api_edit_text(const char *chat_id,
+                                  const char *message_id,
+                                  const char *text,
+                                  bool *out_unchanged)
+{
+    return cap_im_tg_api_edit_markup(chat_id, message_id, text, NULL, out_unchanged);
+}
+
+esp_err_t cap_im_tg_api_answer_callback(const char *callback_id,
+                                        const char *text,
+                                        bool show_alert)
+{
+    cJSON *body;
+
+    if (!callback_id) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    body = cJSON_CreateObject();
+    if (!body) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(body, "callback_query_id", callback_id);
+    if (text && text[0]) {
+        cJSON_AddStringToObject(body, "text", text);
+    }
+    cJSON_AddBoolToObject(body, "show_alert", show_alert);
+    return cap_im_tg_send_json("answerCallbackQuery", body, NULL);
+}
+
+esp_err_t cap_im_tg_api_delete_message(const char *chat_id, const char *message_id)
+{
+    cJSON *body;
+
+    if (!chat_id || !message_id) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!cap_im_tg_chat_is_admin(chat_id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    body = cJSON_CreateObject();
+    if (!body) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(body, "chat_id", chat_id);
+    cJSON_AddStringToObject(body, "message_id", message_id);
+    return cap_im_tg_send_json("deleteMessage", body, NULL);
+}
+
+esp_err_t cap_im_tg_api_send_chat_action(const char *chat_id, const char *action)
+{
+    cJSON *body;
+
+    if (!chat_id || !action) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    body = cJSON_CreateObject();
+    if (!body) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(body, "chat_id", chat_id);
+    cJSON_AddStringToObject(body, "action", action);
+    return cap_im_tg_send_json("sendChatAction", body, NULL);
+}
+
+esp_err_t cap_im_tg_api_set_my_commands(const char *commands_json,
+                                        const char *language_code,
+                                        const char *scope_json)
+{
+    cJSON *body = NULL;
+    cJSON *commands = NULL;
+    cJSON *scope = NULL;
+
+    if (!commands_json) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    commands = cJSON_Parse(commands_json);
+    if (!cJSON_IsArray(commands)) {
+        cJSON_Delete(commands);
+        return ESP_ERR_INVALID_ARG;
+    }
+    body = cJSON_CreateObject();
+    if (!body) {
+        cJSON_Delete(commands);
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddItemToObject(body, "commands", commands);
+    if (language_code && language_code[0]) {
+        cJSON_AddStringToObject(body, "language_code", language_code);
+    }
+    if (scope_json && scope_json[0]) {
+        scope = cJSON_Parse(scope_json);
+        if (scope) {
+            cJSON_AddItemToObject(body, "scope", scope);
+        }
+    }
+    return cap_im_tg_send_json("setMyCommands", body, NULL);
+}
+
+esp_err_t cap_im_tg_api_get_me(char *out_username, size_t out_size)
+{
+    char *response = NULL;
+    cJSON *root = NULL;
+    cJSON *result = NULL;
+    cJSON *username;
+    esp_err_t err;
+
+    if (!out_username || out_size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    out_username[0] = '\0';
+    err = cap_im_tg_api_call("getMe", NULL, &response);
+    if (err != ESP_OK) {
+        return err;
+    }
+    root = cJSON_Parse(response);
+    free(response);
+    if (!root) {
+        return ESP_FAIL;
+    }
+    result = cJSON_GetObjectItem(root, "result");
+    username = cJSON_IsObject(result) ? cJSON_GetObjectItem(result, "username") : NULL;
+    if (!cJSON_IsString(username) || !username->valuestring) {
+        cJSON_Delete(root);
+        return ESP_FAIL;
+    }
+    strlcpy(out_username, username->valuestring, out_size);
+    cJSON_Delete(root);
+    return ESP_OK;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Multipart upload of generated text                                       */
+/* ------------------------------------------------------------------------ */
+
+static esp_err_t cap_im_tg_http_write_all(esp_http_client_handle_t client,
+                                          const char *data,
+                                          size_t len)
+{
+    size_t total = 0;
+
+    while (total < len) {
+        int written = esp_http_client_write(client, data + total, (int)(len - total));
+
+        if (written <= 0) {
+            return ESP_FAIL;
+        }
+        total += (size_t)written;
+    }
+    return ESP_OK;
+}
+
+esp_err_t cap_im_tg_api_send_text_document(const char *chat_id,
+                                           const char *filename,
+                                           const char *text,
+                                           const char *caption)
+{
+    esp_http_client_config_t config;
+    esp_http_client_handle_t client = NULL;
+    cap_im_tg_http_resp_t resp = {0};
+    char *url = NULL;
+    char preamble[512];
+    char file_header[256];
+    char closing[96];
+    size_t text_len;
+    size_t content_length;
+    int preamble_len;
+    int header_len;
+    int closing_len;
+    int status;
+    esp_err_t err = ESP_FAIL;
+    const char *safe_name = (filename && filename[0]) ? filename : "esp-claw.txt";
+    const char *safe_caption = (caption && caption[0]) ? caption : "ESP-Claw";
+
+    if (!chat_id || !text) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!cap_im_tg_chat_is_admin(chat_id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!cap_im_tg_bot_token()[0]) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    text_len = strlen(text);
+    if (text_len == 0 || text_len > CAP_IM_TG_DOCUMENT_MAX_BYTES) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    url = cap_im_tg_http_build_url("sendDocument");
+    resp.buf = calloc(1, CAP_IM_TG_HTTP_RESP_INIT);
+    if (!url || !resp.buf) {
+        free(url);
+        free(resp.buf);
+        return ESP_ERR_NO_MEM;
+    }
+    resp.cap = CAP_IM_TG_HTTP_RESP_INIT;
+
+    preamble_len = snprintf(preamble, sizeof(preamble),
+                            "--" CAP_IM_TG_MULTIPART_BOUNDARY "\r\n"
+                            "Content-Disposition: form-data; name=\"chat_id\"\r\n\r\n"
+                            "%s\r\n"
+                            "--" CAP_IM_TG_MULTIPART_BOUNDARY "\r\n"
+                            "Content-Disposition: form-data; name=\"caption\"\r\n\r\n"
+                            "%.*s\r\n",
+                            chat_id,
+                            CAP_IM_TG_CAPTION_MAX, safe_caption);
+    header_len = snprintf(file_header, sizeof(file_header),
+                          "--" CAP_IM_TG_MULTIPART_BOUNDARY "\r\n"
+                          "Content-Disposition: form-data; name=\"document\"; filename=\"%s\"\r\n"
+                          "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+                          safe_name);
+    closing_len = snprintf(closing, sizeof(closing),
+                           "\r\n--" CAP_IM_TG_MULTIPART_BOUNDARY "--\r\n");
+    if (preamble_len <= 0 || (size_t)preamble_len >= sizeof(preamble) ||
+            header_len <= 0 || (size_t)header_len >= sizeof(file_header) ||
+            closing_len <= 0 || (size_t)closing_len >= sizeof(closing)) {
+        free(url);
+        free(resp.buf);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    content_length = (size_t)preamble_len + (size_t)header_len + text_len +
+                     (size_t)closing_len;
+
+    cap_im_tg_http_apply_config(&config, url, &resp);
+    config.method = HTTP_METHOD_POST;
+    client = esp_http_client_init(&config);
+    if (!client) {
+        free(url);
+        free(resp.buf);
+        return ESP_FAIL;
+    }
+    esp_http_client_set_header(client,
+                               "Content-Type",
+                               "multipart/form-data; boundary=" CAP_IM_TG_MULTIPART_BOUNDARY);
+
+    err = esp_http_client_open(client, (int)content_length);
+    if (err == ESP_OK) {
+        err = cap_im_tg_http_write_all(client, preamble, (size_t)preamble_len);
+    }
+    if (err == ESP_OK) {
+        err = cap_im_tg_http_write_all(client, file_header, (size_t)header_len);
+    }
+    if (err == ESP_OK) {
+        err = cap_im_tg_http_write_all(client, text, text_len);
+    }
+    if (err == ESP_OK) {
+        err = cap_im_tg_http_write_all(client, closing, (size_t)closing_len);
+    }
+    if (err == ESP_OK && esp_http_client_fetch_headers(client) < 0) {
+        err = ESP_FAIL;
+    }
+    status = esp_http_client_get_status_code(client);
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+    free(url);
+
+    if (err == ESP_OK && status != 200) {
+        ESP_LOGW(TAG, "sendDocument failed: http=%d %s", status, resp.buf ? resp.buf : "");
+        err = ESP_FAIL;
+    }
+    free(resp.buf);
+    return err;
+}
+
+static esp_err_t cap_im_tg_send_html_chunk(const char *chat_id,
+                                           const char *html,
+                                           bool *out_parse_error)
+{
+    cJSON *body = cJSON_CreateObject();
+    esp_err_t err;
+
+    if (out_parse_error) {
+        *out_parse_error = false;
+    }
+    if (!body) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(body, "chat_id", chat_id);
+    cJSON_AddStringToObject(body, "text", html);
+    cJSON_AddStringToObject(body, "parse_mode", "HTML");
+    cJSON_AddBoolToObject(body, "disable_web_page_preview", true);
+    err = cap_im_tg_send_json("sendMessage", body, NULL);
+    if (err == ESP_ERR_INVALID_RESPONSE && out_parse_error) {
+        *out_parse_error = true;
+    }
+    return err;
+}
+
+static esp_err_t cap_im_tg_send_html_markup(const char *chat_id,
+                                            const char *html,
+                                            const char *reply_markup_json)
+{
+    cJSON *body = cJSON_CreateObject();
+    esp_err_t err;
+
+    if (!body) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(body, "chat_id", chat_id);
+    cJSON_AddStringToObject(body, "text", html);
+    cJSON_AddStringToObject(body, "parse_mode", "HTML");
+    cJSON_AddBoolToObject(body, "disable_web_page_preview", true);
+    cap_im_tg_add_markup(body, reply_markup_json);
+    err = cap_im_tg_send_json("sendMessage", body, NULL);
+    return err;
+}
+
+static char *cap_im_tg_answer_markup(void)
+{
+    cJSON *keyboard = cap_im_tg_kb_new();
+    char *json;
+
+    if (!keyboard) {
+        return NULL;
+    }
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_retry"),
+                           "dlg:retry");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_continue"),
+                           "dlg:cont");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_save_skill"),
+                           "dlg:skill");
+    json = cap_im_tg_kb_finish(keyboard);
+    return json;
+}
+
+esp_err_t cap_im_tg_send_answer(const char *chat_id,
+                                const char *markdown,
+                                bool with_actions)
+{
+    char *markup = with_actions ? cap_im_tg_answer_markup() : NULL;
+    char *html;
+    bool parse_error = false;
+    esp_err_t err;
+
+    if (!chat_id || !markdown) {
+        free(markup);
+        return ESP_ERR_INVALID_ARG;
+    }
+    html = cap_im_tg_markdown_to_html(markdown);
+    if (!html || !html[0] || strlen(html) > CAP_IM_TG_TEXT_CHUNK) {
+        free(html);
+        err = cap_im_tg_api_send_markup(chat_id, markdown, markup);
+        free(markup);
+        return err;
+    }
+    err = cap_im_tg_send_html_markup(chat_id, html, markup);
+    free(html);
+    free(markup);
+    if (err == ESP_ERR_INVALID_RESPONSE) {
+        parse_error = true;
+    }
+    if (parse_error || err != ESP_OK) {
+        /* Markup failed: deliver the answer without quick actions rather than
+         * losing it. */
+        return cap_im_tg_api_send_text(chat_id, markdown);
+    }
+    return ESP_OK;
+}
+
+esp_err_t cap_im_tg_send_formatted(const char *chat_id, const char *markdown)
+{
+    char *html;
+    bool parse_error = false;
+    esp_err_t err;
+
+    if (!chat_id || !markdown) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    html = cap_im_tg_markdown_to_html(markdown);
+    if (!html || !html[0]) {
+        free(html);
+        return cap_im_tg_api_send_text(chat_id, markdown);
+    }
+    /* A single message must carry the markup: splitting HTML would break
+     * tags, and retrying after a partial delivery would duplicate text. */
+    if (strlen(html) > CAP_IM_TG_TEXT_CHUNK) {
+        free(html);
+        return cap_im_tg_api_send_text(chat_id, markdown);
+    }
+    err = cap_im_tg_send_html_chunk(chat_id, html, &parse_error);
+    free(html);
+    if (parse_error || err != ESP_OK) {
+        return cap_im_tg_api_send_text(chat_id, markdown);
+    }
+    return ESP_OK;
+}
+
+/* Public outbound entry point used by the event router binding. */
+esp_err_t cap_im_tg_send_text(const char *chat_id, const char *text)
+{
+    if (!chat_id || !text) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return cap_im_tg_send_formatted(chat_id, text);
+}

@@ -20,8 +20,27 @@ void claw_core_control_set_phase(claw_core_state_t *core, claw_core_agent_loop_p
 
     if (xSemaphoreTake(core->inflight_lock, portMAX_DELAY) == pdTRUE) {
         core->agent_loop_phase = phase;
+        if (phase != CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL) {
+            core->diagnostics_current_tool[0] = '\0';
+        }
         xSemaphoreGive(core->inflight_lock);
     }
+}
+
+void claw_core_control_set_current_tool(claw_core_state_t *core, const char *tool_name)
+{
+    if (!core || !core->inflight_lock) {
+        return;
+    }
+    if (xSemaphoreTake(core->inflight_lock, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    if (tool_name && tool_name[0]) {
+        strlcpy(core->diagnostics_current_tool, tool_name, sizeof(core->diagnostics_current_tool));
+    } else {
+        core->diagnostics_current_tool[0] = '\0';
+    }
+    xSemaphoreGive(core->inflight_lock);
 }
 
 bool claw_core_control_take_run_inbox_http_abort(claw_core_state_t *core,

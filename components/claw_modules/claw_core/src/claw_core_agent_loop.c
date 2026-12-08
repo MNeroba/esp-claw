@@ -478,6 +478,10 @@ void claw_core_agent_loop_task(void *arg)
             }
 
             claw_core_control_set_phase(core, CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL);
+            if (llm_response.tool_call_count > 0) {
+                claw_core_control_set_current_tool(core,
+                                                   llm_response.tool_calls[0].name);
+            }
             claw_core_log_tool_call_names(request.view.request_id, &llm_response);
             claw_core_publish_stage_tool_calls(&request.view, &llm_response, iteration);
             if (xSemaphoreTake(core->inflight_lock, portMAX_DELAY) == pdTRUE) {

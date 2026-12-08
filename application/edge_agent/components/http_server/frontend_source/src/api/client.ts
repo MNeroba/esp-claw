@@ -32,6 +32,10 @@ export type AppConfig = {
   tg_bot_token: string;
   tg_admin_user_id: string;
   tg_send_reasoning: string;
+  tg_language: string;
+  tg_live_progress: string;
+  tg_notifications: string;
+  tg_auto_register: string;
   search_brave_key: string;
   search_provider: string;
   search_tavily_key: string;
@@ -68,6 +72,10 @@ export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
     'tg_bot_token',
     'tg_admin_user_id',
     'tg_send_reasoning',
+    'tg_language',
+    'tg_live_progress',
+    'tg_notifications',
+    'tg_auto_register',
   ],
   search: [
     'search_provider',
@@ -798,6 +806,74 @@ export async function saveConfigPatch(patch: Partial<AppConfig>) {
       body: JSON.stringify(patch),
     },
     'Failed to save config',
+  );
+}
+
+/* ── Telegram integration (/api/im/telegram) ─────────────────────────────────
+ * Registration timestamps are device uptime milliseconds, not wall clock, so
+ * the UI renders them as "time after boot" and never as a date. */
+
+export type TelegramLanguage = 'auto' | 'ru' | 'en';
+
+export type TelegramRegistrationState = 'ok' | 'pending' | 'failed' | 'disabled';
+
+export type TelegramRegistrationScopes = {
+  default?: boolean | null;
+  ru?: boolean | null;
+  en?: boolean | null;
+  chat?: boolean | null;
+};
+
+export type TelegramRegistrationInfo = {
+  state?: TelegramRegistrationState | string | null;
+  ok?: boolean | null;
+  attempts?: number | null;
+  commands?: number | null;
+  last_attempt_ms?: number | null;
+  last_success_ms?: number | null;
+  last_error?: string | null;
+  scopes?: TelegramRegistrationScopes | null;
+};
+
+export type TelegramCommand = {
+  id: string;
+  category?: string | null;
+  description_en?: string | null;
+  description_ru?: string | null;
+  args_en?: string | null;
+  args_ru?: string | null;
+  available?: boolean | null;
+  in_menu?: boolean | null;
+  needs_confirm?: boolean | null;
+};
+
+export type TelegramIntegration = {
+  commands?: TelegramCommand[] | null;
+  bot_username?: string | null;
+  /** Firmware sends the string "true"/"false". */
+  running?: string | boolean | null;
+  language?: TelegramLanguage | string | null;
+  live_progress?: boolean | null;
+  auto_register_commands?: boolean | null;
+  registration?: TelegramRegistrationInfo | null;
+};
+
+/** A refresh triggers real Bot API calls, so it needs more than a plain GET. */
+export const TELEGRAM_REFRESH_TIMEOUT_MS = 20_000;
+
+export function fetchTelegramIntegration(signal?: AbortSignal) {
+  return request<TelegramIntegration>(
+    '/api/im/telegram',
+    { signal },
+    'Failed to load the Telegram integration',
+  );
+}
+
+export function refreshTelegramCommands() {
+  return request<{ ok?: boolean }>(
+    '/api/im/telegram/commands/refresh',
+    { method: 'POST', signal: AbortSignal.timeout(TELEGRAM_REFRESH_TIMEOUT_MS) },
+    'Failed to refresh Telegram commands',
   );
 }
 

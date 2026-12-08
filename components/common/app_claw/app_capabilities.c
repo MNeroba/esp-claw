@@ -434,11 +434,82 @@ static esp_err_t app_cap_prepare_im_tg(const app_claw_config_t *config,
     return ESP_OK;
 }
 
+static bool app_cap_bool_is_true(const char *value)
+{
+    return value && (strcmp(value, "true") == 0 || strcmp(value, "1") == 0 ||
+                     strcmp(value, "TRUE") == 0);
+}
+
+static cap_im_tg_language_t app_cap_tg_language(const char *value)
+{
+    if (value && strcmp(value, "ru") == 0) {
+        return CAP_IM_TG_LANGUAGE_RU;
+    }
+    if (value && strcmp(value, "en") == 0) {
+        return CAP_IM_TG_LANGUAGE_EN;
+    }
+    return CAP_IM_TG_LANGUAGE_AUTO;
+}
+
+static const char *app_cap_tg_language_name(cap_im_tg_language_t language)
+{
+    switch (language) {
+    case CAP_IM_TG_LANGUAGE_RU:
+        return "ru";
+    case CAP_IM_TG_LANGUAGE_EN:
+        return "en";
+    default:
+        return "auto";
+    }
+}
+
+/* Settings changed from Telegram are written back through the application
+ * config so NVS stays the single source of truth. */
+static esp_err_t app_cap_tg_persist_ui(const cap_im_tg_ui_config_t *ui, void *user_ctx)
+{
+    app_claw_config_t *config = NULL;
+    esp_err_t err;
+
+    (void)user_ctx;
+    if (!ui) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    config = calloc(1, sizeof(*config));
+    if (!config) {
+        return ESP_ERR_NO_MEM;
+    }
+    err = app_claw_get_config(config);
+    if (err == ESP_OK) {
+        strlcpy(config->tg_language, app_cap_tg_language_name(ui->language),
+                sizeof(config->tg_language));
+        strlcpy(config->tg_live_progress, ui->live_progress ? "true" : "false",
+                sizeof(config->tg_live_progress));
+        strlcpy(config->tg_notifications, ui->notifications ? "true" : "false",
+                sizeof(config->tg_notifications));
+        strlcpy(config->tg_auto_register, ui->auto_register_commands ? "true" : "false",
+                sizeof(config->tg_auto_register));
+        err = app_claw_apply_config(config);
+    }
+    free(config);
+    return err;
+}
+
 static esp_err_t app_cap_register_im_tg(const app_claw_config_t *config,
                                         const app_claw_storage_paths_t *paths)
 {
     ESP_RETURN_ON_ERROR(cap_im_tg_register_group(),
                         TAG, "Failed to register Telegram group");
+
+    ESP_RETURN_ON_ERROR(cap_im_tg_set_ui_config(&(cap_im_tg_ui_config_t) {
+                            .language = app_cap_tg_language(config->tg_language),
+                            .live_progress = app_cap_bool_is_true(config->tg_live_progress),
+                            .notifications = app_cap_bool_is_true(config->tg_notifications),
+                            .auto_register_commands = config->tg_auto_register[0] == '\0' ||
+                                                      app_cap_bool_is_true(config->tg_auto_register),
+                        }),
+                        TAG, "Failed to set Telegram UI config");
+    ESP_RETURN_ON_ERROR(cap_im_tg_set_ui_persist_hook(app_cap_tg_persist_ui, NULL),
+                        TAG, "Failed to set Telegram UI persist hook");
 
     ESP_RETURN_ON_ERROR(cap_im_tg_set_attachment_config(&(cap_im_tg_attachment_config_t) {
                             .storage_root_dir = paths->im_attachment_root,

@@ -27,12 +27,14 @@ set(http_server_srcs
     "http_server_files_api.c"
     "http_server_webim_api.c"
     "http_server_webim_sessions.c"
+    "http_server_tg_api.c"
     "http_server_json.c"
     "http_server_utils.c"
 )
 
 set(http_server_requires
     app_config
+    cap_im_platform
     app_claw
     claw_core
     claw_skill

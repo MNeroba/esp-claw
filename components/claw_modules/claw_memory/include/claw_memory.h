@@ -106,6 +106,9 @@ esp_err_t claw_memory_stage_note_callback(const claw_core_request_t *request,
                                           char **out_note,
                                           void *user_ctx);
 
+/** Cheap readiness probe for product UIs; no allocation, no I/O. */
+bool claw_memory_is_ready(void);
+
 extern const claw_core_context_provider_t claw_memory_profile_provider;
 extern const claw_core_context_provider_t claw_memory_long_term_provider;
 extern const claw_core_context_provider_t claw_memory_long_term_lightweight_provider;

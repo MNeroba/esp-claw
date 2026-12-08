@@ -15,6 +15,7 @@
 
 #include "cJSON.h"
 #include "claw_cap.h"
+#include "claw_paths.h"
 #include "claw_version.h"
 #include "claw_task.h"
 #include "esp_check.h"
@@ -25,6 +26,8 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
+#include "esp_ota_ops.h"
+#include "esp_partition.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -450,6 +453,49 @@ static cJSON *cap_system_build_cpu_json(void)
     return root;
 }
 
+/* Flash and filesystem usage. Partition labels are stable across the project,
+ * so the section is useful for both the agent and product UIs. */
+static cJSON *cap_system_build_storage_json(void)
+{
+    cJSON *root = cJSON_CreateObject();
+    const esp_partition_t *running = NULL;
+    const esp_partition_t *system = NULL;
+    const esp_partition_t *storage = NULL;
+
+    if (!root) {
+        ESP_LOGE(TAG, "storage json: create failed");
+        return NULL;
+    }
+
+    running = esp_ota_get_running_partition();
+    system = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "system");
+    storage = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+
+    if (running) {
+        cJSON_AddStringToObject(root, "app_partition", running->label);
+        cJSON_AddNumberToObject(root, "app_size", (double)running->size);
+    }
+    if (system) {
+        cJSON_AddNumberToObject(root, "system_size", (double)system->size);
+    }
+    if (storage) {
+        cJSON_AddNumberToObject(root, "storage_size", (double)storage->size);
+    }
+
+    const char *data_root = claw_paths_get(CLAW_PATH_DATA);
+
+    if (data_root && data_root[0]) {
+        uint64_t total = 0;
+        uint64_t free_bytes = 0;
+
+        if (claw_paths_get_space(CLAW_PATH_DATA, &total, &free_bytes) == ESP_OK) {
+            cJSON_AddNumberToObject(root, "storage_total", (double)total);
+            cJSON_AddNumberToObject(root, "storage_free", (double)free_bytes);
+        }
+    }
+    return root;
+}
+
 static cJSON *cap_system_build_version_json(void)
 {
     cJSON *root = cJSON_CreateObject();
@@ -486,6 +532,7 @@ static cJSON *cap_system_build_info_json(void)
     cJSON_AddItemToObject(root, "memory", cap_system_build_memory_json());
     cJSON_AddItemToObject(root, "cpu", cap_system_build_cpu_json());
     cJSON_AddItemToObject(root, "wifi", cap_system_build_wifi_json());
+    cJSON_AddItemToObject(root, "storage", cap_system_build_storage_json());
     cJSON_AddItemToObject(root, "ip", cap_system_build_ip_json());
     return root;
 }
@@ -595,6 +642,9 @@ static esp_err_t cap_system_build_selected_info_json(const cJSON *sections, char
     }
     if (cap_system_section_is_requested(sections, "wifi")) {
         ESP_GOTO_ON_ERROR(cap_system_add_json_section(root, "wifi", cap_system_build_wifi_json), cleanup, TAG, "Failed to add wifi section");
+    }
+    if (cap_system_section_is_requested(sections, "storage")) {
+        ESP_GOTO_ON_ERROR(cap_system_add_json_section(root, "storage", cap_system_build_storage_json), cleanup, TAG, "Failed to add storage section");
     }
     if (cap_system_section_is_requested(sections, "ip")) {
         ESP_GOTO_ON_ERROR(cap_system_add_json_section(root, "ip", cap_system_build_ip_json), cleanup, TAG, "Failed to add ip section");
@@ -919,12 +969,12 @@ static const claw_cap_descriptor_t s_system_descriptors[] = {
         .name = "get_system_info",
         .family = "system",
         .description = "Get system or device information. Omit sections for a full summary, or request selected sections: "
-                       "chip, uptime, version, memory, cpu, wifi, ip. "
+                       "chip, uptime, version, memory, cpu, wifi, ip, storage. "
                        "**You cannot speculate or fabricate information.**",
         .kind = CLAW_CAP_KIND_CALLABLE,
         .cap_flags = CLAW_CAP_FLAG_CALLABLE_BY_LLM,
         .input_schema_json = "{\"type\":\"object\",\"properties\":{\"sections\":{\"type\":\"array\",\"items\":{\"type\":\"string\","
-                             "\"enum\":[\"chip\",\"uptime\",\"version\",\"memory\",\"cpu\",\"wifi\",\"ip\"]},\"minItems\":1,\"uniqueItems\":true,"
+                             "\"enum\":[\"chip\",\"uptime\",\"version\",\"memory\",\"cpu\",\"wifi\",\"ip\",\"storage\"]},\"minItems\":1,\"uniqueItems\":true,"
                              "\"description\":\"Optional list of system sections to return. Omit for full summary.\"}}}",
         .execute = cap_system_execute_get_info,
     },

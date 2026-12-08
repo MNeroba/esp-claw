@@ -124,6 +124,18 @@ esp_err_t claw_session_mgr_switch_chat_session(uint32_t agent_id,
                                                const char *alias,
                                                char *out_alias,
                                                size_t out_alias_size);
+/** Store or clear a display title for one chat alias (never changes the id). */
+esp_err_t claw_session_mgr_set_chat_session_title(uint32_t agent_id,
+                                                  const char *source_channel,
+                                                  const char *chat_id,
+                                                  const char *alias,
+                                                  const char *title);
+esp_err_t claw_session_mgr_get_chat_session_title(uint32_t agent_id,
+                                                  const char *source_channel,
+                                                  const char *chat_id,
+                                                  const char *alias,
+                                                  char *out_title,
+                                                  size_t out_size);
 esp_err_t claw_session_mgr_delete_chat_session(uint32_t agent_id,
                                                const char *source_channel,
                                                const char *chat_id,

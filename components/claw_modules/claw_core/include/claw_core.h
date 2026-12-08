@@ -25,6 +25,10 @@ typedef enum {
     CLAW_CORE_COMPLETION_DONE = 0,
 } claw_core_completion_type_t;
 
+#define CLAW_CORE_ACTIVE_SESSION_ID_SIZE 128
+#define CLAW_CORE_CURRENT_TOOL_NAME_SIZE  48
+#define CLAW_CORE_MODEL_NAME_SIZE         64
+
 typedef enum {
     CLAW_CORE_AGENT_LOOP_PHASE_IDLE = 0,
     CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_BUILD_ITERATION_CONTEXT,
@@ -45,6 +49,14 @@ typedef struct {
     uint64_t successful_runs;
     uint64_t failed_runs;
     bool last_run_failed;
+    /** Session of the request currently owned by the agent loop. */
+    char active_session_id[CLAW_CORE_ACTIVE_SESSION_ID_SIZE];
+    /** Capability name being executed while phase is RUNNING_TOOL. */
+    char current_tool[CLAW_CORE_CURRENT_TOOL_NAME_SIZE];
+    /** Model id of the active LLM configuration (never a secret). */
+    char model[CLAW_CORE_MODEL_NAME_SIZE];
+    /** True when the active endpoint/model accepts image input. */
+    bool supports_vision;
 } claw_core_diagnostics_t;
 
 #define CLAW_CORE_REQUEST_FLAG_PUBLISH_OUT_MESSAGE (1U << 0)

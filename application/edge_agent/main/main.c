@@ -138,6 +138,10 @@ static void main_copy_claw_to_app_config(const app_claw_config_t *src, app_confi
     strlcpy(dst->tg_bot_token, src->tg_bot_token, sizeof(dst->tg_bot_token));
     strlcpy(dst->tg_admin_user_id, src->tg_admin_user_id, sizeof(dst->tg_admin_user_id));
     strlcpy(dst->tg_send_reasoning, src->tg_send_reasoning, sizeof(dst->tg_send_reasoning));
+    strlcpy(dst->tg_language, src->tg_language, sizeof(dst->tg_language));
+    strlcpy(dst->tg_live_progress, src->tg_live_progress, sizeof(dst->tg_live_progress));
+    strlcpy(dst->tg_notifications, src->tg_notifications, sizeof(dst->tg_notifications));
+    strlcpy(dst->tg_auto_register, src->tg_auto_register, sizeof(dst->tg_auto_register));
     strlcpy(dst->llm_api_key, src->llm_api_key, sizeof(dst->llm_api_key));
     strlcpy(dst->llm_backend_type, src->llm_backend_type, sizeof(dst->llm_backend_type));
     strlcpy(dst->llm_endpoint_provider, src->llm_endpoint_provider, sizeof(dst->llm_endpoint_provider));

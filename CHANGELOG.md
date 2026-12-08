@@ -1,5 +1,25 @@
 # ChangeLog
 
+## 2026-12-08
+
+### Feature:
+
+* Telegram is now a full control surface: a declarative command registry drives dispatch, `/help`, and the native Bot API menu, so commands cannot drift between implementations.
+* Added 35 commands covering sessions, LLM settings, memory, skills, scheduler, files and system diagnostics. Destructive operations ask for an expiring inline confirmation.
+* Added RU/EN localization with `User.language_code` detection, `/language` (auto/RU/EN) and application-config persistence without per-message flash writes.
+* Added `setMyCommands` registration for default, `ru`, `en`, and `BotCommandScopeChat` scopes, with signature-based refresh, three retries and a status snapshot exposed in `/settings` and the Web UI.
+* Added inline keyboards, a bounded callback store with TTL, and paginated session/task/file navigation.
+* Added one editable live-progress message driven by real Agent Loop phases (stage, elapsed time, model, tool, tool-call count) with a Stop button.
+* Added Markdown-to-Telegram-HTML rendering with a plain-text fallback, UTF-8-safe splitting and generated-file delivery for long reports.
+* Added photo analysis through the existing media pipeline when the active model supports vision, document forwarding, and an STT provider seam for voice messages.
+* Added a Telegram settings section to the Web UI: interface language, live progress, notifications, automatic command registration, registration status and command catalog.
+
+### Fix:
+
+* `setMyCommands`/`sendMessage` no longer require a response buffer, which previously made every Bot API call fail with `ESP_ERR_INVALID_ARG`.
+* Command replies no longer pass through Markdown, so skill ids and file paths cannot be mangled by the formatter.
+* Chat session display titles are stored in a sidecar file, keeping session ids and history stable.
+
 ## 2026-06-04
 
 ### Fix:

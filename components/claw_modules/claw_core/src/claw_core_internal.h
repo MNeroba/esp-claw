@@ -130,6 +130,9 @@ struct claw_core_state {
     uint64_t diagnostics_successful_runs;
     uint64_t diagnostics_failed_runs;
     bool diagnostics_last_run_failed;
+    char diagnostics_current_tool[CLAW_CORE_CURRENT_TOOL_NAME_SIZE];
+    char diagnostics_model[CLAW_CORE_MODEL_NAME_SIZE];
+    bool diagnostics_supports_vision;
     volatile bool inflight_abort;
     claw_core_control_abort_reason_t inflight_abort_reason;
     claw_core_inbox_item_t run_inbox[CLAW_CORE_RUN_INBOX_CAPACITY];
@@ -219,6 +222,7 @@ void claw_core_finish_from_plain_text(uint32_t request_id,
                                       claw_core_response_t *response);
 
 void claw_core_control_set_phase(claw_core_state_t *core, claw_core_agent_loop_phase_t phase);
+void claw_core_control_set_current_tool(claw_core_state_t *core, const char *tool_name);
 bool claw_core_control_take_run_inbox_http_abort(claw_core_state_t *core,
                                                  uint32_t request_id);
 void claw_core_control_clear_run_inbox_abort(claw_core_state_t *core,

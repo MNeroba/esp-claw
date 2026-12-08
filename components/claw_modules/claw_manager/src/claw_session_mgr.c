@@ -1468,3 +1468,212 @@ esp_err_t claw_session_mgr_visit(claw_session_visit_fn visit, void *ctx)
     free(path); free(map);
     return err;
 }
+
+/* ------------------------------------------------------------------------ */
+/* Chat session display titles                                              */
+/*                                                                          */
+/* Titles are a product-UI concern: they must never change the session id,  */
+/* so they live in a sidecar file next to the alias mapping. A missing file */
+/* means "no titles yet", which keeps old devices fully compatible.         */
+/* ------------------------------------------------------------------------ */
+
+#define CLAW_SESSION_TITLES_SUFFIX ".titles.json"
+#define CLAW_SESSION_TITLE_JSON_MAX (8 * 1024)
+
+static esp_err_t claw_session_mgr_titles_path(const char *chat_key,
+                                              char *path,
+                                              size_t path_size)
+{
+    char mapping[CLAW_SESSION_MGR_PATH_SIZE];
+
+    esp_err_t err = claw_session_mgr_build_mapping_path(chat_key, mapping, sizeof(mapping));
+
+    if (err != ESP_OK) {
+        return err;
+    }
+    size_t len = strlen(mapping);
+    if (len < 5 || strcmp(mapping + len - 5, ".json") != 0 || len + 12 >= path_size) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    memcpy(path, mapping, len - 5);
+    strlcpy(path + len - 5, ".titles.json", path_size - (len - 5));
+    return ESP_OK;
+}
+
+static cJSON *claw_session_mgr_load_titles_locked(const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    cJSON *root = NULL;
+    long size = 0;
+    char *text = NULL;
+
+    if (!file) {
+        return NULL;
+    }
+    if (fseek(file, 0, SEEK_END) == 0) {
+        size = ftell(file);
+    }
+    if (size <= 0 || size > CLAW_SESSION_TITLE_JSON_MAX || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return NULL;
+    }
+    text = calloc(1, (size_t)size + 1);
+    if (!text) {
+        fclose(file);
+        return NULL;
+    }
+    if (fread(text, 1, (size_t)size, file) != (size_t)size) {
+        free(text);
+        fclose(file);
+        return NULL;
+    }
+    fclose(file);
+    root = cJSON_Parse(text);
+    free(text);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+    return root;
+}
+
+static esp_err_t claw_session_mgr_write_titles_locked(const char *path, cJSON *root)
+{
+    char *json = cJSON_PrintUnformatted(root);
+    char temporary[CLAW_SESSION_MGR_PATH_SIZE + 5];
+    FILE *file;
+    bool ok;
+
+    if (!json) {
+        return ESP_ERR_NO_MEM;
+    }
+    int written = snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+
+    if (written < 0 || (size_t)written >= sizeof(temporary)) {
+        free(json);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    file = fopen(temporary, "wb");
+    if (!file) {
+        free(json);
+        return ESP_FAIL;
+    }
+    ok = fputs(json, file) >= 0;
+    if (fclose(file) != 0) {
+        ok = false;
+    }
+    free(json);
+    if (!ok) {
+        remove(temporary);
+        return ESP_FAIL;
+    }
+    if (claw_session_file_replace(temporary, path) != ESP_OK) {
+        remove(temporary);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+esp_err_t claw_session_mgr_set_chat_session_title(uint32_t agent_id,
+                                                  const char *source_channel,
+                                                  const char *chat_id,
+                                                  const char *alias,
+                                                  const char *title)
+{
+    char chat_key[CLAW_SESSION_MGR_KEY_SIZE];
+    char path[CLAW_SESSION_MGR_PATH_SIZE];
+    claw_session_mgr_alias_map_t map;
+    cJSON *titles = NULL;
+    esp_err_t err;
+
+    if (!alias || !claw_session_mgr_alias_is_valid(alias) || !title) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (strlen(title) >= CLAW_SESSION_TITLE_SIZE) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (!s_session_mgr.configured || !s_session_mgr.mutex) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    xSemaphoreTakeRecursive(s_session_mgr.mutex, portMAX_DELAY);
+    err = claw_session_mgr_build_chat_key(agent_id, source_channel, chat_id, chat_key, sizeof(chat_key));
+    if (err == ESP_OK) {
+        err = claw_session_mgr_load_mapping_locked(chat_key, &map);
+    }
+    if (err == ESP_OK && !claw_session_mgr_alias_exists(&map, alias)) {
+        err = ESP_ERR_NOT_FOUND;
+    }
+    if (err == ESP_OK) {
+        err = claw_session_mgr_titles_path(chat_key, path, sizeof(path));
+    }
+    if (err == ESP_OK) {
+        titles = claw_session_mgr_load_titles_locked(path);
+        if (!titles) {
+            titles = cJSON_CreateObject();
+        }
+        if (!titles) {
+            err = ESP_ERR_NO_MEM;
+        }
+    }
+    if (err == ESP_OK) {
+        cJSON_DeleteItemFromObjectCaseSensitive(titles, alias);
+        if (title[0] && !cJSON_AddStringToObject(titles, alias, title)) {
+            err = ESP_ERR_NO_MEM;
+        } else if (!title[0]) {
+            /* Empty title clears the override: nothing to add. */
+        }
+    }
+    if (err == ESP_OK) {
+        err = claw_session_mgr_write_titles_locked(path, titles);
+    }
+    cJSON_Delete(titles);
+    xSemaphoreGiveRecursive(s_session_mgr.mutex);
+    return err;
+}
+
+esp_err_t claw_session_mgr_get_chat_session_title(uint32_t agent_id,
+                                                  const char *source_channel,
+                                                  const char *chat_id,
+                                                  const char *alias,
+                                                  char *out_title,
+                                                  size_t out_size)
+{
+    char chat_key[CLAW_SESSION_MGR_KEY_SIZE];
+    char path[CLAW_SESSION_MGR_PATH_SIZE];
+    cJSON *titles = NULL;
+    esp_err_t err;
+
+    if (!out_title || out_size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    out_title[0] = '\0';
+    if (!alias || !claw_session_mgr_alias_is_valid(alias)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_session_mgr.configured || !s_session_mgr.mutex) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    xSemaphoreTakeRecursive(s_session_mgr.mutex, portMAX_DELAY);
+    err = claw_session_mgr_build_chat_key(agent_id, source_channel, chat_id, chat_key, sizeof(chat_key));
+    if (err == ESP_OK) {
+        err = claw_session_mgr_titles_path(chat_key, path, sizeof(path));
+    }
+    if (err == ESP_OK) {
+        titles = claw_session_mgr_load_titles_locked(path);
+        err = titles ? ESP_OK : ESP_ERR_NOT_FOUND;
+    }
+    if (err == ESP_OK) {
+        cJSON *item = cJSON_GetObjectItemCaseSensitive(titles, alias);
+
+        if (cJSON_IsString(item) && item->valuestring) {
+            strlcpy(out_title, item->valuestring, out_size);
+        } else {
+            err = ESP_ERR_NOT_FOUND;
+        }
+    }
+    cJSON_Delete(titles);
+    xSemaphoreGiveRecursive(s_session_mgr.mutex);
+    return err;
+}

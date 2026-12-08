@@ -2227,3 +2227,8 @@ esp_err_t claw_memory_read_session_messages(const char *session_id, size_t befor
     free(path); free(idx_path); cJSON_Delete(page); cJSON_Delete(messages);
     return err;
 }
+
+bool claw_memory_is_ready(void)
+{
+    return s_memory.initialized && s_memory.memory_root_dir[0] != '\0';
+}
