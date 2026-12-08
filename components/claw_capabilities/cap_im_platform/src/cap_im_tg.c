@@ -23,6 +23,7 @@
 #include "claw_cap.h"
 #include "claw_core.h"
 #include "claw_memory.h"
+#include "claw_session_mgr.h"
 #include "claw_task.h"
 #include "claw_event_publisher.h"
 #include "esp_crt_bundle.h"
@@ -475,7 +476,25 @@ static char *cap_im_tg_get_file_path(const char *file_id)
 /* Hand a freshly saved inbound file to the agent. Images go through the
  * existing media pipeline (inspect_image) only when the active model really
  * supports vision; voice messages require a configured STT backend. */
-static void cap_im_tg_forward_saved_attachment(const char *chat_id,
+static void cap_im_tg_photo_send_error(const char *chat_id,
+                                       cap_im_tg_lang_t lang,
+                                       const char *key,
+                                       const char *detail)
+{
+    char message[256];
+
+    if (detail && detail[0]) {
+        cap_im_tg_fmt(message, sizeof(message), lang, "photo_analysis_failed", detail);
+    } else {
+        strlcpy(message, cap_im_tg_tr(lang, key), sizeof(message));
+    }
+    (void)cap_im_tg_api_send_text(chat_id, message);
+}
+
+/* Returns true when the photo path itself produced the user-visible result, so
+ * the generic attachment_saved router reply would be redundant. Files and
+ * voice still return false and keep the existing Event Router behaviour. */
+static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
                                                const char *sender_id,
                                                const char *message_id,
                                                const char *attachment_kind,
@@ -485,10 +504,9 @@ static void cap_im_tg_forward_saved_attachment(const char *chat_id,
 {
     cap_im_tg_lang_t lang = cap_im_tg_lang_current();
     char prompt[1024];
-    char output[1200];
 
     if (!chat_id || !saved_path || !attachment_kind) {
-        return;
+        return false;
     }
     if (strcmp(attachment_kind, "voice") == 0) {
         const cap_im_tg_stt_provider_t *stt = cap_im_tg_stt_provider();
@@ -496,18 +514,18 @@ static void cap_im_tg_forward_saved_attachment(const char *chat_id,
 
         if (!stt) {
             (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "voice_no_stt"));
-            return;
+            return false;
         }
         if (stt->transcribe(saved_path, "audio/ogg", &transcript, stt->user_ctx) != ESP_OK ||
                 !transcript || !transcript[0]) {
             cap_im_tg_fmt(prompt, sizeof(prompt), lang, "voice_failed", "transcription failed");
             (void)cap_im_tg_api_send_text(chat_id, prompt);
             free(transcript);
-            return;
+            return false;
         }
         (void)cap_im_tg_publish_text(chat_id, sender_id, message_id, transcript);
         free(transcript);
-        return;
+        return false;
     }
 
     if (strcmp(attachment_kind, "photo") == 0) {
@@ -518,40 +536,85 @@ static void cap_im_tg_forward_saved_attachment(const char *chat_id,
 
         if (!vision || !cap_im_tg_command_has_capability("inspect_image")) {
             (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "photo_vision_off"));
-            return;
+            return false;
         }
+        if (!core) {
+            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_core", NULL);
+            return true;
+        }
+
+        char session_id[CLAW_SESSION_MGR_ID_SIZE];
+        if (cap_im_tg_current_session(session_id, sizeof(session_id)) != ESP_OK) {
+            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_session", NULL);
+            return true;
+        }
+
+        const char *instruction = (caption && caption[0])
+                                  ? caption
+                                  : "Describe this image in detail, including any visible text.";
         cJSON *input = cJSON_CreateObject();
-        char *input_json;
-        esp_err_t err;
 
         if (!input) {
-            return;
+            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_too_large", NULL);
+            return true;
         }
         cJSON_AddStringToObject(input, "path", saved_path);
-        cJSON_AddStringToObject(input, "prompt",
-                                "Describe this image in detail, including any visible text.");
-        input_json = cJSON_PrintUnformatted(input);
+        cJSON_AddStringToObject(input, "prompt", instruction);
+        char *input_json = cJSON_PrintUnformatted(input);
+
         cJSON_Delete(input);
         if (!input_json) {
-            return;
+            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_too_large", NULL);
+            return true;
         }
-        err = cap_im_tg_call_cap("inspect_image", input_json, output, sizeof(output));
+
+        const size_t analysis_cap = 8192;
+        char *analysis = calloc(1, analysis_cap);
+        if (!analysis) {
+            free(input_json);
+            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_too_large", NULL);
+            return true;
+        }
+
+        cap_im_tg_progress_begin_label(chat_id, cap_im_tg_tr(lang, "progress_image"));
+        esp_err_t err = cap_im_tg_call_cap("inspect_image", input_json,
+                                           analysis, analysis_cap);
+        cap_im_tg_progress_finish(chat_id, false, err != ESP_OK);
         free(input_json);
-        if (err != ESP_OK || !output[0]) {
-            cap_im_tg_fmt(prompt, sizeof(prompt), lang, "photo_analysis_failed",
-                          esp_err_to_name(err));
-            (void)cap_im_tg_api_send_text(chat_id, prompt);
-            return;
+
+        if (err != ESP_OK || !analysis[0]) {
+            const char *key = (err == ESP_ERR_TIMEOUT) ? "photo_analysis_timeout"
+                              : (err == ESP_ERR_INVALID_SIZE) ? "photo_analysis_too_large"
+                              : (err == ESP_ERR_INVALID_STATE) ? "photo_analysis_session"
+                              : NULL;
+            if (key) {
+                cap_im_tg_photo_send_error(chat_id, lang, key, NULL);
+            } else {
+                cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_failed",
+                                            esp_err_to_name(err));
+            }
+            free(analysis);
+            return true;
         }
-        if (snprintf(prompt, sizeof(prompt),
-                     "The administrator sent a photo. Automatic image analysis:\n%s\nCaption: %s\nSaved at: %s",
-                     output,
-                     (caption && caption[0]) ? caption : "(none)",
-                     saved_path) >= (int)sizeof(prompt)) {
-            prompt[sizeof(prompt) - 1] = '\0';
+
+        const char *fmt = cap_im_tg_tr(lang, "photo_analysis_result");
+        int needed = snprintf(NULL, 0, fmt, analysis);
+        if (needed < 0) {
+            free(analysis);
+            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_too_large", NULL);
+            return true;
         }
-        (void)cap_im_tg_publish_text(chat_id, sender_id, message_id, prompt);
-        return;
+        char *message = malloc((size_t)needed + 1);
+        if (!message) {
+            free(analysis);
+            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_too_large", NULL);
+            return true;
+        }
+        snprintf(message, (size_t)needed + 1, fmt, analysis);
+        (void)cap_im_tg_publish_text(chat_id, sender_id, message_id, message);
+        free(message);
+        free(analysis);
+        return true;
     }
 
     if (snprintf(prompt, sizeof(prompt),
@@ -562,6 +625,7 @@ static void cap_im_tg_forward_saved_attachment(const char *chat_id,
         prompt[sizeof(prompt) - 1] = '\0';
     }
     (void)cap_im_tg_publish_text(chat_id, sender_id, message_id, prompt);
+    return false;
 }
 
 static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
@@ -647,29 +711,33 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
         return ESP_OK;
     }
 
-    err = cap_im_tg_publish_attachment_event(chat_id,
-                                             sender_id,
-                                             message_id,
-                                             content_type,
-                                             payload_json);
+    ESP_LOGI(TAG, "Saved Telegram %s to %s (%u bytes)", attachment_kind, saved_path, (unsigned int)bytes);
+    bool handled_by_specialized_path = cap_im_tg_forward_saved_attachment(chat_id,
+                                                                          sender_id,
+                                                                          message_id,
+                                                                          attachment_kind,
+                                                                          saved_path,
+                                                                          original_filename,
+                                                                          caption);
+    /* A successfully attempted photo analysis already produces the user-visible
+     * result. Keep the generic attachment_saved rule for files/voice and for
+     * photos where vision is unavailable. */
+    if (!handled_by_specialized_path) {
+        err = cap_im_tg_publish_attachment_event(chat_id,
+                                                 sender_id,
+                                                 message_id,
+                                                 content_type,
+                                                 payload_json);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG,
+                     "Telegram attachment publish event failed: message=%s path=%s err=%s",
+                     message_id,
+                     saved_path,
+                     esp_err_to_name(err));
+        }
+    }
     free(payload_json);
     free(remote_path);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG,
-                 "Telegram attachment publish event failed: message=%s path=%s err=%s",
-                 message_id,
-                 saved_path,
-                 esp_err_to_name(err));
-    }
-
-    ESP_LOGI(TAG, "Saved Telegram %s to %s (%u bytes)", attachment_kind, saved_path, (unsigned int)bytes);
-    cap_im_tg_forward_saved_attachment(chat_id,
-                                       sender_id,
-                                       message_id,
-                                       attachment_kind,
-                                       saved_path,
-                                       original_filename,
-                                       caption);
     return ESP_OK;
 }
 

@@ -41,6 +41,7 @@ typedef struct {
     int64_t last_edit_ms;
     uint64_t tool_baseline;
     char last_text[CAP_IM_TG_PROGRESS_TEXT_MAX];
+    char stage_label[96];
 } cap_im_tg_progress_state_t;
 
 static struct {
@@ -155,7 +156,10 @@ static void cap_im_tg_progress_render(char *buf,
 {
     cap_im_tg_lang_t lang = cap_im_tg_lang_current();
     char elapsed[32];
-    const char *phase_icon = cap_im_tg_progress_phase_icon(phase, diag ? diag->current_tool : NULL);
+    const char *phase_icon = run->stage_label[0]
+                             ? "🖼"
+                             : cap_im_tg_progress_phase_icon(phase, diag ? diag->current_tool : NULL);
+    stage = run->stage_label[0] ? run->stage_label : stage;
     int written;
 
     cap_im_tg_progress_format_elapsed(elapsed, sizeof(elapsed),
@@ -403,6 +407,17 @@ void cap_im_tg_progress_begin(const char *chat_id)
     s_progress.run.started_ms = cap_im_tg_progress_now_ms();
     s_progress.run.tool_baseline = diag.tool_calls;
     strlcpy(s_progress.run.chat_id, chat_id, sizeof(s_progress.run.chat_id));
+    cap_im_tg_progress_unlock();
+}
+
+void cap_im_tg_progress_begin_label(const char *chat_id, const char *stage_label)
+{
+    cap_im_tg_progress_begin(chat_id);
+    if (!s_progress.task || !chat_id || !stage_label) {
+        return;
+    }
+    cap_im_tg_progress_lock();
+    strlcpy(s_progress.run.stage_label, stage_label, sizeof(s_progress.run.stage_label));
     cap_im_tg_progress_unlock();
 }
 

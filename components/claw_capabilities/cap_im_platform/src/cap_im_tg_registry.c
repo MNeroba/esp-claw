@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "claw_agent_mgr.h"
 #include "claw_cap.h"
 #include "claw_memory.h"
 #include "claw_paths.h"
@@ -353,6 +354,7 @@ esp_err_t cap_im_tg_call_cap(const char *cap_id,
                              size_t output_size)
 {
     claw_cap_call_context_t call = {0};
+    char session_id[CLAW_SESSION_MGR_ID_SIZE];
 
     if (!cap_id || !output || output_size == 0) {
         return ESP_ERR_INVALID_ARG;
@@ -360,6 +362,10 @@ esp_err_t cap_im_tg_call_cap(const char *cap_id,
     call.caller = CLAW_CAP_CALLER_SYSTEM;
     call.channel = "telegram";
     call.chat_id = cap_im_tg_admin_id();
+    call.core = claw_agent_mgr_get_root_core();
+    if (cap_im_tg_current_session(session_id, sizeof(session_id)) == ESP_OK) {
+        call.session_id = session_id;
+    }
     output[0] = '\0';
     return claw_cap_call(cap_id, input_json ? input_json : "{}", &call, output, output_size);
 }

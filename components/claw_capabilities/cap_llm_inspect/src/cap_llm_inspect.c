@@ -39,6 +39,10 @@ static esp_err_t cap_llm_inspect_execute(const char *input_json,
         snprintf(output, output_size, "Error: claw_core is not ready");
         return ESP_ERR_INVALID_STATE;
     }
+    if (!ctx->session_id || !ctx->session_id[0]) {
+        snprintf(output, output_size, "Error: chat session is not ready");
+        return ESP_ERR_INVALID_STATE;
+    }
 
     root = cJSON_Parse(input_json);
     if (!root) {
@@ -75,6 +79,15 @@ static esp_err_t cap_llm_inspect_execute(const char *input_json,
         return err;
     }
 
+    size_t analysis_len = analysis ? strlen(analysis) : 0;
+    if (analysis_len + 1 > output_size) {
+        snprintf(output, output_size,
+                 "Error: image analysis result is too large (%u bytes, limit %u)",
+                 (unsigned)analysis_len, (unsigned)output_size);
+        free(analysis);
+        free(error_message);
+        return ESP_ERR_INVALID_SIZE;
+    }
     snprintf(output, output_size, "%s", analysis ? analysis : "");
     free(analysis);
     free(error_message);

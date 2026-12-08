@@ -2,6 +2,23 @@
 
 ## 2026-12-08
 
+### Telegram photo → inspect_image fix
+
+* Pass root Core and the current Session Manager session ID into Telegram
+  capability calls, fixing `ESP_ERR_INVALID_STATE` from `inspect_image`.
+* Use the photo caption as the analysis instruction; keep the default prompt
+  only when empty.
+* Add localized core/session/timeout/too-large analysis errors and explicit
+  result-size checks; publish the exact analysis text instead of silently
+  truncating at 1024/1200-byte buffers.
+* Start/finish the existing Telegram Live Progress during image analysis with a
+  real “Analyzing image” label.
+* Suppress the redundant generic “File received from telegram” reply for photos
+  actually handed to inspect_image, while leaving Event Router rules and
+  file/voice behavior unchanged.
+* Build/flash complete; live Telegram photo test not possible without a
+  disposable token/chat (bot token is masked).
+
 ### Telegram Live Progress visual polish
 
 * Added compact emoji icons for the progress title, live Agent Core phase,
