@@ -24,8 +24,6 @@
 #include "esp_wifi.h"
 #include "llm/claw_llm_runtime.h"
 
-static const char *TAG = "cap_im_tg_health";
-
 #define CAP_IM_TG_HEALTH_BUF 1024
 
 typedef struct {
@@ -123,25 +121,26 @@ esp_err_t cap_im_tg_cmd_health(const cap_im_tg_cmd_ctx_t *ctx)
     cap_im_tg_fmt(wifi_line, sizeof(wifi_line), ctx->lang, "health_wifi", line);
     cap_im_tg_health_line(text, CAP_IM_TG_HEALTH_BUF, &used, wifi_line);
 
-    const char *phase = "idle";
+    char phase[96];
 
+    strlcpy(phase, cap_im_tg_tr(ctx->lang, "health_phase_idle"), sizeof(phase));
     if (core && claw_core_get_diagnostics(core, &diag) == ESP_OK) {
         switch (diag.phase) {
         case CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP:
         case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_LLM_HTTP:
-            phase = "llm";
+            strlcpy(phase, cap_im_tg_tr(ctx->lang, "health_phase_llm"), sizeof(phase));
             break;
         case CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL:
-            phase = diag.current_tool[0] ? diag.current_tool : "tool";
+            cap_im_tg_fmt(phase, sizeof(phase), ctx->lang, "health_phase_tool",
+                          diag.current_tool[0] ? diag.current_tool : "-");
             break;
         case CLAW_CORE_AGENT_LOOP_PHASE_FINALIZING:
-            phase = "finalizing";
+            strlcpy(phase, cap_im_tg_tr(ctx->lang, "health_phase_finalizing"), sizeof(phase));
             break;
         case CLAW_CORE_AGENT_LOOP_PHASE_IDLE:
-            phase = "idle";
             break;
         default:
-            phase = "context";
+            strlcpy(phase, cap_im_tg_tr(ctx->lang, "health_phase_context"), sizeof(phase));
             break;
         }
     }
@@ -151,7 +150,7 @@ esp_err_t cap_im_tg_cmd_health(const cap_im_tg_cmd_ctx_t *ctx)
     if (claw_llm_runtime_get_diagnostics(CLAW_LLM_SCOPE_PRODUCTION, &llm) == ESP_OK) {
         const char *status = llm.has_request
                              ? claw_llm_request_status_name(llm.last_status)
-                             : "never";
+                             : cap_im_tg_tr(ctx->lang, "health_never");
 
         snprintf(line, sizeof(line), "%s (%llu ok, %llu failed)",
                  status,

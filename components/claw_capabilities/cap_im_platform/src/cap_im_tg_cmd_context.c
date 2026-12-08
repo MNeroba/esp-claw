@@ -120,12 +120,20 @@ static esp_err_t cap_im_tg_export_markdown(const cap_im_tg_cmd_ctx_t *ctx,
         cJSON_Delete(page);
         return ESP_ERR_NO_MEM;
     }
-    char header[192];
+    char header[512];
     char stamp[32];
 
     cap_im_tg_format_clock((int64_t)time(NULL), stamp, sizeof(stamp));
-    snprintf(header, sizeof(header), "# Dialog export\n\n- Session: %s\n- Exported: %s\n- Messages: %d\n",
-             alias, stamp, total);
+    char line_session[160];
+    char line_date[96];
+    char line_count[64];
+
+    cap_im_tg_fmt(line_session, sizeof(line_session), ctx->lang, "export_doc_session", alias);
+    cap_im_tg_fmt(line_date, sizeof(line_date), ctx->lang, "export_doc_date", stamp);
+    cap_im_tg_fmt(line_count, sizeof(line_count), ctx->lang, "export_doc_messages", total);
+    snprintf(header, sizeof(header), "%s\n\n%s\n%s\n%s\n",
+             cap_im_tg_tr(ctx->lang, "export_doc_title"),
+             line_session, line_date, line_count);
     size_t used = strlen(header);
 
     memcpy(text, header, used);
@@ -134,7 +142,9 @@ static esp_err_t cap_im_tg_export_markdown(const cap_im_tg_cmd_ctx_t *ctx,
     cJSON_ArrayForEach(item, messages) {
         const char *role = cJSON_GetStringValue(cJSON_GetObjectItem(item, "role"));
         const char *content = cJSON_GetStringValue(cJSON_GetObjectItem(item, "text"));
-        const char *title = (role && strcmp(role, "user") == 0) ? "You" : "Agent";
+        const char *title = cap_im_tg_tr(ctx->lang,
+                                         (role && strcmp(role, "user") == 0) ?
+                                         "export_role_user" : "export_role_agent");
         int written;
 
         if (!content) {
