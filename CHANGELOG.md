@@ -15,7 +15,7 @@
 * Transaction reconciliation is dirty-driven, locked and revision-aware; stale
   journals are discarded, unreadable journals are preserved, commit failures are
   retried, and scheduler state is re-synced after roll-forward.
-* Firmware rebuilt (3 268 560 B); docs updated. Misfire `run_once` remains
+* Firmware rebuilt (3 268 608 B); docs updated. Misfire `run_once` remains
   experimental.
 
 ### Final lifecycle fixes (Automation Manager)

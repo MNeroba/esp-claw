@@ -108,7 +108,7 @@ Implemented:
 - Web UI: draft confirmation in Web Chat, capability select, storage/scheduler
   warnings, real delivery status, timezone notes.
 
-Verified on device: build/flash (3 268 560 B), no format on boot, reminder/agent
+Verified on device: build/flash (3 268 608 B), no format on boot, reminder/agent
 success, output cap, duplicate 409, cancel, draft confirm/single-use, cron/time
 validation, capability allowlist, Web UI embedded.
 
@@ -163,7 +163,7 @@ Actual checks:
 | Long context, budget 300 | failed before LLM: `automation context exceeds remaining token budget` |
 | Injected unfinished txn, reboot | definition+instruction rolled forward (rev 2), journal removed |
 | Create/update/run after reconciliation | pass (txn journal committed each time) |
-| Firmware | 3 268 560 B |
+| Firmware | 3 268 608 B |
 
 Unverified by design/limitation: an unconfirmed drain blocks the single automation
 worker until the request returns; there is no hard timeout that would safely release

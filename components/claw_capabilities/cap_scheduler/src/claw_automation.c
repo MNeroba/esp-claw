@@ -1338,7 +1338,13 @@ esp_err_t claw_automation_create(const claw_automation_def_t *def,
     automation_mark_txn_dirty();
     err_code = claw_automation_store_save_def(copy, instruction ? instruction : "");
     if (err_code != ESP_OK) {
-        (void)claw_automation_store_commit_txn(copy->id);
+        esp_err_t cleanup = claw_automation_store_delete_def(copy->id);
+
+        if (cleanup == ESP_OK && claw_automation_store_commit_txn(copy->id) != ESP_OK) {
+            automation_mark_txn_dirty();
+        } else if (cleanup != ESP_OK) {
+            automation_mark_txn_dirty(); /* keep journal for diagnostics/recovery */
+        }
         free(copy);
         automation_unlock();
         return err_code;
@@ -1347,8 +1353,13 @@ esp_err_t claw_automation_create(const claw_automation_def_t *def,
     if (err_code != ESP_OK) {
         ESP_LOGW(TAG, "scheduler sync failed, rolling back: %s",
                  esp_err_to_name(err_code));
-        (void)claw_automation_store_delete_def(copy->id);
-        (void)claw_automation_store_commit_txn(copy->id);
+        esp_err_t cleanup = claw_automation_store_delete_def(copy->id);
+
+        if (cleanup == ESP_OK && claw_automation_store_commit_txn(copy->id) != ESP_OK) {
+            automation_mark_txn_dirty();
+        } else if (cleanup != ESP_OK) {
+            automation_mark_txn_dirty();
+        }
         free(copy);
         automation_unlock();
         return err_code;
@@ -1440,7 +1451,9 @@ esp_err_t claw_automation_update(const char *id,
                                 &old, current_instruction ? current_instruction : "");
 
         if (restore == ESP_OK) {
-            (void)claw_automation_store_commit_txn(copy->id);
+            if (claw_automation_store_commit_txn(copy->id) != ESP_OK) {
+                automation_mark_txn_dirty();
+            }
         } else {
             /* Leave the transaction for boot reconciliation (roll forward). */
             ESP_LOGE(TAG, "update rollback failed; transaction kept for recovery");
