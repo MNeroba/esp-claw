@@ -69,3 +69,5 @@ void http_server_runtime_diag_note_alloc_tag(uint32_t tag);
 void http_server_diag_register_oom_hook(void);
 /** Copy current and previous boot snapshots. */
 void http_server_runtime_diag_snapshot(http_server_runtime_diag_t *out);
+/** Read the current boot allocation-failure counter without copying a full snapshot. */
+uint32_t http_server_runtime_diag_alloc_failures(void);

@@ -86,6 +86,12 @@ void http_server_runtime_diag_note_alloc_tag(uint32_t tag)
     __atomic_store_n(&s_diag.current.last_alloc_tag, tag, __ATOMIC_RELAXED);
 }
 
+uint32_t http_server_runtime_diag_alloc_failures(void)
+{
+    if (s_diag.magic != HTTP_SERVER_DIAG_MAGIC) return 0;
+    return __atomic_load_n(&s_diag.current.alloc_failures, __ATOMIC_RELAXED);
+}
+
 void http_server_runtime_diag_snapshot(http_server_runtime_diag_t *out)
 {
     if (!out) return;

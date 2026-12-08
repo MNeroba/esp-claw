@@ -144,7 +144,7 @@ static const cap_im_tg_command_t s_commands[] = {
         CAP_IM_TG_CMD_CAT_SYSTEM, cap_im_tg_cmd_tools, CAP_IM_TG_REQ_TOOLS, CAP_IM_TG_ARG_OPTIONAL),
     CMD("system", "", "", "CPU, RAM, flash and network", "CPU, RAM, Flash и сеть",
         CAP_IM_TG_CMD_CAT_SYSTEM, cap_im_tg_cmd_system, CAP_IM_TG_REQ_SYSTEM, CAP_IM_TG_ARG_OPTIONAL),
-    CMD("diagnostics", "", "", "Anonymous diagnostics report", "Обезличенный отчёт диагностики",
+    CMD("diagnostics", "[json|full]", "[json|full]", "Compact diagnostics report; json/full modes", "Компактный отчёт диагностики; режимы json/full",
         CAP_IM_TG_CMD_CAT_SYSTEM, cap_im_tg_cmd_diagnostics, CAP_IM_TG_REQ_SYSTEM, CAP_IM_TG_ARG_OPTIONAL),
     CMD("version", "", "", "Firmware, commit and ESP-IDF", "Прошивка, commit и ESP-IDF",
         CAP_IM_TG_CMD_CAT_SYSTEM, cap_im_tg_cmd_version, CAP_IM_TG_REQ_SYSTEM, CAP_IM_TG_ARG_OPTIONAL),

@@ -2,6 +2,20 @@
 
 ## 2026-12-08
 
+### Telegram diagnostics presentation
+
+* `/diagnostics` now renders a compact localized HTML report by default.
+* Added `/diagnostics full` with minimum heap, largest free block, allocation
+  failures, LLM timing/status and agent details.
+* Preserved `/diagnostics json` with the existing JSON schema and document
+  fallback.
+* Memory is shown in KiB/MiB with free percentages and text usage bars; uptime
+  uses days/hours/minutes/seconds; phase and LLM status labels are localized.
+* Diagnostics messages never attach Quick Action buttons.
+* Added a read-only accessor for the existing allocation-failure counter; no
+  new collection or JSON fields.
+* Firmware 3 327 584 B (previous 3 327 440 B, +144 B).
+
 ### Image Optimization 1.0 hotfix
 
 * Block photo downloads at effective limit zero and remove the 2 MiB download

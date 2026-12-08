@@ -209,6 +209,8 @@ esp_err_t cap_im_tg_http_send_photo(const char *chat_id,
 
 /** Render one bot answer with Telegram HTML, falling back to plain text. */
 esp_err_t cap_im_tg_send_formatted(const char *chat_id, const char *markdown);
+/** Send pre-rendered Telegram HTML, falling back per part to plain text. */
+esp_err_t cap_im_tg_send_html(const char *chat_id, const char *html);
 /** Remove quick-action markup from the last interactive message, if known. */
 void cap_im_tg_clear_quick_actions(void);
 /** Agent answer; optionally appends the quick-action keyboard. */

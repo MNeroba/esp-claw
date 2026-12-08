@@ -14,7 +14,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
+#include <stdarg.h>
 
 #include "claw_agent_mgr.h"
 #include "claw_cap.h"
@@ -27,6 +29,13 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "llm/claw_llm_runtime.h"
+
+#if defined(__GNUC__)
+/* Optional application-level diagnostic accessor. The capability component does
+ * not depend on the HTTP component; the link resolves this weak symbol when the
+ * runtime diagnostic module is present. */
+extern uint32_t http_server_runtime_diag_alloc_failures(void) __attribute__((weak));
+#endif
 
 static const char *TAG = "cap_im_tg_system";
 
@@ -271,6 +280,323 @@ esp_err_t cap_im_tg_cmd_version(const cap_im_tg_cmd_ctx_t *ctx)
     return cap_im_tg_reply(ctx, text);
 }
 
+#define CAP_IM_TG_DIAG_HTML_CAP 12288
+
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+    bool truncated;
+} cap_im_tg_diag_html_t;
+
+static void cap_im_tg_diag_append(cap_im_tg_diag_html_t *out, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    int written = vsnprintf(out->buf + out->len, out->cap - out->len, fmt, args);
+    va_end(args);
+    if (written < 0 || (size_t)written >= out->cap - out->len) {
+        out->truncated = true;
+        out->len = out->cap - 1;
+        out->buf[out->len] = '\0';
+    } else {
+        out->len += (size_t)written;
+    }
+}
+
+static void cap_im_tg_diag_escape(const char *src, char *dst, size_t size)
+{
+    size_t used = 0;
+    if (!dst || size == 0) return;
+    if (!src) src = "";
+    for (const char *p = src; *p && used + 1 < size; p++) {
+        const char *replacement = NULL;
+        switch (*p) {
+        case '&': replacement = "&amp;"; break;
+        case '<': replacement = "&lt;"; break;
+        case '>': replacement = "&gt;"; break;
+        default: break;
+        }
+        if (replacement) {
+            size_t n = strlen(replacement);
+            if (used + n >= size) break;
+            memcpy(dst + used, replacement, n);
+            used += n;
+        } else {
+            dst[used++] = *p;
+        }
+    }
+    dst[used] = '\0';
+}
+
+static const char *cap_im_tg_diag_bytes(uint64_t bytes, char *buf, size_t size)
+{
+    if (bytes >= 1024U * 1024U) {
+        snprintf(buf, size, "%.2f MiB", (double)bytes / (1024.0 * 1024.0));
+    } else {
+        snprintf(buf, size, "%.1f KiB", (double)bytes / 1024.0);
+    }
+    return buf;
+}
+
+static void cap_im_tg_diag_bar(uint32_t used_percent, char *buf, size_t size)
+{
+    size_t filled = ((size_t)used_percent * 10U + 50U) / 100U;
+    if (filled > 10) filled = 10;
+    size_t used = 0;
+    for (size_t i = 0; i < 10 && used + 4 < size; i++) {
+        const char *part = i < filled ? "█" : "░";
+        size_t n = strlen(part);
+        memcpy(buf + used, part, n);
+        used += n;
+    }
+    buf[used] = '\0';
+}
+
+static const char *cap_im_tg_diag_phase(const cap_im_tg_lang_t lang,
+                                        claw_core_agent_loop_phase_t phase)
+{
+    const char *key = "diag_phase_idle";
+    switch (phase) {
+    case CLAW_CORE_AGENT_LOOP_PHASE_BUILDING_ITERATION_CONTEXT:
+    case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_BUILD_ITERATION_CONTEXT:
+        key = "diag_phase_context";
+        break;
+    case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_LLM_HTTP:
+    case CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP:
+        key = "diag_phase_llm";
+        break;
+    case CLAW_CORE_AGENT_LOOP_PHASE_AFTER_LLM_BEFORE_TOOL:
+    case CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL:
+        key = "diag_phase_tool";
+        break;
+    case CLAW_CORE_AGENT_LOOP_PHASE_FINALIZING:
+        key = "diag_phase_final";
+        break;
+    default:
+        break;
+    }
+    return cap_im_tg_tr(lang, key);
+}
+
+static const char *cap_im_tg_diag_llm_status(const cap_im_tg_lang_t lang,
+                                               claw_llm_request_status_t status)
+{
+    const char *key = "diag_status_never";
+    switch (status) {
+    case CLAW_LLM_REQUEST_RUNNING: key = "diag_status_running"; break;
+    case CLAW_LLM_REQUEST_SUCCESS: key = "diag_status_success"; break;
+    case CLAW_LLM_REQUEST_INCOMPLETE: key = "diag_status_incomplete"; break;
+    case CLAW_LLM_REQUEST_CANCELLED: key = "diag_status_cancelled"; break;
+    case CLAW_LLM_REQUEST_TIMEOUT: key = "diag_status_timeout"; break;
+    case CLAW_LLM_REQUEST_ERROR: key = "diag_status_error"; break;
+    default: break;
+    }
+    return cap_im_tg_tr(lang, key);
+}
+
+static void cap_im_tg_diag_memory_line(cap_im_tg_diag_html_t *out,
+                                       const char *label,
+                                       uint64_t free_bytes,
+                                       uint64_t total_bytes,
+                                       bool full,
+                                       const cap_im_tg_lang_t lang,
+                                       bool psram)
+{
+    uint32_t used_percent = 0;
+    uint32_t free_percent = 0;
+    char free_text[32];
+    char total_text[32];
+    char bar[64];
+
+    if (total_bytes) {
+        if (free_bytes > total_bytes) free_bytes = total_bytes;
+        used_percent = (uint32_t)(((total_bytes - free_bytes) * 100U + total_bytes / 2U) /
+                                  total_bytes);
+        free_percent = 100U - used_percent;
+    }
+    cap_im_tg_diag_bytes(free_bytes, free_text, sizeof(free_text));
+    cap_im_tg_diag_bytes(total_bytes, total_text, sizeof(total_text));
+    cap_im_tg_diag_bar(used_percent, bar, sizeof(bar));
+    char memory_line[128];
+    cap_im_tg_fmt(memory_line, sizeof(memory_line), lang, "diag_mem_line",
+                  free_text, total_text, free_percent);
+    cap_im_tg_diag_append(out, "<b>%s</b> <code>[%s]</code> %u%% %s\n%s\n",
+                          label, bar, used_percent, cap_im_tg_tr(lang, "diag_used"),
+                          memory_line);
+    if (full) {
+        char min_text[32];
+        char largest_text[32];
+        cap_im_tg_diag_bytes((uint64_t)heap_caps_get_minimum_free_size(
+                                 psram ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL),
+                             min_text, sizeof(min_text));
+        cap_im_tg_diag_bytes((uint64_t)heap_caps_get_largest_free_block(
+                                 psram ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL),
+                             largest_text, sizeof(largest_text));
+        cap_im_tg_diag_append(out, "%s: %s · %s: %s\n",
+                              cap_im_tg_tr(lang, "diag_min_heap"), min_text,
+                              cap_im_tg_tr(lang, "diag_largest_block"), largest_text);
+    }
+}
+
+static char *cap_im_tg_build_diag_html(const cap_im_tg_cmd_ctx_t *ctx,
+                                       claw_core_handle_t core,
+                                       const claw_core_diagnostics_t *diag,
+                                       bool llm_ok,
+                                       const claw_llm_runtime_diagnostics_t *llm,
+                                       uint64_t uptime_s,
+                                       bool full)
+{
+    cap_im_tg_diag_html_t out = {
+        .buf = calloc(1, CAP_IM_TG_DIAG_HTML_CAP),
+        .cap = CAP_IM_TG_DIAG_HTML_CAP,
+    };
+    char model[96];
+    char firmware[64];
+    char git[64];
+    char idf[48];
+    char uptime[96];
+    uint32_t days = (uint32_t)(uptime_s / 86400U);
+    uint32_t hours = (uint32_t)((uptime_s / 3600U) % 24U);
+    uint32_t minutes = (uint32_t)((uptime_s / 60U) % 60U);
+    uint32_t seconds = (uint32_t)(uptime_s % 60U);
+
+    if (!out.buf) return NULL;
+    cap_im_tg_diag_escape(diag->model[0] ? diag->model : "unknown", model, sizeof(model));
+    cap_im_tg_diag_escape(esp_app_get_description()->version, firmware, sizeof(firmware));
+    cap_im_tg_diag_escape(claw_get_git_version(), git, sizeof(git));
+    cap_im_tg_diag_escape(esp_get_idf_version(), idf, sizeof(idf));
+    cap_im_tg_fmt(uptime, sizeof(uptime), ctx->lang, "diag_uptime_value",
+                  days, hours, minutes, seconds);
+
+    cap_im_tg_diag_append(&out, "<b>🩺 %s</b>\n\n",
+                          cap_im_tg_tr(ctx->lang, "diag_report_title"));
+    cap_im_tg_diag_append(&out, "<b>⏱ %s</b>\n%s\n\n",
+                          cap_im_tg_tr(ctx->lang, "diag_uptime"), uptime);
+    cap_im_tg_diag_append(&out, "<b>🧠 %s</b>\n<code>%s</code> · %s %s\n\n",
+                          cap_im_tg_tr(ctx->lang, "diag_model"), model,
+                          cap_im_tg_tr(ctx->lang, "diag_vision"),
+                          diag->supports_vision ? "✅" : "❌");
+
+    cap_im_tg_diag_append(&out, "<b>💾 %s</b>\n",
+                          cap_im_tg_tr(ctx->lang, "diag_memory"));
+    cap_im_tg_diag_memory_line(&out, cap_im_tg_tr(ctx->lang, "diag_internal"),
+                               heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                               heap_caps_get_total_size(MALLOC_CAP_INTERNAL),
+                               full, ctx->lang, false);
+    if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM)) {
+        cap_im_tg_diag_memory_line(&out, cap_im_tg_tr(ctx->lang, "diag_psram"),
+                                   heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                                   heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
+                                   full, ctx->lang, true);
+    }
+    if (full) {
+        if (http_server_runtime_diag_alloc_failures) {
+            cap_im_tg_diag_append(&out, "%s: <b>%u</b>\n\n",
+                                  cap_im_tg_tr(ctx->lang, "diag_alloc_failures"),
+                                  http_server_runtime_diag_alloc_failures());
+        } else {
+            cap_im_tg_diag_append(&out, "%s: %s\n\n",
+                                  cap_im_tg_tr(ctx->lang, "diag_alloc_failures"),
+                                  cap_im_tg_tr(ctx->lang, "diag_alloc_na"));
+        }
+    } else {
+        cap_im_tg_diag_append(&out, "\n");
+    }
+
+    cap_im_tg_diag_append(&out, "<b>⚙️ %s</b>\n",
+                          cap_im_tg_tr(ctx->lang, "diag_agent"));
+    if (core) {
+        cap_im_tg_diag_append(&out, "%s: <b>%s</b> · %s: %u\n",
+                              cap_im_tg_tr(ctx->lang, "diag_phase"),
+                              cap_im_tg_diag_phase(ctx->lang, diag->phase),
+                              cap_im_tg_tr(ctx->lang, "diag_queue"), diag->queue_depth);
+        cap_im_tg_diag_append(&out,
+                              "%s: <code>%llu</code> %s / <code>%llu</code> %s · %s: <code>%llu</code>\n",
+                              cap_im_tg_tr(ctx->lang, "diag_runs"),
+                              (unsigned long long)diag->successful_runs,
+                              cap_im_tg_tr(ctx->lang, "diag_success"),
+                              (unsigned long long)diag->failed_runs,
+                              cap_im_tg_tr(ctx->lang, "diag_failures"),
+                              cap_im_tg_tr(ctx->lang, "diag_tools"),
+                              (unsigned long long)diag->tool_calls);
+        if (full) {
+            char tool[96];
+            cap_im_tg_diag_escape(diag->current_tool[0] ? diag->current_tool : "—",
+                                  tool, sizeof(tool));
+            cap_im_tg_diag_append(&out,
+                                  "%s: %u · %s: %llu\n%s: <code>%s</code> (%u/%u)\n",
+                                  cap_im_tg_tr(ctx->lang, "diag_active_sessions"),
+                                  diag->active_sessions,
+                                  cap_im_tg_tr(ctx->lang, "diag_messages"),
+                                  (unsigned long long)diag->messages_received,
+                                  cap_im_tg_tr(ctx->lang, "diag_active_tool"),
+                                  tool, diag->active_tool_calls, diag->active_iterations);
+            cap_im_tg_diag_append(&out, "%s: <b>%s</b>\n",
+                                  cap_im_tg_tr(ctx->lang, "diag_last_run"),
+                                  diag->last_run_failed
+                                      ? cap_im_tg_tr(ctx->lang, "diag_failed")
+                                      : cap_im_tg_tr(ctx->lang, "diag_ok"));
+        }
+    } else {
+        cap_im_tg_diag_append(&out, "%s: %s\n", cap_im_tg_tr(ctx->lang, "diag_phase"),
+                              cap_im_tg_tr(ctx->lang, "diag_na"));
+    }
+    cap_im_tg_diag_append(&out, "\n");
+
+    cap_im_tg_diag_append(&out, "<b>🤖 %s</b>\n",
+                          cap_im_tg_tr(ctx->lang, "diag_llm"));
+    if (llm_ok) {
+        cap_im_tg_diag_append(&out,
+                              "✅ %s %llu · ❌ %s %llu · ⏱ %s %llu\n%s: <code>%llu/%llu</code>\n",
+                              cap_im_tg_tr(ctx->lang, "diag_success"),
+                              (unsigned long long)llm->success_count,
+                              cap_im_tg_tr(ctx->lang, "diag_failures"),
+                              (unsigned long long)llm->failure_count,
+                              cap_im_tg_tr(ctx->lang, "diag_timeouts"),
+                              (unsigned long long)llm->timeout_count,
+                              cap_im_tg_tr(ctx->lang, "diag_tokens"),
+                              (unsigned long long)llm->input_tokens_total,
+                              (unsigned long long)llm->output_tokens_total);
+        if (full) {
+            cap_im_tg_diag_append(&out,
+                                  "%s: %u ms · %s: %u ms · %s: <b>%s</b>\n",
+                                  cap_im_tg_tr(ctx->lang, "diag_avg_llm"),
+                                  llm->average_duration_ms,
+                                  cap_im_tg_tr(ctx->lang, "diag_last_llm"),
+                                  llm->last_duration_ms,
+                                  cap_im_tg_tr(ctx->lang, "diag_llm_status"),
+                                  cap_im_tg_diag_llm_status(ctx->lang, llm->last_status));
+            char before_text[32];
+            char after_text[32];
+            cap_im_tg_diag_bytes(llm->last_psram_free_before_bytes,
+                                 before_text, sizeof(before_text));
+            cap_im_tg_diag_bytes(llm->last_psram_free_bytes,
+                                 after_text, sizeof(after_text));
+            cap_im_tg_diag_append(&out, "%s: %s / %s\n",
+                                  cap_im_tg_tr(ctx->lang, "diag_psram_llm"),
+                                  before_text, after_text);
+        }
+    } else {
+        cap_im_tg_diag_append(&out, "%s\n", cap_im_tg_tr(ctx->lang, "diag_na"));
+    }
+
+    if (full) {
+        cap_im_tg_diag_append(&out, "\n<b>%s</b>\n%s: <code>%s</code>\n%s: <code>%s</code>\n%s: <code>%s</code>\n",
+                              cap_im_tg_tr(ctx->lang, "diag_build"),
+                              cap_im_tg_tr(ctx->lang, "diag_firmware"), firmware,
+                              cap_im_tg_tr(ctx->lang, "diag_git"), git,
+                              cap_im_tg_tr(ctx->lang, "diag_idf"), idf);
+    }
+    cap_im_tg_diag_append(&out, "\n<i>%s</i>",
+                          cap_im_tg_tr(ctx->lang, "diag_full_hint"));
+    if (out.truncated) {
+        free(out.buf);
+        return NULL;
+    }
+    return out.buf;
+}
+
 esp_err_t cap_im_tg_cmd_diagnostics(const cap_im_tg_cmd_ctx_t *ctx)
 {
     cJSON *report = cJSON_CreateObject();
@@ -278,13 +604,17 @@ esp_err_t cap_im_tg_cmd_diagnostics(const cap_im_tg_cmd_ctx_t *ctx)
     claw_core_diagnostics_t diag = {0};
     claw_llm_runtime_diagnostics_t llm = {0};
     char *json;
+    const char *args = ctx->args ? ctx->args : "";
+    bool want_json = strcasecmp(args, "json") == 0;
+    bool want_full = strcasecmp(args, "full") == 0;
+    uint64_t uptime_s = (uint64_t)(esp_timer_get_time() / 1000000LL);
 
     if (!report) {
         return ESP_ERR_NO_MEM;
     }
     cJSON_AddStringToObject(report, "kind", "esp-claw-diagnostics");
     cJSON_AddNumberToObject(report, "schema", 1);
-    cJSON_AddNumberToObject(report, "uptime_s", (double)(esp_timer_get_time() / 1000000LL));
+    cJSON_AddNumberToObject(report, "uptime_s", (double)uptime_s);
     cJSON_AddStringToObject(report, "firmware", esp_app_get_description()->version);
     cJSON_AddStringToObject(report, "git", claw_get_git_version());
     cJSON_AddStringToObject(report, "idf", esp_get_idf_version());
@@ -319,7 +649,8 @@ esp_err_t cap_im_tg_cmd_diagnostics(const cap_im_tg_cmd_ctx_t *ctx)
             cJSON_AddItemToObject(report, "agent", agent);
         }
     }
-    if (claw_llm_runtime_get_diagnostics(CLAW_LLM_SCOPE_PRODUCTION, &llm) == ESP_OK) {
+    bool llm_ok = claw_llm_runtime_get_diagnostics(CLAW_LLM_SCOPE_PRODUCTION, &llm) == ESP_OK;
+    if (llm_ok) {
         cJSON *llm_json = cJSON_CreateObject();
 
         if (llm_json) {
@@ -340,19 +671,34 @@ esp_err_t cap_im_tg_cmd_diagnostics(const cap_im_tg_cmd_ctx_t *ctx)
     }
     esp_err_t err;
 
-    if (strlen(json) > 3500) {
-        char caption[96];
+    if (want_json) {
+        if (strlen(json) > 3500) {
+            char caption[96];
 
-        cap_im_tg_fmt(caption, sizeof(caption), ctx->lang, "diagnostics_title");
-        err = cap_im_tg_api_send_text_document(ctx->chat_id, "diagnostics.json", json, caption);
-        if (err != ESP_OK) {
-            err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "diagnostics_failed"));
+            cap_im_tg_fmt(caption, sizeof(caption), ctx->lang, "diagnostics_title");
+            err = cap_im_tg_api_send_text_document(ctx->chat_id, "diagnostics.json", json, caption);
+            if (err != ESP_OK) {
+                err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "diagnostics_failed"));
+            }
+        } else {
+            err = cap_im_tg_reply(ctx, json);
         }
-    } else {
-        err = cap_im_tg_reply(ctx, json);
+        free(json);
+        return err;
     }
+
+    char *html = cap_im_tg_build_diag_html(ctx, core, &diag, llm_ok, &llm,
+                                           uptime_s, want_full);
     free(json);
-    return err;
+    if (!html) {
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "diagnostics_failed"));
+    }
+    err = cap_im_tg_send_html(ctx->chat_id, html);
+    free(html);
+    if (err != ESP_OK) {
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "diagnostics_failed"));
+    }
+    return ESP_OK;
 }
 
 esp_err_t cap_im_tg_cmd_reboot(const cap_im_tg_cmd_ctx_t *ctx)

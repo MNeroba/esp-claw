@@ -887,6 +887,53 @@ static esp_err_t cap_im_tg_send_markdown_common(const char *chat_id,
     return err;
 }
 
+esp_err_t cap_im_tg_send_html(const char *chat_id, const char *html)
+{
+    cap_im_tg_html_stream_t stream = {0};
+    const char *chunk = NULL;
+    size_t chunk_len = 0;
+    esp_err_t err = ESP_OK;
+    bool sent_any = false;
+
+    if (!chat_id || !html) return ESP_ERR_INVALID_ARG;
+    if (!cap_im_tg_chat_is_admin(chat_id)) {
+        ESP_LOGW(TAG, "Blocked Telegram send to a non-admin chat");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!cap_im_tg_bot_token()[0]) return ESP_ERR_INVALID_STATE;
+    if (cap_im_tg_html_stream_init(&stream, html, CAP_IM_TG_HTML_VISIBLE_LIMIT) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    for (;;) {
+        int next = cap_im_tg_html_stream_next(&stream, &chunk, &chunk_len);
+        if (next == 0) break;
+        if (next < 0) {
+            err = (next == CAP_IM_TG_HTML_ERR_NOMEM) ? ESP_ERR_NO_MEM : ESP_ERR_INVALID_ARG;
+            break;
+        }
+        bool parse_error = false;
+        err = cap_im_tg_send_html_part(chat_id, chunk, NULL, &parse_error, NULL, 0);
+        if (parse_error) {
+            char *plain = cap_im_tg_html_to_plain(chunk);
+            if (!plain) {
+                err = ESP_ERR_NO_MEM;
+            } else {
+                err = cap_im_tg_send_plain_part(chat_id, plain, NULL, 0);
+                free(plain);
+            }
+        }
+        if (err != ESP_OK) {
+            if (sent_any) err = (err == ESP_ERR_TIMEOUT) ? ESP_ERR_TIMEOUT : ESP_FAIL;
+            break;
+        }
+        sent_any = true;
+    }
+    cap_im_tg_html_stream_free(&stream);
+    if (err == ESP_OK && !sent_any) err = ESP_FAIL;
+    return err;
+}
+
 esp_err_t cap_im_tg_send_answer(const char *chat_id,
                                 const char *markdown,
                                 bool with_actions)
