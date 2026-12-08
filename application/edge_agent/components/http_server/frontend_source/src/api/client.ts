@@ -39,6 +39,7 @@ export type AppConfig = {
   tg_notifications: string;
   tg_quick_actions: string;
   tg_auto_register: string;
+  session_retention_days: string;
   search_brave_key: string;
   search_provider: string;
   search_tavily_key: string;
@@ -82,6 +83,7 @@ export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
     'tg_notifications',
     'tg_quick_actions',
     'tg_auto_register',
+    'session_retention_days',
   ],
   search: [
     'search_provider',
@@ -1156,6 +1158,9 @@ export type WebImSession = {
   activity_order: number;
   /** Device timestamp of the last message, when the catalog provides it. */
   updated_at?: number;
+  last_message_at?: number;
+  pinned?: boolean;
+  title_manual?: boolean;
   delivery_state?: string;
   agent_id?: number;
   reply_channel: string;
@@ -1216,6 +1221,9 @@ export function createWebimSession() {
 }
 export function renameWebimSession(id: string, title: string) {
   return request<WebImSession>(`/api/webim/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }) }, 'Could not rename conversation');
+}
+export function setWebimSessionPinned(id: string, pinned: boolean) {
+  return request<WebImSession>(`/api/webim/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pinned }) }, 'Could not update conversation');
 }
 export function deleteWebimSession(id: string) {
   return request<{ ok: boolean }>(`/api/webim/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'Could not delete conversation');

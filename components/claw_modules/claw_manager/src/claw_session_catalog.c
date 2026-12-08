@@ -137,7 +137,11 @@ static esp_err_t visit_map(const claw_session_mgr_alias_map_t *map, void *ctx)
                 cJSON_AddStringToObject(item, "alias", map->sessions[i]) &&
                 cJSON_AddStringToObject(item, "title", "") &&
                 cJSON_AddNumberToObject(item, "agent_id", agent) &&
-                cJSON_AddNumberToObject(item, "activity_order", 0) && cJSON_AddNullToObject(item, "updated_at");
+                cJSON_AddNumberToObject(item, "activity_order", 0) && cJSON_AddNullToObject(item, "updated_at") &&
+                cJSON_AddNumberToObject(item, "last_message_at", 0) &&
+                cJSON_AddBoolToObject(item, "pinned", false) &&
+                cJSON_AddBoolToObject(item, "title_manual", false) &&
+                cJSON_AddBoolToObject(item, "title_generated", false);
             if (!ok || !cJSON_AddItemToArray(s_catalog.items, item)) { cJSON_Delete(item); err = ESP_ERR_NO_MEM; break; }
             *changed = true;
         }
@@ -177,6 +181,12 @@ static void copy_info(const cJSON *item, claw_session_info_t *out)
     strlcpy(out->delivery_state, str(item, "delivery_state"), sizeof(out->delivery_state));
     out->agent_id = cJSON_GetNumberValue(cJSON_GetObjectItem(item, "agent_id"));
     out->activity = cJSON_GetNumberValue(cJSON_GetObjectItem(item, "activity_order"));
+    cJSON *last = cJSON_GetObjectItem(item, "last_message_at");
+    out->last_message_at = cJSON_IsNumber(last) && last->valuedouble > 0
+                           ? (uint64_t)last->valuedouble : 0;
+    out->pinned = cJSON_IsTrue(cJSON_GetObjectItem(item, "pinned"));
+    out->title_manual = cJSON_IsTrue(cJSON_GetObjectItem(item, "title_manual"));
+    out->title_generated = cJSON_IsTrue(cJSON_GetObjectItem(item, "title_generated"));
 }
 
 static int compare_activity(const void *a, const void *b)
@@ -273,7 +283,153 @@ esp_err_t claw_session_mgr_catalog_rename(const char *id, const char *title)
     cJSON *value = cJSON_CreateString(title);
     if (err == ESP_OK && (!value || !cJSON_ReplaceItemInObject(item, "title", value))) { cJSON_Delete(value); value = NULL; err = ESP_ERR_NO_MEM; }
     else if (err != ESP_OK) cJSON_Delete(value);
-    if (err == ESP_OK) err = save_locked();
+    if (err == ESP_OK) {
+        if (cJSON_HasObjectItem(item, "title_manual")) {
+            cJSON_ReplaceItemInObject(item, "title_manual", cJSON_CreateBool(true));
+        } else {
+            cJSON_AddBoolToObject(item, "title_manual", true);
+        }
+        err = save_locked();
+    }
+    xSemaphoreGiveRecursive(s_catalog.lock);
+    return err;
+}
+
+esp_err_t claw_session_mgr_catalog_set_pinned(const char *id, bool pinned)
+{
+    if (!id || !s_catalog.items) return ESP_ERR_INVALID_ARG;
+    xSemaphoreTakeRecursive(s_catalog.lock, portMAX_DELAY);
+    cJSON *item = find_locked("session", id);
+    esp_err_t err = item ? ESP_OK : ESP_ERR_NOT_FOUND;
+    if (err == ESP_OK) {
+        if (cJSON_HasObjectItem(item, "pinned")) {
+            cJSON_ReplaceItemInObject(item, "pinned", cJSON_CreateBool(pinned));
+        } else {
+            cJSON_AddBoolToObject(item, "pinned", pinned);
+        }
+        err = save_locked();
+    }
+    xSemaphoreGiveRecursive(s_catalog.lock);
+    return err;
+}
+
+esp_err_t claw_session_mgr_catalog_get_by_session_id(const char *session_id, claw_session_info_t *out)
+{
+    if (!session_id || !out || !s_catalog.items) return ESP_ERR_INVALID_ARG;
+    memset(out, 0, sizeof(*out));
+    xSemaphoreTakeRecursive(s_catalog.lock, portMAX_DELAY);
+    cJSON *item = find_locked("session_id", session_id);
+    esp_err_t err = item ? ESP_OK : ESP_ERR_NOT_FOUND;
+    if (err == ESP_OK) copy_info(item, out);
+    xSemaphoreGiveRecursive(s_catalog.lock);
+    return err;
+}
+
+esp_err_t claw_session_mgr_catalog_set_title_for_session(const char *session_id,
+                                                         const char *title,
+                                                         bool manual)
+{
+    if (!session_id || !title || !title[0] || strlen(title) >= CLAW_SESSION_TITLE_SIZE ||
+            !s_catalog.items) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTakeRecursive(s_catalog.lock, portMAX_DELAY);
+    cJSON *item = find_locked("session_id", session_id);
+    esp_err_t err = item ? ESP_OK : ESP_ERR_NOT_FOUND;
+    if (err == ESP_OK) {
+        if (cJSON_HasObjectItem(item, "title")) {
+            cJSON_ReplaceItemInObject(item, "title", cJSON_CreateString(title));
+        } else {
+            cJSON_AddStringToObject(item, "title", title);
+        }
+        if (cJSON_HasObjectItem(item, "title_manual")) {
+            cJSON_ReplaceItemInObject(item, "title_manual", cJSON_CreateBool(manual));
+        } else {
+            cJSON_AddBoolToObject(item, "title_manual", manual);
+        }
+        err = save_locked();
+    }
+    xSemaphoreGiveRecursive(s_catalog.lock);
+    return err;
+}
+
+esp_err_t claw_session_mgr_catalog_list_retention(uint32_t days, cJSON **out)
+{
+    if (!out || !days || !s_catalog.items) return ESP_ERR_INVALID_ARG;
+    *out = NULL;
+    time_t now = time(NULL);
+    if (now <= 1700000000) return ESP_ERR_INVALID_STATE;
+    uint64_t cutoff_ms = (uint64_t)(now - (time_t)days * 86400) * 1000;
+    xSemaphoreTakeRecursive(s_catalog.lock, portMAX_DELAY);
+    cJSON *items = cJSON_CreateArray();
+    esp_err_t err = items ? ESP_OK : ESP_ERR_NO_MEM;
+    if (err == ESP_OK) {
+        cJSON *item;
+        cJSON_ArrayForEach(item, s_catalog.items) {
+            if (cJSON_IsTrue(cJSON_GetObjectItem(item, "placeholder")) ||
+                    cJSON_IsTrue(cJSON_GetObjectItem(item, "pinned"))) continue;
+            double last = cJSON_GetNumberValue(cJSON_GetObjectItem(item, "last_message_at"));
+            if (last <= 0 || (uint64_t)last >= cutoff_ms) continue;
+            cJSON *entry = cJSON_CreateObject();
+            if (!entry) { err = ESP_ERR_NO_MEM; break; }
+            cJSON_AddStringToObject(entry, "id", str(item, "session"));
+            cJSON_AddStringToObject(entry, "title", str(item, "title"));
+            cJSON_AddStringToObject(entry, "source", str(item, "source"));
+            cJSON_AddStringToObject(entry, "session_id", str(item, "session_id"));
+            cJSON_AddNumberToObject(entry, "last_message_at", last);
+            if (!cJSON_AddItemToArray(items, entry)) { cJSON_Delete(entry); err = ESP_ERR_NO_MEM; break; }
+        }
+    }
+    xSemaphoreGiveRecursive(s_catalog.lock);
+    if (err == ESP_OK) *out = items; else cJSON_Delete(items);
+    return err;
+}
+
+bool claw_session_mgr_catalog_claim_title(const char *session_id)
+{
+    bool claimed = false;
+    if (!session_id || !s_catalog.items) return false;
+    xSemaphoreTakeRecursive(s_catalog.lock, portMAX_DELAY);
+    cJSON *item = find_locked("session_id", session_id);
+    if (item && !cJSON_IsTrue(cJSON_GetObjectItem(item, "title_manual")) &&
+            !cJSON_IsTrue(cJSON_GetObjectItem(item, "title_generated"))) {
+        if (cJSON_HasObjectItem(item, "title_generated")) {
+            cJSON_ReplaceItemInObject(item, "title_generated", cJSON_CreateBool(true));
+        } else {
+            cJSON_AddBoolToObject(item, "title_generated", true);
+        }
+        claimed = save_locked() == ESP_OK;
+    }
+    xSemaphoreGiveRecursive(s_catalog.lock);
+    return claimed;
+}
+
+esp_err_t claw_session_mgr_catalog_set_generated_title(const char *session_id, const char *title)
+{
+    if (!session_id || !title || !title[0] || strlen(title) >= CLAW_SESSION_TITLE_SIZE) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTakeRecursive(s_catalog.lock, portMAX_DELAY);
+    cJSON *item = find_locked("session_id", session_id);
+    esp_err_t err = item ? ESP_OK : ESP_ERR_NOT_FOUND;
+    if (err == ESP_OK) {
+        if (cJSON_HasObjectItem(item, "title")) {
+            cJSON_ReplaceItemInObject(item, "title", cJSON_CreateString(title));
+        } else {
+            cJSON_AddStringToObject(item, "title", title);
+        }
+        if (cJSON_HasObjectItem(item, "title_manual")) {
+            cJSON_ReplaceItemInObject(item, "title_manual", cJSON_CreateBool(false));
+        } else {
+            cJSON_AddBoolToObject(item, "title_manual", false);
+        }
+        if (cJSON_HasObjectItem(item, "title_generated")) {
+            cJSON_ReplaceItemInObject(item, "title_generated", cJSON_CreateBool(true));
+        } else {
+            cJSON_AddBoolToObject(item, "title_generated", true);
+        }
+        err = save_locked();
+    }
     xSemaphoreGiveRecursive(s_catalog.lock);
     return err;
 }
@@ -289,14 +445,28 @@ esp_err_t claw_session_mgr_catalog_touch(const char *session_id, const char *tex
         cJSON_DeleteItemFromObject(item, "placeholder");
         if (!str(item, "title")[0] && text && text[0]) {
             char title[CLAW_SESSION_TITLE_SIZE];
-            size_t n = strnlen(text, sizeof(title) - 1);
+            /* Short fallback until the one-shot LLM title arrives. */
+            size_t n = strnlen(text, 47);
             while (n && ((unsigned char)text[n] & 0xc0) == 0x80) n--;
+            while (n && (text[n - 1] == ' ' || text[n - 1] == '\n' || text[n - 1] == '\t')) n--;
             memcpy(title, text, n); title[n] = 0;
             cJSON_ReplaceItemInObject(item, "title", cJSON_CreateString(title));
         }
         cJSON_SetNumberValue(cJSON_GetObjectItem(item, "activity_order"), ++s_catalog.activity);
         time_t now = time(NULL);
-        if (now > 1700000000) cJSON_ReplaceItemInObject(item, "updated_at", cJSON_CreateNumber((double)now * 1000));
+        if (now > 1700000000) {
+            double now_ms = (double)now * 1000;
+            if (cJSON_HasObjectItem(item, "updated_at")) {
+                cJSON_ReplaceItemInObject(item, "updated_at", cJSON_CreateNumber(now_ms));
+            } else {
+                cJSON_AddNumberToObject(item, "updated_at", now_ms);
+            }
+            if (cJSON_HasObjectItem(item, "last_message_at")) {
+                cJSON_ReplaceItemInObject(item, "last_message_at", cJSON_CreateNumber(now_ms));
+            } else {
+                cJSON_AddNumberToObject(item, "last_message_at", now_ms);
+            }
+        }
         err = save_locked();
     }
     xSemaphoreGiveRecursive(s_catalog.lock);

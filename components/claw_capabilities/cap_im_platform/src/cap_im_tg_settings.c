@@ -22,6 +22,7 @@ static cap_im_tg_ui_config_t s_ui = {
     .image_quality = CAP_IM_TG_IMAGE_BALANCED,
     .image_max_bytes = 512 * 1024,
     .image_auto_optimize = true,
+    .session_retention_days = 0,
     .auto_register_commands = true,
 };
 

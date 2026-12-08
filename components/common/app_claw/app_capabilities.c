@@ -526,6 +526,8 @@ static esp_err_t app_cap_register_im_tg(const app_claw_config_t *config,
                             .image_max_bytes = app_cap_image_max_bytes(config->llm_default_image_max_bytes),
                             .image_auto_optimize = config->image_auto_optimize[0] == '\0' ||
                                                   app_cap_bool_is_true(config->image_auto_optimize),
+                            .session_retention_days = (uint32_t)strtoul(config->session_retention_days,
+                                                                       NULL, 10),
                             .auto_register_commands = config->tg_auto_register[0] == '\0' ||
                                                       app_cap_bool_is_true(config->tg_auto_register),
                         }),

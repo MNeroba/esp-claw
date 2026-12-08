@@ -546,11 +546,35 @@ static esp_err_t app_claw_persist_context(const claw_core_context_persist_batch_
     esp_err_t err = claw_memory_persist_context_callback(batch, ctx);
 #if CONFIG_APP_CLAW_CAP_SESSION_MGR
     if (err == ESP_OK) {
+        const char *title_text = NULL;
         for (size_t i = 0; i < batch->record_count; i++) {
-            if (batch->records[i].type == CLAW_CORE_CONTEXT_RECORD_USER || batch->records[i].type == CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL) {
-                esp_err_t catalog_err = claw_session_mgr_catalog_touch(batch->session_id, batch->records[i].text);
+            if (batch->records[i].type == CLAW_CORE_CONTEXT_RECORD_USER) {
+                title_text = batch->records[i].text;
+                esp_err_t catalog_err = claw_session_mgr_catalog_touch(batch->session_id,
+                                                                       batch->records[i].text);
                 if (catalog_err != ESP_OK) ESP_LOGW(TAG, "Session metadata update failed: %s", esp_err_to_name(catalog_err));
                 break;
+            }
+            if (batch->records[i].type == CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL) {
+                esp_err_t catalog_err = claw_session_mgr_catalog_touch(batch->session_id,
+                                                                       batch->records[i].text);
+                if (catalog_err != ESP_OK) ESP_LOGW(TAG, "Session metadata update failed: %s", esp_err_to_name(catalog_err));
+                break;
+            }
+        }
+        if (title_text && title_text[0] && claw_session_mgr_catalog_claim_title(batch->session_id)) {
+            claw_core_handle_t core = claw_agent_mgr_get_root_core();
+            char title[CLAW_SESSION_TITLE_SIZE];
+            claw_session_info_t seed_info;
+            const char *seed = title_text;
+            if (claw_session_mgr_catalog_get_by_session_id(batch->session_id,
+                                                            &seed_info) == ESP_OK &&
+                    seed_info.title[0]) {
+                seed = seed_info.title;
+            }
+            if (core && claw_core_generate_session_title(core, seed, title,
+                                                         sizeof(title)) == ESP_OK) {
+                (void)claw_session_mgr_catalog_set_generated_title(batch->session_id, title);
             }
         }
     }

@@ -655,8 +655,8 @@ export const WebImPage: Component = () => {
                       class="min-w-0 flex-1 px-2.5 py-2 text-left"
                       onClick={() => select(session.session)}
                       aria-current={chat.active() === session.session ? 'page' : undefined}
-                      title={session.updated_at ? tf('chatLastActivity', {
-                        time: formatDateTimeMs(session.updated_at, false),
+                      title={session.last_message_at || session.updated_at ? tf('chatLastActivity', {
+                        time: formatDateTimeMs(session.last_message_at || session.updated_at || 0, false),
                       }) : undefined}
                     >
                       <div class="truncate text-[0.8rem] text-[var(--color-text-primary)]">
@@ -664,10 +664,13 @@ export const WebImPage: Component = () => {
                       </div>
                       <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[0.64rem] text-[var(--color-text-muted)]">
                         <span class="rounded bg-white/[0.05] px-1 py-px">{sourceLabel(session.source)}</span>
-                        <Show when={session.updated_at}>
+                        <Show when={session.last_message_at || session.updated_at}>
                           <span class="truncate tabular-nums">
-                            {formatDateTimeMs(session.updated_at, false)}
+                            {formatDateTimeMs(session.last_message_at || session.updated_at || 0, false)}
                           </span>
+                        </Show>
+                        <Show when={session.pinned}>
+                          <span title={t('chatPinned') as string}>📌</span>
                         </Show>
                         <Show when={session.run_state !== 'idle'}>
                           <LoaderCircle size={10} class="shrink-0 animate-spin text-[var(--color-accent-soft)]" />
@@ -697,6 +700,13 @@ export const WebImPage: Component = () => {
                             onSelect={() => openDialog('rename', session)}
                           >
                             {t('chatRename')}
+                          </DropdownMenu.Item>
+                          <DropdownMenu.Item
+                            class="cursor-pointer rounded px-3 py-2 outline-none data-[highlighted]:bg-white/5"
+                            onSelect={() => void chat.pin(session.session, !session.pinned)
+                              .catch((e) => setActionError((e as Error).message))}
+                          >
+                            {session.pinned ? t('chatUnpin') : t('chatPin')}
                           </DropdownMenu.Item>
                           <DropdownMenu.Item
                             class="cursor-pointer rounded px-3 py-2 text-red-400 outline-none data-[highlighted]:bg-white/5"

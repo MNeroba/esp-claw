@@ -1779,6 +1779,7 @@ static void cap_im_tg_poll_task(void *arg)
     (void)arg;
 
     while (!s_tg.stop_requested) {
+        cap_im_tg_retention_tick();
         if (cap_im_tg_poll_once() != ESP_OK) {
             if (s_tg.stop_requested) {
                 break;

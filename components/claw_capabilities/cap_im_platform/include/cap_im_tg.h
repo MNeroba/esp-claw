@@ -59,6 +59,7 @@ typedef struct {
     cap_im_tg_image_quality_t image_quality;
     size_t image_max_bytes;
     bool image_auto_optimize;
+    uint32_t session_retention_days;
     /** Re-register the native command menu when the command set changes. */
     bool auto_register_commands;
 } cap_im_tg_ui_config_t;

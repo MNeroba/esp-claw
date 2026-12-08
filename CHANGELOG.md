@@ -2,6 +2,23 @@
 
 ## 2026-12-08
 
+### Session management UX and retention
+
+* Unified Telegram/Web titles through the Session Catalog; legacy `.titles.json`
+  titles are backfilled. Rename keeps session IDs.
+* Added UTF-8 `/rename` and a one-shot OpenCode Go title generation with a
+  shortened first-message fallback; manual titles are never overwritten.
+* Catalog now tracks `last_message_at`, `pinned`, `title_manual` and
+  `title_generated`; views/renames no longer masquerade as message activity.
+* Telegram `/sessions` shows title, current marker, localized last activity and
+  pin state without technical aliases/IDs; added Pin/Unpin, Delete with
+  confirmation, cleanup preview and confirmation.
+* Added persistent `session_retention_days` (0/7/14/30/90, default 0) and Web UI
+  settings/pin controls. Daily cleanup runs from the existing Telegram poll task
+  and protects current, busy, pinned, automation/scheduler and unknown-date
+  sessions; deletion uses the existing safe Session Manager APIs.
+* Firmware 3 335 392 B; frontend 214 304 B gzip.
+
 ### Telegram diagnostics presentation
 
 * `/diagnostics` now renders a compact localized HTML report by default.

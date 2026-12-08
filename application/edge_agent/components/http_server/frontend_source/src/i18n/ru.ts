@@ -16,6 +16,10 @@ export const ru: Dict = {
   chatQueued: 'В очереди…',
   chatMore: 'Другие разговоры',
   chatEarlier: 'Предыдущие сообщения',
+  chatUntitled: 'Без названия',
+  chatPin: 'Закрепить разговор',
+  chatUnpin: 'Снять закрепление',
+  chatPinned: 'Закреплён',
   chatRename: 'Переименовать',
   chatDelete: 'Удалить разговор',
   chatDeleteHint: 'Удалить историю агента на этом устройстве? Сообщения в исходном мессенджере останутся.',
@@ -635,6 +639,9 @@ export const ru: Dict = {
   tgNotifications: 'Уведомления',
   tgNotificationsHint:
     'Разрешает устройству отправлять сообщения в чат администратора по своей инициативе.',
+  sessionRetention: 'Хранение сессий',
+  sessionRetentionNever: 'Никогда',
+  sessionRetentionDays: 'дней',
   tgAutoRegister: 'Автоматическая регистрация команд',
   tgAutoRegisterHint:
     'Регистрирует меню команд в Telegram при изменении набора команд или языка интерфейса.',

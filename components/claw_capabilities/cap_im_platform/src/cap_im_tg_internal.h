@@ -356,6 +356,7 @@ esp_err_t cap_im_tg_cmd_new(const cap_im_tg_cmd_ctx_t *ctx);
 esp_err_t cap_im_tg_cmd_stop(const cap_im_tg_cmd_ctx_t *ctx);
 esp_err_t cap_im_tg_cmd_retry(const cap_im_tg_cmd_ctx_t *ctx);
 esp_err_t cap_im_tg_cmd_sessions(const cap_im_tg_cmd_ctx_t *ctx);
+void cap_im_tg_retention_tick(void);
 esp_err_t cap_im_tg_cmd_switch(const cap_im_tg_cmd_ctx_t *ctx);
 esp_err_t cap_im_tg_cmd_rename(const cap_im_tg_cmd_ctx_t *ctx);
 esp_err_t cap_im_tg_cmd_history(const cap_im_tg_cmd_ctx_t *ctx);

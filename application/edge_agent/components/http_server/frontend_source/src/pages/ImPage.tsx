@@ -22,6 +22,7 @@ type ImForm = {
   tg_notifications: boolean;
   tg_quick_actions: boolean;
   tg_auto_register: boolean;
+  session_retention_days: string;
 };
 
 function isValidTelegramAdminUserId(value: string): boolean {
@@ -54,6 +55,7 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
       tg_notifications: telegramFlag(config.tg_notifications, true),
       tg_quick_actions: telegramFlag(config.tg_quick_actions, false),
       tg_auto_register: telegramFlag(config.tg_auto_register, true),
+      session_retention_days: config.session_retention_days || '0',
     }),
     fromForm: (form) => ({
       tg_bot_token: form.tg_bot_token.trim(),
@@ -64,6 +66,7 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
       tg_notifications: form.tg_notifications ? 'true' : 'false',
       tg_quick_actions: form.tg_quick_actions ? 'true' : 'false',
       tg_auto_register: form.tg_auto_register ? 'true' : 'false',
+      session_retention_days: form.session_retention_days,
     }),
   });
   const [validationError, setValidationError] = createSignal<string | null>(null);
@@ -192,6 +195,17 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
             label={t('tgAutoRegister') as string}
             hint={t('tgAutoRegisterHint') as string}
           />
+          <SelectInput
+            label={t('sessionRetention') as string}
+            value={tab.form.session_retention_days}
+            onChange={(event) => tab.setForm('session_retention_days', event.currentTarget.value)}
+          >
+            <option value="0">{t('sessionRetentionNever') as string}</option>
+            <option value="7">7 {t('sessionRetentionDays') as string}</option>
+            <option value="14">14 {t('sessionRetentionDays') as string}</option>
+            <option value="30">30 {t('sessionRetentionDays') as string}</option>
+            <option value="90">90 {t('sessionRetentionDays') as string}</option>
+          </SelectInput>
         </div>
 
         <div class="mt-5 border-t border-[var(--color-border-subtle)] pt-4">

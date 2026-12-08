@@ -58,6 +58,7 @@ static const config_field_def_t CONFIG_FIELDS[] = {
     CONFIG_FIELD("llm",          llm_image_remote_url_only),
     CONFIG_FIELD("llm",          image_quality),
     CONFIG_FIELD("llm",          image_auto_optimize),
+    CONFIG_FIELD("im",           session_retention_days),
 
     CONFIG_FIELD("im",           tg_bot_token),
     CONFIG_FIELD("im",           tg_admin_user_id),
@@ -446,6 +447,17 @@ static esp_err_t config_post_handler(httpd_req_t *req)
                                                "llm_max_tokens must be a positive integer" :
                                                "llm_default_image_max_bytes must be a positive integer");
             }
+        }
+        if (strcmp(field->name, "session_retention_days") == 0 &&
+                strcmp(item->valuestring, "0") != 0 &&
+                strcmp(item->valuestring, "7") != 0 &&
+                strcmp(item->valuestring, "14") != 0 &&
+                strcmp(item->valuestring, "30") != 0 &&
+                strcmp(item->valuestring, "90") != 0) {
+            cJSON_Delete(root);
+            free(config);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                       "session_retention_days must be 0, 7, 14, 30 or 90");
         }
         if (strcmp(field->name, "image_quality") == 0 &&
                 strcmp(item->valuestring, "fast") != 0 &&

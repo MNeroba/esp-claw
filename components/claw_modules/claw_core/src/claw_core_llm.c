@@ -298,3 +298,54 @@ void claw_core_llm_response_free(claw_core_llm_response_t *response)
 {
     claw_llm_response_free(response);
 }
+
+
+esp_err_t claw_core_generate_session_title(claw_core_handle_t core,
+                                           const char *user_text,
+                                           char *out_title,
+                                           size_t out_size)
+{
+    cJSON *messages = NULL;
+    cJSON *message = NULL;
+    claw_core_llm_response_t response = {0};
+    char *error_message = NULL;
+    esp_err_t err;
+
+    if (!core || !user_text || !user_text[0] || !out_title || out_size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    out_title[0] = '\0';
+    messages = cJSON_CreateArray();
+    message = cJSON_CreateObject();
+    if (!messages || !message) {
+        cJSON_Delete(messages);
+        cJSON_Delete(message);
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddStringToObject(message, "role", "user");
+    cJSON_AddStringToObject(message, "content", user_text);
+    cJSON_AddItemToArray(messages, message);
+    err = claw_core_llm_chat_messages(
+        core,
+        "Create a concise session title in the user's language. "
+        "Use 2 to 5 words, no quotes, no punctuation at the end, no explanation.",
+        NULL, messages, NULL, 32, &response, &error_message);
+    cJSON_Delete(messages);
+    if (err != ESP_OK) {
+        free(error_message);
+        claw_core_llm_response_free(&response);
+        return err;
+    }
+    const char *text = response.text ? response.text : "";
+    while (*text == ' ' || *text == '\n' || *text == '\t') text++;
+    size_t n = strcspn(text, "\r\n");
+    while (n && (text[n - 1] == ' ' || text[n - 1] == '"' || text[n - 1] == '\'')) n--;
+    if (n >= out_size) n = out_size - 1;
+    while (n && ((unsigned char)text[n] & 0xc0) == 0x80) n--;
+    memcpy(out_title, text, n);
+    out_title[n] = '\0';
+    claw_core_llm_response_free(&response);
+    free(error_message);
+    if (!out_title[0]) return ESP_FAIL;
+    return ESP_OK;
+}

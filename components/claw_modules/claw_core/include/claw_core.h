@@ -270,6 +270,11 @@ esp_err_t claw_core_cancel_session(claw_core_handle_t core, const char *session_
 claw_core_agent_loop_phase_t claw_core_get_agent_loop_phase(claw_core_handle_t core);
 /** Copy low-cost runtime counters; returns ESP_ERR_TIMEOUT if the state lock is busy. */
 esp_err_t claw_core_get_diagnostics(claw_core_handle_t core, claw_core_diagnostics_t *out_snapshot);
+/** Generate a short session title from the first user text. */
+esp_err_t claw_core_generate_session_title(claw_core_handle_t core,
+                                           const char *user_text,
+                                           char *out_title,
+                                           size_t out_size);
 esp_err_t claw_core_receive(claw_core_handle_t core,
                             claw_core_response_t *response,
                             uint32_t timeout_ms);

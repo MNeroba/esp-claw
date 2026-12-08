@@ -1580,7 +1580,7 @@ esp_err_t claw_session_mgr_set_chat_session_title(uint32_t agent_id,
                                                   const char *alias,
                                                   const char *title)
 {
-    char chat_key[CLAW_SESSION_MGR_KEY_SIZE];
+    char chat_key[CLAW_SESSION_MGR_KEY_SIZE] = {0};
     char path[CLAW_SESSION_MGR_PATH_SIZE];
     claw_session_mgr_alias_map_t map;
     cJSON *titles = NULL;
@@ -1628,7 +1628,15 @@ esp_err_t claw_session_mgr_set_chat_session_title(uint32_t agent_id,
         err = claw_session_mgr_write_titles_locked(path, titles);
     }
     cJSON_Delete(titles);
+    char session_id[CLAW_SESSION_MGR_ID_SIZE];
+    snprintf(session_id, sizeof(session_id), "%s:%s", chat_key, alias);
     xSemaphoreGiveRecursive(s_session_mgr.mutex);
+    if (err == ESP_OK) {
+        esp_err_t catalog_err = claw_session_mgr_catalog_set_title_for_session(session_id,
+                                                                               title,
+                                                                               true);
+        if (catalog_err != ESP_OK && catalog_err != ESP_ERR_NOT_FOUND) return catalog_err;
+    }
     return err;
 }
 
@@ -1639,7 +1647,7 @@ esp_err_t claw_session_mgr_get_chat_session_title(uint32_t agent_id,
                                                   char *out_title,
                                                   size_t out_size)
 {
-    char chat_key[CLAW_SESSION_MGR_KEY_SIZE];
+    char chat_key[CLAW_SESSION_MGR_KEY_SIZE] = {0};
     char path[CLAW_SESSION_MGR_PATH_SIZE];
     cJSON *titles = NULL;
     esp_err_t err;
@@ -1664,16 +1672,32 @@ esp_err_t claw_session_mgr_get_chat_session_title(uint32_t agent_id,
         titles = claw_session_mgr_load_titles_locked(path);
         err = titles ? ESP_OK : ESP_ERR_NOT_FOUND;
     }
+    bool sidecar_found = false;
     if (err == ESP_OK) {
         cJSON *item = cJSON_GetObjectItemCaseSensitive(titles, alias);
 
         if (cJSON_IsString(item) && item->valuestring) {
             strlcpy(out_title, item->valuestring, out_size);
+            sidecar_found = true;
         } else {
             err = ESP_ERR_NOT_FOUND;
         }
     }
     cJSON_Delete(titles);
+    char session_id[CLAW_SESSION_MGR_ID_SIZE];
+    snprintf(session_id, sizeof(session_id), "%s:%s", chat_key, alias);
     xSemaphoreGiveRecursive(s_session_mgr.mutex);
+    if (sidecar_found) {
+        /* Backfill legacy sidecar titles into the catalog so Web UI and
+         * Telegram share one authoritative display title. */
+        (void)claw_session_mgr_catalog_set_title_for_session(session_id, out_title, true);
+        return ESP_OK;
+    }
+    claw_session_info_t info;
+    if (claw_session_mgr_catalog_get_by_session_id(session_id, &info) == ESP_OK &&
+            info.title[0]) {
+        strlcpy(out_title, info.title, out_size);
+        return ESP_OK;
+    }
     return err;
 }

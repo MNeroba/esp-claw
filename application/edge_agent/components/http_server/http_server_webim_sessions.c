@@ -55,6 +55,10 @@ static cJSON *session_json(const claw_session_info_t *info)
     cJSON_AddStringToObject(item, "chat_id", info->chat_id);
     cJSON_AddStringToObject(item, "alias", info->alias);
     cJSON_AddNumberToObject(item, "activity_order", info->activity);
+    cJSON_AddNumberToObject(item, "last_message_at", (double)info->last_message_at);
+    cJSON_AddBoolToObject(item, "pinned", info->pinned);
+    cJSON_AddBoolToObject(item, "title_manual", info->title_manual);
+    cJSON_AddBoolToObject(item, "title_generated", info->title_generated);
     cJSON_AddStringToObject(item, "delivery_state", info->delivery_state);
     cJSON_AddStringToObject(item, "reply_channel", reply_channel(info));
     cJSON_AddBoolToObject(item, "can_send", can_send(info));
@@ -117,13 +121,17 @@ static esp_err_t sessions_handler(httpd_req_t *req)
                     size_t n = strnlen(text, sizeof(info->title) - 1);
                     while (n && ((unsigned char)text[n] & 0xc0) == 0x80) n--;
                     memcpy(info->title, text, n); info->title[n] = 0;
-                    if (claw_session_mgr_catalog_rename(id, info->title) != ESP_OK) ESP_LOGW("http_sessions", "Cannot save history title");
+                    if (claw_session_mgr_catalog_set_title_for_session(info->session_id, info->title, false) != ESP_OK) ESP_LOGW("http_sessions", "Cannot save history title");
                     cJSON_ReplaceItemInObject(item, "title", cJSON_CreateString(info->title));
                     break;
                 }
                 cJSON_Delete(history);
             }
             cJSON_AddStringToObject(item, "reply_channel", reply_channel(info));
+            cJSON_AddNumberToObject(item, "last_message_at", (double)info->last_message_at);
+            cJSON_AddBoolToObject(item, "pinned", info->pinned);
+            cJSON_AddBoolToObject(item, "title_manual", info->title_manual);
+            cJSON_AddBoolToObject(item, "title_generated", info->title_generated);
             cJSON_AddBoolToObject(item, "can_send", can_send(info));
             cJSON_AddStringToObject(item, "run_state", claw_agent_mgr_session_state(info->session_id));
             item = next;
@@ -164,9 +172,24 @@ static esp_err_t session_handler(httpd_req_t *req)
     } else if (err == ESP_OK && !messages) {
         if (req->method == HTTP_PATCH) {
             err = http_server_parse_json_body(req, &body);
-            const char *title = cJSON_GetStringValue(cJSON_GetObjectItem(body, "title"));
-            if (err == ESP_OK) err = claw_session_mgr_catalog_rename(id, title);
-            if (err == ESP_OK) { strlcpy(info->title, title, sizeof(info->title)); result = session_json(info); }
+            cJSON *title_json = cJSON_GetObjectItem(body, "title");
+            cJSON *pinned_json = cJSON_GetObjectItem(body, "pinned");
+            const char *title = cJSON_GetStringValue(title_json);
+            if (err == ESP_OK && cJSON_IsString(title_json)) {
+                err = claw_session_mgr_catalog_rename(id, title);
+                if (err == ESP_OK) {
+                    strlcpy(info->title, title, sizeof(info->title));
+                    info->title_manual = true;
+                }
+            }
+            if (err == ESP_OK && cJSON_IsBool(pinned_json)) {
+                err = claw_session_mgr_catalog_set_pinned(id, cJSON_IsTrue(pinned_json));
+                if (err == ESP_OK) info->pinned = cJSON_IsTrue(pinned_json);
+            }
+            if (err == ESP_OK && !cJSON_IsString(title_json) && !cJSON_IsBool(pinned_json)) {
+                err = ESP_ERR_INVALID_ARG;
+            }
+            if (err == ESP_OK) result = session_json(info);
         } else if (req->method == HTTP_DELETE) {
             err = claw_agent_mgr_delete_session(id);
             if (err == ESP_OK) { result = cJSON_CreateObject(); cJSON_AddBoolToObject(result, "ok", true); }

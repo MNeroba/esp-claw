@@ -1,6 +1,6 @@
 import { createSignal, onCleanup } from 'solid-js';
 import { createStore } from 'solid-js/store';
-import { cancelWebimRequest, createWebimSession, deleteWebimSession, fetchWebimHistory, fetchWebimProgress, fetchWebimSession, fetchWebimSessions, renameWebimSession, sendWebimMessage, webimWebSocketUrl, type WebImMessage, type WebImProgress, type WebImSession } from '../api/client';
+import { cancelWebimRequest, createWebimSession, deleteWebimSession, fetchWebimHistory, fetchWebimProgress, fetchWebimSession, fetchWebimSessions, renameWebimSession, setWebimSessionPinned, sendWebimMessage, webimWebSocketUrl, type WebImMessage, type WebImProgress, type WebImSession } from '../api/client';
 import { t } from '../i18n';
 
 type Thread = { messages: WebImMessage[]; draft: string; files: string[]; before: number; more: boolean; loading: boolean; scroll: number; loaded: boolean; error: string; pending?: { id: string; text: string; files: string[]; state: 'sending' | 'accepted' | 'failed' }; run: WebImSession['run_state']; delivery: string; runStartedAt: number; progress: WebImProgress | null; cancelling: boolean };
@@ -150,6 +150,10 @@ export function createWebChat() {
     const updated = await renameWebimSession(id, title);
     if (!disposed) setSessions(prev => prev.map(s => s.session === id ? updated : s));
   };
+  const pin = async (id: string, pinned: boolean) => {
+    const updated = await setWebimSessionPinned(id, pinned);
+    if (!disposed) setSessions(prev => prev.map(s => s.session === id ? updated : s));
+  };
   const remove = async (id: string) => {
     await deleteWebimSession(id);
     if (disposed) return;
@@ -243,7 +247,7 @@ export function createWebChat() {
   const focus = () => void refresh();
   window.addEventListener('focus', focus);
   onCleanup(() => { disposed = true; clearInterval(timer); window.removeEventListener('focus', focus); socket?.close(); });
-  return { sessions, active, source, more, online, error, thread, session, threads, start, select, fresh, send, replay, cancel, refreshProgress, rename, remove, load, refresh,
+  return { sessions, active, source, more, online, error, thread, session, threads, start, select, fresh, send, replay, cancel, refreshProgress, rename, pin, remove, load, refresh,
     loadMore: () => list(true),
     filter: async (value: string) => { setSource(value); await list(); },
     draft: (value: string) => {

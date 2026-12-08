@@ -65,6 +65,11 @@ typedef struct {
     char delivery_state[16];
     uint32_t agent_id;
     uint64_t activity;
+    /** Unix milliseconds of the last persisted user/assistant message; 0 unknown. */
+    uint64_t last_message_at;
+    bool pinned;
+    bool title_manual;
+    bool title_generated;
 } claw_session_info_t;
 
 /* Returned JSON belongs to the caller. */
@@ -72,6 +77,12 @@ esp_err_t claw_session_mgr_catalog_list(const char *channel, size_t offset, size
 esp_err_t claw_session_mgr_catalog_get(const char *id, claw_session_info_t *out);
 esp_err_t claw_session_mgr_catalog_create(claw_session_info_t *out);
 esp_err_t claw_session_mgr_catalog_rename(const char *id, const char *title);
+esp_err_t claw_session_mgr_catalog_set_pinned(const char *id, bool pinned);
+esp_err_t claw_session_mgr_catalog_set_title_for_session(const char *session_id, const char *title, bool manual);
+esp_err_t claw_session_mgr_catalog_get_by_session_id(const char *session_id, claw_session_info_t *out);
+esp_err_t claw_session_mgr_catalog_list_retention(uint32_t days, cJSON **out);
+bool claw_session_mgr_catalog_claim_title(const char *session_id);
+esp_err_t claw_session_mgr_catalog_set_generated_title(const char *session_id, const char *title);
 esp_err_t claw_session_mgr_catalog_delete(const char *id);
 esp_err_t claw_session_mgr_set_delivery(const char *session_id, const char *state);
 void claw_session_mgr_set_change_callback(void (*callback)(void *), void *ctx);
