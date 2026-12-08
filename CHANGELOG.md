@@ -19,7 +19,7 @@
   image/prompt contents.
 * Browser measurements: 4032×3024 5.64 MB → Balanced 70 696 B / Fast 83 879 B /
   High 484 575 B; PNG screenshot 339 217 B → 125 940 B; 48 MP 850 720 B → 12 007 B.
-* Firmware 3 318 704 B (+6 208 B); frontend 213 812 B gzip (+2 020 B).
+* Firmware 3 318 720 B (+6 224 B); frontend 213 812 B gzip (+2 020 B).
 * Live Telegram photo and 128/256/512 KiB Vision tests were not available
   without a disposable token/chat; documented as a limitation.
 

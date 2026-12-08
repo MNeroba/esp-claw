@@ -82,7 +82,7 @@ prompt text is logged. Browser-side metadata is not persisted to the device.
 
 ## Device build
 
-- Firmware: **3 318 704 B** (previous build 3 312 496 B, +6 208 B).
+- Firmware: **3 318 720 B** (previous build 3 312 496 B, +6 224 B).
 - Frontend gzip: **213 812 B** (previous 211 792 B, +2 020 B).
 - Application partition flashed; DATA not formatted; no erase_flash; no NVS
   schema destruction; Scheduler and existing automations untouched.
