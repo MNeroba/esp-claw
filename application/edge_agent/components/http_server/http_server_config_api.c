@@ -59,6 +59,7 @@ static const config_field_def_t CONFIG_FIELDS[] = {
     CONFIG_FIELD("llm",          image_quality),
     CONFIG_FIELD("llm",          image_auto_optimize),
     CONFIG_FIELD("im",           session_retention_days),
+    CONFIG_FIELD("memory",       memory_mode),
 
     CONFIG_FIELD("im",           tg_bot_token),
     CONFIG_FIELD("im",           tg_admin_user_id),
@@ -447,6 +448,15 @@ static esp_err_t config_post_handler(httpd_req_t *req)
                                                "llm_max_tokens must be a positive integer" :
                                                "llm_default_image_max_bytes must be a positive integer");
             }
+        }
+        if (strcmp(field->name, "memory_mode") == 0 &&
+                strcmp(item->valuestring, "off") != 0 &&
+                strcmp(item->valuestring, "manual") != 0 &&
+                strcmp(item->valuestring, "smart") != 0) {
+            cJSON_Delete(root);
+            free(config);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                       "memory_mode must be off, manual or smart");
         }
         if (strcmp(field->name, "session_retention_days") == 0 &&
                 strcmp(item->valuestring, "0") != 0 &&

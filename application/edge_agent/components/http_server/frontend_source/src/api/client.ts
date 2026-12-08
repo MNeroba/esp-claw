@@ -40,6 +40,7 @@ export type AppConfig = {
   tg_quick_actions: string;
   tg_auto_register: string;
   session_retention_days: string;
+  memory_mode: string;
   search_brave_key: string;
   search_provider: string;
   search_tavily_key: string;
@@ -52,7 +53,7 @@ export type AppConfig = {
 
 /** Server-side configuration groups (must stay in sync with
  * CONFIG_FIELDS in http_server_config_api.c). */
-export type ConfigGroup = 'wifi' | 'llm' | 'im' | 'search' | 'capabilities' | 'skills' | 'time';
+export type ConfigGroup = 'wifi' | 'llm' | 'im' | 'search' | 'capabilities' | 'skills' | 'time' | 'memory';
 
 export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
   wifi: ['wifi_ssid', 'wifi_password', 'ap_ssid', 'ap_password', 'ap_behavior'],
@@ -93,6 +94,9 @@ export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
   ],
   capabilities: ['enabled_cap_groups', 'llm_visible_cap_groups'],
   skills: ['enabled_lua_modules'],
+  memory: [
+    'memory_mode',
+  ],
   time: ['time_timezone'],
 };
 

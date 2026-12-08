@@ -117,6 +117,7 @@ esp_err_t ensure_file_with_default(const char *path, const char *default_text);
 esp_err_t claw_memory_join_path(char *dst, size_t dst_size, const char *dir, const char *name);
 
 esp_err_t claw_memory_auto_extract_prepare_with_runtime(claw_llm_runtime_t *runtime,
+                                                        const char *session_id,
                                                         const char *user_text,
                                                         claw_memory_message_intent_t *out_message_intent,
                                                         char **out_llm_text);

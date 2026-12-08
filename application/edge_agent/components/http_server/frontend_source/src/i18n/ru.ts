@@ -739,6 +739,12 @@ export const ru: Dict = {
   timezonePlaceholder: 'например, EET-2EEST,M3.5.0/3,M10.5.0/4 (Рига) или UTC0',
   timezoneHelp: 'Допускается только строка POSIX TZ. Знак обратен привычной записи UTC: для Риги (UTC+2) укажите «EET-2», для Нью-Йорка (UTC−5) — «EST5». Названия вроде «Europe/Riga» не поддерживаются — преобразуйте их вручную.',
 
+  memoryMode: 'Режим памяти',
+  memoryModeOff: 'Выкл.',
+  memoryModeManual: 'Вручную',
+  memoryModeSmart: 'Smart (рекомендуется)',
+  memoryModeHint: 'Управляет автоматическим извлечением долговременной памяти. Ручные команды доступны во всех режимах.',
+  memoryModeSaved: 'Режим памяти сохранён',
   memoryTitle: 'Файлы памяти',
   memoryDescription: 'Управление файлами памяти устройства.',
   memoryCardLongTerm: 'Долговременная память',

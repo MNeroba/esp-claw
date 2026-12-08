@@ -2,6 +2,19 @@
 
 ## 2026-12-08
 
+### Intelligent Memory & Context Management 2.0 (P0 increment)
+
+* Pass stable purpose-scoped session ids to OpenCode Go for memory extraction
+  and session title generation; verify other internal LLM call sites.
+* Remove the blocking memory stage-note wait and move title generation out of
+  the persist callback into a bounded one-shot low-priority task.
+* Add persistent memory modes Off/Manual/Smart (default Smart) and a Web UI
+  Memory settings block; gate automatic extraction in Off/Manual.
+* Real OpenCode Go extraction verified in an isolated session; test memory
+  records and derived index/MEMORY.md entries were removed afterwards.
+* Title LLM test did not return a title; shortened fallback remained.
+* Firmware 3 336 544 B; frontend 214 697 B gzip.
+
 ### Session management UX and retention
 
 * Unified Telegram/Web titles through the Session Catalog; legacy `.titles.json`

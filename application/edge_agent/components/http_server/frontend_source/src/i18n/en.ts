@@ -750,6 +750,12 @@ export const en = {
   timezoneHelp:
     "Use a POSIX TZ string. The offset sign is opposite to UTC notation: Riga standard time (UTC+2) is 'EET-2'; New York (UTC−5) is 'EST5'. IANA names such as 'Europe/Riga' are not supported.",
 
+  memoryMode: 'Memory mode',
+  memoryModeOff: 'Off',
+  memoryModeManual: 'Manual',
+  memoryModeSmart: 'Smart (recommended)',
+  memoryModeHint: 'Controls automatic long-term memory extraction. Manual commands remain available in all modes.',
+  memoryModeSaved: 'Memory mode saved',
   memoryTitle: 'Memory Files',
   memoryDescription: 'Manage the device memory files.',
   memoryCardLongTerm: 'Long-term Memory',

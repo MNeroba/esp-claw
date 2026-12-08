@@ -2,6 +2,8 @@ import { createEffect, createSignal, For, onCleanup, Show, type Component } from
 import { createStore } from 'solid-js/store';
 import { t } from '../i18n';
 import { fetchFileContent, fetchFileList, saveFileContent, type FileEntry } from '../api/client';
+import { SelectInput } from '../components/ui/FormField';
+import { appConfig, ensureConfigGroups, saveConfig } from '../state/config';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
 import { CollapsibleConfigBlock } from '../components/ui/ConfigBlocks';
@@ -53,6 +55,7 @@ export const MemoryPage: Component = () => {
   const [globalError, setGlobalError] = createSignal<string | null>(null);
   const [refreshing, setRefreshing] = createSignal(false);
   const [initialized, setInitialized] = createSignal(false);
+  const [memoryMode, setMemoryMode] = createSignal('smart');
 
   /** Every HTTP load/save for a path gets a token. A response may only update
    *  the editor while it is still the newest operation for that path. */
@@ -76,6 +79,24 @@ export const MemoryPage: Component = () => {
   createEffect(() => {
     markDirty('memory', isDirty());
   });
+
+  createEffect(() => {
+    const configured = appConfig().memory_mode;
+    if (configured === 'off' || configured === 'manual' || configured === 'smart') {
+      setMemoryMode(configured);
+    }
+  });
+
+  const changeMemoryMode = async (value: string) => {
+    setMemoryMode(value);
+    try {
+      await ensureConfigGroups(['memory']);
+      await saveConfig({ memory_mode: value });
+      pushToast(t('memoryModeSaved') as string, 'success', 2500);
+    } catch (e) {
+      setGlobalError((e as Error).message);
+    }
+  };
 
   onCleanup(() => {
     disposed = true;
@@ -260,6 +281,22 @@ export const MemoryPage: Component = () => {
           <Banner kind="error" message={globalError() ?? undefined} />
         </div>
       </Show>
+      <section class="px-5 py-4">
+        <div class="max-w-md">
+          <SelectInput
+            label={t('memoryMode') as string}
+            value={memoryMode()}
+            onChange={(event) => void changeMemoryMode(event.currentTarget.value)}
+          >
+            <option value="off">{t('memoryModeOff') as string}</option>
+            <option value="manual">{t('memoryModeManual') as string}</option>
+            <option value="smart">{t('memoryModeSmart') as string}</option>
+          </SelectInput>
+          <p class="m-0 mt-2 text-xs leading-relaxed text-[var(--color-text-muted)]">
+            {t('memoryModeHint') as string}
+          </p>
+        </div>
+      </section>
       <div class="divide-y divide-[var(--color-border-subtle)] mt-2">
         <For each={MEMORY_FILES}>
           {(file) => {

@@ -301,6 +301,7 @@ void claw_core_llm_response_free(claw_core_llm_response_t *response)
 
 
 esp_err_t claw_core_generate_session_title(claw_core_handle_t core,
+                                           const char *session_id,
                                            const char *user_text,
                                            char *out_title,
                                            size_t out_size)
@@ -311,7 +312,8 @@ esp_err_t claw_core_generate_session_title(claw_core_handle_t core,
     char *error_message = NULL;
     esp_err_t err;
 
-    if (!core || !user_text || !user_text[0] || !out_title || out_size == 0) {
+    if (!core || !session_id || !session_id[0] || !user_text || !user_text[0] ||
+            !out_title || out_size == 0) {
         return ESP_ERR_INVALID_ARG;
     }
     out_title[0] = '\0';
@@ -325,11 +327,13 @@ esp_err_t claw_core_generate_session_title(claw_core_handle_t core,
     cJSON_AddStringToObject(message, "role", "user");
     cJSON_AddStringToObject(message, "content", user_text);
     cJSON_AddItemToArray(messages, message);
+    char title_session[300];
+    snprintf(title_session, sizeof(title_session), "session_title:%s", session_id);
     err = claw_core_llm_chat_messages(
         core,
         "Create a concise session title in the user's language. "
         "Use 2 to 5 words, no quotes, no punctuation at the end, no explanation.",
-        NULL, messages, NULL, 32, &response, &error_message);
+        title_session, messages, NULL, 128, &response, &error_message);
     cJSON_Delete(messages);
     if (err != ESP_OK) {
         free(error_message);

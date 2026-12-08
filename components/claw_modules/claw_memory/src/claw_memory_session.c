@@ -288,9 +288,22 @@ static void claw_memory_async_extract_task(void *arg)
         }
 
         err = claw_memory_auto_extract_prepare_with_runtime(s_async_extract.runtime,
+                                                            job->session_id,
                                                             job->user_text,
                                                             &message_intent,
                                                             &llm_text);
+        if (err == ESP_OK) {
+            char *summary_list = NULL;
+            if (claw_memory_auto_extract_apply_result(llm_text, message_intent,
+                                                      &summary_list) != ESP_OK) {
+                free(llm_text);
+                llm_text = NULL;
+                err = ESP_FAIL;
+            } else {
+                free(llm_text);
+                llm_text = summary_list;
+            }
+        }
 
         if (s_async_extract.lock && xSemaphoreTake(s_async_extract.lock, portMAX_DELAY) == pdTRUE) {
             if (job->llm_text) {
@@ -366,21 +379,15 @@ static char *claw_memory_async_extract_take_summary_list(const claw_core_request
                 free(llm_text);
                 return NULL;
             }
-            if (claw_memory_auto_extract_apply_result(llm_text,
-                                                      message_intent,
-                                                      &summary_list) != ESP_OK) {
-                free(llm_text);
-                free(summary_list);
-                return NULL;
-            }
-            free(llm_text);
-            return summary_list;
+            return llm_text;
         }
 
         done_sem = job->done_sem;
         xSemaphoreGive(s_async_extract.lock);
         ESP_LOGI(TAG, "stage note provider waiting request=%" PRIu32, request->request_id);
-        if (!done_sem || xSemaphoreTake(done_sem, portMAX_DELAY) != pdTRUE) {
+        if (!done_sem || xSemaphoreTake(done_sem, 0) != pdTRUE) {
+            /* Extraction is deliberately best-effort: never delay the main
+             * interactive response for a background memory LLM request. */
             return NULL;
         }
     }

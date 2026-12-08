@@ -541,6 +541,55 @@ claw_core_handle_t app_claw_get_core(void)
 }
 
 #if CONFIG_APP_CLAW_CAP_MEMORY
+typedef struct {
+    char *session_id;
+    char *text;
+} app_claw_title_job_t;
+
+static volatile int s_title_jobs;
+
+static void app_claw_title_task(void *arg)
+{
+    app_claw_title_job_t *job = arg;
+    claw_core_handle_t core = claw_agent_mgr_get_root_core();
+    char title[CLAW_SESSION_TITLE_SIZE];
+
+    if (core && job && job->session_id && job->text) {
+        if (claw_core_generate_session_title(core, job->session_id, job->text,
+                                             title, sizeof(title)) == ESP_OK) {
+            (void)claw_session_mgr_catalog_set_generated_title(job->session_id, title);
+        }
+    }
+    free(job ? job->session_id : NULL);
+    free(job ? job->text : NULL);
+    free(job);
+    __atomic_sub_fetch(&s_title_jobs, 1, __ATOMIC_RELAXED);
+    vTaskDelete(NULL);
+}
+
+static void app_claw_queue_title_job(const char *session_id, const char *text)
+{
+    app_claw_title_job_t *job;
+    if (!session_id || !text || s_title_jobs >= 1) return;
+    job = calloc(1, sizeof(*job));
+    if (!job) return;
+    job->session_id = strdup(session_id);
+    job->text = strdup(text);
+    if (!job->session_id || !job->text) {
+        free(job->session_id);
+        free(job->text);
+        free(job);
+        return;
+    }
+    __atomic_add_fetch(&s_title_jobs, 1, __ATOMIC_RELAXED);
+    if (xTaskCreate(app_claw_title_task, "title_gen", 6144, job, 2, NULL) != pdPASS) {
+        __atomic_sub_fetch(&s_title_jobs, 1, __ATOMIC_RELAXED);
+        free(job->session_id);
+        free(job->text);
+        free(job);
+    }
+}
+
 static esp_err_t app_claw_persist_context(const claw_core_context_persist_batch_t *batch, void *ctx)
 {
     esp_err_t err = claw_memory_persist_context_callback(batch, ctx);
@@ -563,19 +612,7 @@ static esp_err_t app_claw_persist_context(const claw_core_context_persist_batch_
             }
         }
         if (title_text && title_text[0] && claw_session_mgr_catalog_claim_title(batch->session_id)) {
-            claw_core_handle_t core = claw_agent_mgr_get_root_core();
-            char title[CLAW_SESSION_TITLE_SIZE];
-            claw_session_info_t seed_info;
-            const char *seed = title_text;
-            if (claw_session_mgr_catalog_get_by_session_id(batch->session_id,
-                                                            &seed_info) == ESP_OK &&
-                    seed_info.title[0]) {
-                seed = seed_info.title;
-            }
-            if (core && claw_core_generate_session_title(core, seed, title,
-                                                         sizeof(title)) == ESP_OK) {
-                (void)claw_session_mgr_catalog_set_generated_title(batch->session_id, title);
-            }
+            app_claw_queue_title_job(batch->session_id, title_text);
         }
     }
 #endif
@@ -686,7 +723,9 @@ static esp_err_t init_memory(const app_claw_config_t *config, const app_claw_sto
             .image_remote_url_only = app_claw_bool_is_true(config->llm_image_remote_url_only),
         },
 #if CONFIG_APP_CLAW_MEMORY_MODE_FULL
-        .enable_async_extract_stage_note = true,
+        .enable_async_extract_stage_note = config->memory_mode[0] == '\0' ||
+                                           (strcmp(config->memory_mode, "off") != 0 &&
+                                            strcmp(config->memory_mode, "manual") != 0),
 #else
         .enable_async_extract_stage_note = false,
 #endif
