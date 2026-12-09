@@ -501,8 +501,12 @@ static cJSON *build_system_partition(const status_snapshot_t *snapshot)
     json_add_u64(system, "size_bytes", size, size_found);
     json_add_u64(system, "used_bytes", used, used_available);
     json_add_u64(system, "free_bytes", size >= used ? size - used : 0, used_available);
-    if (used_available) json_add_usage(system, "used_percent", "status", used, size);
-    else json_add_usage(system, "used_percent", "status", 0, 0);
+    /* A baked, read-only filesystem is not a runtime capacity warning. */
+    cJSON_AddBoolToObject(system, "read_only", true);
+    json_add_u64(system, "volume_total_bytes", snapshot->system_volume_total, used_available);
+    json_add_u64(system, "volume_free_bytes", snapshot->system_volume_free, used_available);
+    json_add_usage(system, "used_percent", NULL, used, used_available ? size : 0);
+    cJSON_AddNullToObject(system, "status");
     return system;
 }
 
@@ -527,6 +531,20 @@ static cJSON *build_filesystem(const status_snapshot_t *snapshot)
     return filesystem;
 }
 
+/* Add entry counts without inventing NVS byte usage or counting the
+ * reserved entries as available storage. The existing byte fields stay null. */
+static void add_nvs_usage(cJSON *item, const status_nvs_usage_t *usage)
+{
+    cJSON *nvs = cJSON_CreateObject();
+    if (!nvs) return;
+    json_add_u64(nvs, "used_entries", usage->used_entries, usage->valid);
+    json_add_u64(nvs, "available_entries", usage->available_entries, usage->valid);
+    json_add_u64(nvs, "total_entries", usage->total_entries, usage->valid);
+    json_add_usage(nvs, "used_percent", NULL, usage->used_entries,
+                   usage->valid ? usage->total_entries : 0);
+    cJSON_AddItemToObject(item, "nvs", nvs);
+}
+
 static cJSON *build_partitions(const status_snapshot_t *snapshot)
 {
     cJSON *partitions = cJSON_CreateArray();
@@ -545,9 +563,46 @@ static cJSON *build_partitions(const status_snapshot_t *snapshot)
         json_add_u64(item, "free_bytes",
                      source->size > source->used ? source->size - source->used : 0,
                      source->used_available);
-        if (source->used_available) json_add_usage(item, "used_percent", "status",
-                                                   source->used, source->size);
-        else json_add_usage(item, "used_percent", "status", 0, 0);
+        bool is_system = source->type == ESP_PARTITION_TYPE_DATA &&
+                         strcmp(source->label, "system") == 0;
+        json_add_usage(item, "used_percent", is_system ? NULL : "status",
+                       source->used, source->used_available ? source->size : 0);
+        if (is_system) {
+            cJSON_AddNullToObject(item, "status");
+            cJSON_AddBoolToObject(item, "read_only", true);
+            json_add_u64(item, "volume_total_bytes", snapshot->system_volume_total,
+                         source->used_available && snapshot->system_volume_available);
+            json_add_u64(item, "volume_free_bytes", snapshot->system_volume_free,
+                         source->used_available && snapshot->system_volume_available);
+        } else if (source->type == ESP_PARTITION_TYPE_DATA &&
+                   strcmp(source->label, "storage") == 0 &&
+                   source->used_available && snapshot->storage_available) {
+            json_add_u64(item, "volume_total_bytes", snapshot->storage_total, true);
+            json_add_u64(item, "volume_free_bytes", snapshot->storage_free, true);
+        }
+        if (source->type == ESP_PARTITION_TYPE_APP) {
+            bool active = snapshot->app_partition_available &&
+                          strcmp(source->label, snapshot->app_partition_label) == 0;
+            bool alternate = snapshot->alternate_ota.label[0] &&
+                             strcmp(source->label, snapshot->alternate_ota.label) == 0;
+            bool checked = active ? snapshot->firmware_image_checked :
+                           alternate && snapshot->alternate_ota.checked;
+            bool verified = active ? snapshot->firmware_image_available :
+                            alternate && snapshot->alternate_ota.verified;
+            json_add_bool_or_null(item, "active", active, snapshot->app_partition_available);
+            json_add_bool_or_null(item, "image_verified", verified, checked);
+            json_add_string_or_null(item, "image_version",
+                                    active ? snapshot->firmware_image_version :
+                                    alternate ? snapshot->alternate_ota.version : NULL);
+        } else if (source->type == ESP_PARTITION_TYPE_DATA) {
+            if (source->subtype == ESP_PARTITION_SUBTYPE_DATA_NVS &&
+                strcmp(source->label, "nvs") == 0) {
+                add_nvs_usage(item, &snapshot->nvs);
+            } else if (source->subtype == ESP_PARTITION_SUBTYPE_DATA_OTA ||
+                       source->subtype == ESP_PARTITION_SUBTYPE_DATA_PHY) {
+                cJSON_AddBoolToObject(item, "reserved", true);
+            }
+        }
         cJSON_AddStringToObject(item, "kind", partition_kind_name(source->type, source->subtype));
         cJSON_AddItemToArray(partitions, item);
     }

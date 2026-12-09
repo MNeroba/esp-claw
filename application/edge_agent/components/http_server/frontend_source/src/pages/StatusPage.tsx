@@ -364,10 +364,6 @@ export const StatusPage: Component<{ onRestartRequest: () => void }> = (props) =
         }),
       );
     }
-    const system = storage()?.system_partition;
-    if (system?.status === 'warning') {
-      list.push(tf('statusWarningSystemPartition', { percent: formatPercent(system.used_percent) }));
-    }
     if (llm()?.last_request_status === 'error') {
       list.push(tr('statusWarningLlm'));
     }

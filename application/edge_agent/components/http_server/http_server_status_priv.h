@@ -29,6 +29,9 @@ extern "C" {
 /* Partitions enumerated into the JSON array. The 16 MB table has 7 entries. */
 #define STATUS_PARTITION_MAX 16
 #define STATUS_PARTITION_LABEL_LEN 17
+#define STATUS_IMAGE_VERSION_LEN 33
+#define STATUS_ALT_IMAGE_DELAY_MS 10000U
+#define STATUS_NVS_SAMPLE_INTERVAL_MS 60000U
 
 /* Bounded task diagnostics (?tasks=1). Never allocated per request. */
 #define STATUS_TASK_MAX 64
@@ -73,6 +76,23 @@ typedef struct {
     uint8_t type;
     uint8_t subtype;
 } status_partition_t;
+
+/* A single alternate OTA slot on the dual-slot board. Its verified image
+ * metadata is cached for the current boot, not scanned on every refresh. */
+typedef struct {
+    char label[STATUS_PARTITION_LABEL_LEN];
+    char version[STATUS_IMAGE_VERSION_LEN];
+    uint32_t image_bytes;
+    bool checked;
+    bool verified;
+} status_ota_image_t;
+
+typedef struct {
+    uint32_t used_entries;
+    uint32_t available_entries;
+    uint32_t total_entries;
+    bool valid;
+} status_nvs_usage_t;
 
 typedef struct {
     char name[STATUS_TASK_NAME_LEN];
@@ -162,6 +182,10 @@ typedef struct {
     char app_partition_label[STATUS_PARTITION_LABEL_LEN];
     bool firmware_image_available;
     uint32_t firmware_image_bytes;
+    bool firmware_image_checked;
+    char firmware_image_version[STATUS_IMAGE_VERSION_LEN];
+    status_ota_image_t alternate_ota;
+    status_nvs_usage_t nvs;
 
     status_partition_t partitions[STATUS_PARTITION_MAX];
     size_t partition_count;

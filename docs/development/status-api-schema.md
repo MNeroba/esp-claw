@@ -181,16 +181,19 @@ and must not run on every sample.
     "used_bytes": 2273485,
     "free_bytes": 388915,
     "used_percent": 85.4,
-    "status": "warning"                // >= 80% warning, >= 92% critical
+    "status": null,                    // fixed read-only SYSTEM is not a runtime fill warning
+    "read_only": true,
+    "volume_total_bytes": 2600000,      // usable FATFS volume, not partition capacity
+    "volume_free_bytes": 326515
   },
   "filesystem": {
     "type": "FATFS",
     "path": "/fatfs",
     "mounted": true,
-    "total_bytes": 3145728,
+    "total_bytes": 3080192,
     "used_bytes": 300000,
-    "free_bytes": 2845728,
-    "used_percent": 9.5,               // NEW
+    "free_bytes": 2780192,
+    "used_percent": 9.7,               // NEW
     "status": "ok",                    // NEW
     "agent_memory_files_bytes": 12000,
     "conversation_history_bytes": 84000
@@ -198,14 +201,61 @@ and must not run on every sample.
   "partitions": [
     { "label": "nvs", "type": 1, "subtype": 2, "size_bytes": 24576,
       "used_bytes": null, "free_bytes": null, "used_percent": null, "status": null,
-      "kind": "data" }                 // kind: app | bootloader | partition_table | filesystem | data
-                                       // free_bytes = size - used, null when used is unknown
+      "kind": "data",
+      "nvs": { "used_entries": 400, "available_entries": 100,
+               "total_entries": 630, "used_percent": 63.5 } },
+    { "label": "otadata", "type": 1, "subtype": 0, "size_bytes": 8192,
+      "used_bytes": null, "free_bytes": null, "used_percent": null,
+      "status": null, "kind": "data", "reserved": true },
+    { "label": "ota_0", "type": 0, "subtype": 16, "kind": "app",
+      "size_bytes": 5242880, "used_bytes": 1720528, "free_bytes": 3522352,
+      "used_percent": 32.8, "status": "ok",
+      "active": true, "image_verified": true, "image_version": "v0.1.0-current" },
+    { "label": "ota_1", "type": 0, "subtype": 17, "kind": "app",
+      "size_bytes": 5242880, "used_bytes": 2741088, "free_bytes": 2501792,
+      "used_percent": 52.3, "status": "ok",
+      "active": false, "image_verified": true, "image_version": "v0.1.0-previous" },
+    { "label": "system", "kind": "filesystem", "size_bytes": 2662400,
+      "used_bytes": 2273485, "free_bytes": 388915, "used_percent": 85.4,
+      "status": null, "read_only": true,
+      "volume_total_bytes": 2600000, "volume_free_bytes": 326515 },
+    { "label": "storage", "kind": "filesystem", "size_bytes": 3145728,
+      "used_bytes": 300000, "free_bytes": 2845728, "used_percent": 9.5,
+      "status": "ok", "volume_total_bytes": 3080192, "volume_free_bytes": 2780192 }
   ]
 }
 ```
 
-`status` is `null` when the used size is unknown. Warning/critical thresholds:
-`>= 80 %` / `>= 92 %`.
+The figures above are illustrative. Existing byte fields remain compatible:
+`size_bytes` is physical partition size, `free_bytes = size_bytes - used_bytes`,
+and `used_percent` is based on the physical partition. For an app, free space is
+image headroom, not the number of erased bytes. For a FATFS row with
+`volume_total_bytes` and `volume_free_bytes`, use those fields for usable
+filesystem capacity and free space (the UI computes volume occupancy from
+them). These fields are reported only for measured volumes; the physical
+remainder must not be interpreted as writable filesystem space.
+
+`status` is `null` when the used size is unknown or the filesystem is fixed
+read-only SYSTEM. For other byte usage, warning/critical thresholds remain
+`>= 80 %` / `>= 92 %`. The UI uses a neutral read-only or reserved role instead
+of a capacity warning for SYSTEM, OTA metadata and PHY initialization data.
+
+Optional `nvs` on the default NVS partition reports SDK entry counts. Its
+percentage is used entries divided by total entries; available entries exclude
+the SDK's reserved space. Entries are not bytes or unique keys. All counts and
+the percentage are null if statistics are unavailable. The existing collector
+refreshes this cached observation at most once per 60 seconds.
+
+For app rows, `active` identifies the running partition (null if unknown).
+`image_verified` is true on a successful image-size verification, false on a
+failed attempt, and null before verification or for an unprobed slot.
+`image_version` is the bounded application descriptor version, or null if
+unavailable. The running image is probed once per boot as before. On the
+dual-slot board the next OTA partition is probed once, no earlier than 10 seconds
+after boot and when the sampled agent and LLM states are idle. A failed
+verification does not establish that the slot is erased, and a successful
+verification does not establish rollback eligibility. Results are cached until
+reboot; there is no repeated Flash image scan on status requests.
 
 ## network
 

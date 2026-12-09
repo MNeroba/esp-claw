@@ -11,6 +11,7 @@ import type { StatusLevel, StoragePartition, StorageStatus } from '../../api/cli
 import {
   difference,
   formatBytes,
+  formatCount,
   formatPercent,
   percentOf,
   placeholderValue,
@@ -20,12 +21,11 @@ import {
   levelTone,
   mountedLabel,
   mountedTone,
-  partitionWarning,
   percentLevel,
   usageTone,
-  USAGE_WARNING_PERCENT,
+  type Tone,
 } from '../../utils/status';
-import { Callout, InfoCard, InfoGrid, ProgressBar, StatusText } from './primitives';
+import { InfoCard, InfoGrid, ProgressBar, StatusText } from './primitives';
 
 const tr = (key: TKey) => t(key) as string;
 
@@ -36,36 +36,86 @@ const unknownCell = () => (
   </span>
 );
 
+/** Prefer entry counts for NVS and usable filesystem capacity for FATFS.
+ * Older firmware can still provide only the physical-partition ratio. */
 function partitionPercent(partition: StoragePartition): number | null {
+  if (partition.nvs) {
+    return partition.nvs.used_percent ??
+      percentOf(partition.nvs.used_entries, partition.nvs.total_entries);
+  }
+  if (partition.volume_total_bytes != null && partition.volume_free_bytes != null) {
+    return percentOf(
+      difference(partition.volume_total_bytes, partition.volume_free_bytes),
+      partition.volume_total_bytes,
+    );
+  }
   return partition.used_percent ?? percentOf(partition.used_bytes, partition.size_bytes);
 }
 
 function partitionFree(partition: StoragePartition): number | null {
-  if (partition.used_bytes == null || partition.size_bytes == null) return null;
-  return Math.max(0, partition.size_bytes - partition.used_bytes);
+  if (partition.nvs) return null;
+  return partition.volume_free_bytes ?? partition.free_bytes ??
+    difference(partition.size_bytes, partition.used_bytes);
 }
 
 function partitionLevel(partition: StoragePartition): StatusLevel | null {
-  return partition.status ?? percentLevel(partitionPercent(partition));
+  // Recalculate when the denominator differs from the legacy API ratio.
+  return percentLevel(partitionPercent(partition)) ?? partition.status ?? null;
 }
 
-function systemPartition(storage: StorageStatus | null | undefined): StoragePartition | null {
-  if (!storage) return null;
-  const usage = storage.system_partition;
-  if (usage && usage.used_percent != null) {
-    return {
-      label: usage.label ?? 'system',
-      size_bytes: usage.size_bytes ?? null,
-      used_bytes: usage.used_bytes ?? null,
-      used_percent: usage.used_percent,
-      status: usage.status ?? null,
-    };
+type PartitionRole =
+  | 'read_only' | 'reserved' | 'active' | 'inactive_verified'
+  | 'inactive_unverified' | 'inactive_unchecked' | 'unknown_app' | 'usage';
+
+function partitionRole(partition: StoragePartition, activeLabel?: string | null): PartitionRole {
+  if (partition.read_only === true || partition.label === 'system') return 'read_only';
+  if (partition.reserved === true || partition.label === 'otadata' ||
+      partition.label === 'phy_init') return 'reserved';
+  if (partition.kind === 'app' || partition.type === 0 || /^ota_\d+$/.test(partition.label)) {
+    const active = partition.active ?? (activeLabel ? partition.label === activeLabel : null);
+    if (active === true) return 'active';
+    if (active === null) return 'unknown_app';
+    if (partition.image_verified === true) return 'inactive_verified';
+    if (partition.image_verified === false) return 'inactive_unverified';
+    return 'inactive_unchecked';
   }
-  const row = (storage.partitions ?? []).find((partition) => partition.label === 'system');
-  return row ?? null;
+  return 'usage';
 }
 
-const StorageTable: Component<{ partitions: StoragePartition[] }> = (props) => (
+function partitionState(partition: StoragePartition, role: PartitionRole): { label: string; tone: Tone } | null {
+  switch (role) {
+    case 'read_only': return { label: tr('statusPartitionReadOnly'), tone: 'neutral' };
+    case 'reserved': return { label: tr('statusPartitionReserved'), tone: 'neutral' };
+    case 'active': return { label: tr('statusPartitionActive'), tone: 'good' };
+    case 'inactive_verified': return { label: tr('statusPartitionInactiveVerified'), tone: 'neutral' };
+    case 'inactive_unverified': return { label: tr('statusPartitionInactiveUnverified'), tone: 'muted' };
+    case 'inactive_unchecked': return { label: tr('statusPartitionInactiveUnchecked'), tone: 'muted' };
+    case 'unknown_app': return null;
+    default: {
+      const level = partitionLevel(partition);
+      return level === null ? null : { label: levelLabel(level), tone: levelTone(level) };
+    }
+  }
+}
+
+function partitionUsedText(partition: StoragePartition): string | null {
+  if (partition.nvs) {
+    const count = partition.nvs.used_entries;
+    return count == null ? null : tf('statusNvsEntryCount', { count: formatCount(count) });
+  }
+  return partition.used_bytes == null ? null : formatBytes(partition.used_bytes);
+}
+
+function partitionFreeText(partition: StoragePartition): string | null {
+  if (partition.nvs) {
+    const count = partition.nvs.available_entries;
+    return count == null ? null : tf('statusNvsEntryCount', { count: formatCount(count) });
+  }
+  const bytes = partitionFree(partition);
+  return bytes == null ? null : formatBytes(bytes);
+}
+
+const StorageTable: Component<{ partitions: StoragePartition[]; activeLabel?: string | null }> = (props) => (
   <div
     class="mt-3 overflow-x-auto rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)]"
     role="region"
@@ -103,7 +153,8 @@ const StorageTable: Component<{ partitions: StoragePartition[] }> = (props) => (
         <For each={props.partitions}>
           {(partition) => {
             const percent = () => partitionPercent(partition);
-            const level = () => partitionLevel(partition);
+            const role = () => partitionRole(partition, props.activeLabel);
+            const state = () => partitionState(partition, role());
             return (
               <tr class="border-t border-[var(--color-border-subtle)] align-middle">
                 <th
@@ -111,31 +162,46 @@ const StorageTable: Component<{ partitions: StoragePartition[] }> = (props) => (
                   class="sticky left-0 z-10 max-w-[9rem] break-words border-r border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-2.5 py-1.5 font-mono text-[0.76rem] font-normal sm:max-w-none sm:whitespace-nowrap"
                 >
                   {partition.label}
+                  <Show when={partition.image_version}>
+                    <span class="block max-w-[16rem] break-all whitespace-normal text-[0.68rem] text-[var(--color-text-secondary)]">
+                      {partition.image_version}
+                    </span>
+                  </Show>
+                  <Show when={partition.volume_total_bytes != null}>
+                    <span class="block whitespace-nowrap font-sans text-[0.68rem] text-[var(--color-text-secondary)]">
+                      {tf('statusVolumeCapacity', { size: formatBytes(partition.volume_total_bytes) })}
+                    </span>
+                  </Show>
+                  <Show when={partition.nvs?.total_entries != null}>
+                    <span class="block whitespace-nowrap font-sans text-[0.68rem] text-[var(--color-text-secondary)]">
+                      {tf('statusNvsCapacity', { count: formatCount(partition.nvs?.total_entries) })}
+                    </span>
+                  </Show>
                 </th>
                 <td class="whitespace-nowrap px-2.5 py-1.5 text-right tabular-nums">
                   {formatBytes(partition.size_bytes)}
                 </td>
                 <td class="whitespace-nowrap px-2.5 py-1.5 text-right tabular-nums">
-                  <Show when={partition.used_bytes !== null && partition.used_bytes !== undefined} fallback={unknownCell()}>
-                    {formatBytes(partition.used_bytes)}
+                  <Show when={partitionUsedText(partition)} fallback={unknownCell()}>
+                    {(value) => value()}
                   </Show>
                 </td>
                 <td class="whitespace-nowrap px-2.5 py-1.5 text-right tabular-nums">
-                  <Show when={partitionFree(partition) !== null} fallback={unknownCell()}>
-                    {formatBytes(partitionFree(partition))}
+                  <Show when={partitionFreeText(partition)} fallback={unknownCell()}>
+                    {(value) => value()}
                   </Show>
                 </td>
                 <td class="px-2.5 py-1.5">
                   <Show when={percent() !== null} fallback={unknownCell()}>
                     <div class="flex min-w-[7rem] items-center gap-2">
-                      <ProgressBar class="w-14" value={percent()} tone={usageTone(percent())} label={partition.label} />
+                      <ProgressBar class="w-14" value={percent()} tone={role() === 'usage' ? usageTone(percent()) : 'neutral'} label={partition.label} />
                       <span class="whitespace-nowrap tabular-nums">{formatPercent(percent())}</span>
                     </div>
                   </Show>
                 </td>
                 <td class="px-2.5 py-1.5">
-                  <Show when={level() !== null} fallback={unknownCell()}>
-                    <StatusText label={levelLabel(level())} tone={levelTone(level())} />
+                  <Show when={state()} fallback={unknownCell()}>
+                    {(value) => <StatusText label={value().label} tone={value().tone} />}
                   </Show>
                 </td>
               </tr>
@@ -152,25 +218,6 @@ export const StorageSection: Component<{ storage: () => StorageStatus | null | u
   const filesystemPercent = () =>
     filesystem()?.used_percent ?? percentOf(filesystem()?.used_bytes, filesystem()?.total_bytes);
   const partitions = () => props.storage()?.partitions ?? [];
-  const system = () => systemPartition(props.storage());
-  const systemPercent = () => {
-    const partition = system();
-    return partition ? partitionPercent(partition) : null;
-  };
-  const warning = () => {
-    const percent = systemPercent();
-    if (percent === null || percent < USAGE_WARNING_PERCENT) return null;
-    const partition = system();
-    if (!partition) return null;
-    return {
-      tone: percent >= 92 ? ('bad' as const) : ('warn' as const),
-      message: partitionWarning(
-        partition.label,
-        formatPercent(percent),
-        formatBytes(partitionFree(partition)),
-      ),
-    };
-  };
   const ota = () => props.storage()?.ota;
 
   return (
@@ -229,14 +276,6 @@ export const StorageSection: Component<{ storage: () => StorageStatus | null | u
         />
       </InfoGrid>
 
-      <Show when={warning()}>
-        {(callout) => (
-          <div class="mt-3">
-            <Callout tone={callout().tone}>{callout().message}</Callout>
-          </div>
-        )}
-      </Show>
-
       <h4 class="m-0 mt-3 text-[0.82rem] font-semibold text-[var(--color-text-primary)]">
         {tr('statusPartitions')}
       </h4>
@@ -244,7 +283,13 @@ export const StorageSection: Component<{ storage: () => StorageStatus | null | u
         when={partitions().length > 0}
         fallback={<p class="m-0 mt-1 text-[0.8rem] text-[var(--color-text-muted)]">{tr('statusPartitionsMissing')}</p>}
       >
-        <StorageTable partitions={partitions()} />
+        <StorageTable
+          partitions={partitions()}
+          activeLabel={ota()?.label ?? props.storage()?.app_partition_label}
+        />
+        <p class="m-0 mt-2 text-[0.72rem] leading-relaxed text-[var(--color-text-secondary)]">
+          {tr('statusPartitionUnitsHint')}
+        </p>
       </Show>
     </>
   );

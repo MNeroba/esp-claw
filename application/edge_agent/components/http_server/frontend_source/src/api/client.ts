@@ -200,6 +200,16 @@ export type PartitionUsage = {
   free_bytes?: number | null;
   used_percent?: number | null;
   status?: StatusLevel | null;
+  read_only?: boolean;
+  volume_total_bytes?: number | null;
+  volume_free_bytes?: number | null;
+};
+
+export type NvsPartitionUsage = {
+  used_entries?: number | null;
+  available_entries?: number | null;
+  total_entries?: number | null;
+  used_percent?: number | null;
 };
 
 export type StoragePartition = {
@@ -208,9 +218,19 @@ export type StoragePartition = {
   subtype?: number | null;
   size_bytes?: number | null;
   used_bytes?: number | null;
+  free_bytes?: number | null;
   used_percent?: number | null;
   status?: StatusLevel | null;
   kind?: 'app' | 'bootloader' | 'partition_table' | 'filesystem' | 'data' | null;
+  volume_total_bytes?: number | null;
+  volume_free_bytes?: number | null;
+  read_only?: boolean;
+  reserved?: boolean;
+  active?: boolean | null;
+  /** A cached image verification result, not a rollback guarantee. */
+  image_verified?: boolean | null;
+  image_version?: string | null;
+  nvs?: NvsPartitionUsage | null;
 };
 
 export type FilesystemStatus = {

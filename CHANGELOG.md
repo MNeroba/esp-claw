@@ -2,6 +2,29 @@
 
 ## 2026-12-09
 
+### Flash partition diagnostics
+
+* Report default NVS occupancy in entries (used, available and total), not
+  fabricated byte counts. Sample on the existing status collector at most
+  once per minute; return unknown values on SDK errors.
+* Distinguish the running app and the alternate OTA slot. Keep the existing
+  running-image verification and verify the alternate once per boot, after
+  10 seconds and while the sampled agent/LLM state is idle. Report verified
+  image size and bounded app version; verification is not a rollback guarantee.
+* Label read-only SYSTEM and reserved OTA metadata/PHY partitions instead of
+  alarming on fixed SYSTEM occupancy. Distinguish physical partition sizes
+  from usable FATFS totals/free space. Preserve the existing status API fields,
+  add optional metadata, and keep the new RU/EN presentation compatible with
+  legacy responses.
+* Host checks: exact collector functions with mocked SDK operations under
+  ASan/UBSan, and production partition presentation helpers with TypeScript
+  transpilation. No new task, polling endpoint, dependency or Flash write.
+* Source-only frontend change: the existing canonical gzip is unchanged.
+  Run the standard `pnpm typecheck` and `pnpm build` before rebuilding the
+  firmware. Full SDK build, real image-probe latency and device UI checks
+  remain pending in this environment.
+
+
 ### Web UI 2.2.1 build verification and N16R8 hardware validation
 
 * Root cause of the 128,704-byte growth: the ignored local `sdkconfig` had

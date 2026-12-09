@@ -19,6 +19,7 @@
 #include "claw_skill.h"
 #include "claw_version.h"
 #include "esp_app_format.h"
+#include "esp_app_desc.h"
 #include "esp_chip_info.h"
 #include "esp_flash.h"
 #include "esp_heap_caps.h"
@@ -32,6 +33,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
+#include "nvs.h"
 #include "apps/esp_sntp.h"
 #include "freertos/task.h"
 #include "soc/soc_caps.h"
@@ -97,6 +99,16 @@ static bool s_task_prev_valid;
 static bool s_image_probe_done;
 static bool s_image_size_available;
 static uint32_t s_image_size_bytes;
+static char s_image_version[STATUS_IMAGE_VERSION_LEN];
+
+/* The partition pointers are immutable for the lifetime of the running app.
+ * Only the existing collector task accesses these caches. */
+static bool s_alternate_selected;
+static const esp_partition_t *s_alternate_partition;
+static status_ota_image_t s_alternate_ota;
+static bool s_nvs_sampled;
+static uint64_t s_nvs_sample_ms;
+static status_nvs_usage_t s_nvs_usage;
 
 /* SNTP does not expose a last-sync timestamp. sntp_get_sync_status() also consumes
  * the COMPLETED flag (lwIP resets it on read), so the observation is latched in RAM. */
@@ -870,29 +882,120 @@ static void collect_time(status_snapshot_t *snapshot)
                             STATUS_TIME_SOURCE_RTC;
 }
 
-/* The running image size is verified once per boot and then cached. */
+/* Verify the image rather than treating an app header as proof of validity. */
+static bool probe_image_size(const esp_partition_t *partition, uint32_t *out_bytes)
+{
+    *out_bytes = 0;
+    if (!partition || partition->type != ESP_PARTITION_TYPE_APP) return false;
+    esp_partition_pos_t position = {
+        .offset = partition->address,
+        .size = partition->size,
+    };
+    esp_image_metadata_t metadata;
+    memset(&metadata, 0, sizeof(metadata));
+    if (esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &position, &metadata) != ESP_OK ||
+        metadata.image_len == 0 || metadata.image_len > partition->size) {
+        return false;
+    }
+    *out_bytes = metadata.image_len;
+    return true;
+}
+
+/* The descriptor is a fixed 32-byte field, not necessarily NUL-terminated.
+ * Keep version strings safe for the JSON report even for an unusual image. */
+static void copy_image_version(char out[STATUS_IMAGE_VERSION_LEN], const esp_app_desc_t *desc)
+{
+    out[0] = '\0';
+    if (!desc) return;
+    size_t len = strnlen(desc->version, sizeof(desc->version));
+    if (len >= STATUS_IMAGE_VERSION_LEN) len = STATUS_IMAGE_VERSION_LEN - 1;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char ch = (unsigned char)desc->version[i];
+        out[i] = ch >= 0x20 && ch <= 0x7e ? (char)ch : '?';
+    }
+    out[len] = '\0';
+}
+
+/* Preserve the existing once-per-boot check of the running image. */
 static void collect_running_image(status_snapshot_t *snapshot, const esp_partition_t *running)
 {
-    if (!s_image_probe_done) {
+    if (!s_image_probe_done && running && running->type == ESP_PARTITION_TYPE_APP) {
         s_image_probe_done = true;
-        if (running && running->type == ESP_PARTITION_TYPE_APP) {
-            esp_partition_pos_t position = {
-                .offset = running->address,
-                .size = running->size,
-            };
-            esp_image_metadata_t metadata;
-            memset(&metadata, 0, sizeof(metadata));
-            if (esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &position, &metadata) == ESP_OK &&
-                metadata.image_len > 0 && metadata.image_len <= running->size) {
-                s_image_size_bytes = metadata.image_len;
-                s_image_size_available = true;
-            } else {
-                ESP_LOGW(TAG, "Could not read the running firmware image size");
+        s_image_size_available = probe_image_size(running, &s_image_size_bytes);
+        copy_image_version(s_image_version, esp_app_get_description());
+        if (!s_image_size_available) {
+            ESP_LOGW(TAG, "Could not read the running firmware image size");
+        }
+    }
+    snapshot->firmware_image_checked = s_image_probe_done;
+    snapshot->firmware_image_available = s_image_size_available;
+    snapshot->firmware_image_bytes = s_image_size_bytes;
+    strlcpy(snapshot->firmware_image_version, s_image_version,
+            sizeof(snapshot->firmware_image_version));
+}
+
+/* Discover the alternate slot once, and verify it after startup while idle.
+ * A failed probe is "not verified", not proof that the slot is erased or that
+ * rollback is impossible. A future boot refreshes this cached observation. */
+static void collect_alternate_ota(status_snapshot_t *snapshot, const esp_partition_t *running)
+{
+    if (!s_alternate_selected && running) {
+        s_alternate_selected = true;
+        const esp_partition_t *alternate = esp_ota_get_next_update_partition(running);
+        if (alternate && alternate->type == ESP_PARTITION_TYPE_APP &&
+            alternate->address != running->address) {
+            s_alternate_partition = alternate;
+            strlcpy(s_alternate_ota.label, alternate->label, sizeof(s_alternate_ota.label));
+        }
+    }
+
+    bool agent_busy = snapshot->core_available &&
+                      (snapshot->core.phase != CLAW_CORE_AGENT_LOOP_PHASE_IDLE ||
+                       snapshot->core.queue_depth != 0);
+    bool llm_busy = (snapshot->llm_production_available &&
+                     snapshot->llm_production.last_status == CLAW_LLM_REQUEST_RUNNING) ||
+                    (snapshot->llm_diagnostic_available &&
+                     snapshot->llm_diagnostic.last_status == CLAW_LLM_REQUEST_RUNNING);
+    if (s_alternate_partition && !s_alternate_ota.checked && !agent_busy && !llm_busy &&
+        snapshot->captured_uptime_ms >= STATUS_ALT_IMAGE_DELAY_MS) {
+        s_alternate_ota.checked = true;
+        s_alternate_ota.verified = probe_image_size(s_alternate_partition,
+                                                   &s_alternate_ota.image_bytes);
+        if (s_alternate_ota.verified) {
+            esp_app_desc_t *desc = heap_caps_malloc_prefer(sizeof(*desc), 2,
+                                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+                                                           MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if (desc) {
+                if (esp_ota_get_partition_description(s_alternate_partition, desc) == ESP_OK) {
+                    copy_image_version(s_alternate_ota.version, desc);
+                }
+                free(desc);
             }
         }
     }
-    snapshot->firmware_image_available = s_image_size_available;
-    snapshot->firmware_image_bytes = s_image_size_bytes;
+    snapshot->alternate_ota = s_alternate_ota;
+}
+
+/* NVS counts entries (including entries consumed by blobs and namespaces),
+ * not bytes or keys. Available entries exclude the reserved NVS space. */
+static void collect_nvs_usage(status_snapshot_t *snapshot)
+{
+    uint64_t now = snapshot->captured_uptime_ms;
+    if (!s_nvs_sampled || now - s_nvs_sample_ms >= STATUS_NVS_SAMPLE_INTERVAL_MS) {
+        s_nvs_sampled = true;
+        s_nvs_sample_ms = now;
+        memset(&s_nvs_usage, 0, sizeof(s_nvs_usage));
+        nvs_stats_t stats = {0};
+        if (nvs_get_stats(NULL, &stats) == ESP_OK && stats.total_entries > 0 &&
+            stats.used_entries <= stats.total_entries &&
+            stats.available_entries <= stats.total_entries - stats.used_entries) {
+            s_nvs_usage.valid = true;
+            s_nvs_usage.used_entries = size_to_u32(stats.used_entries);
+            s_nvs_usage.available_entries = size_to_u32(stats.available_entries);
+            s_nvs_usage.total_entries = size_to_u32(stats.total_entries);
+        }
+    }
+    snapshot->nvs = s_nvs_usage;
 }
 
 static void collect_flash(status_snapshot_t *snapshot)
@@ -909,6 +1012,8 @@ static void collect_flash(status_snapshot_t *snapshot)
                 sizeof(snapshot->app_partition_label));
     }
     collect_running_image(snapshot, running);
+    collect_alternate_ota(snapshot, running);
+    collect_nvs_usage(snapshot);
 }
 
 static void collect_storage(status_snapshot_t *snapshot)
@@ -960,6 +1065,11 @@ static void collect_partitions(status_snapshot_t *snapshot)
             strcmp(partition->label, snapshot->app_partition_label) == 0) {
             entry->used_available = entry->size >= snapshot->firmware_image_bytes;
             entry->used = entry->used_available ? snapshot->firmware_image_bytes : 0;
+        } else if (partition->type == ESP_PARTITION_TYPE_APP &&
+                   snapshot->alternate_ota.verified &&
+                   strcmp(partition->label, snapshot->alternate_ota.label) == 0) {
+            entry->used_available = snapshot->alternate_ota.image_bytes <= entry->size;
+            entry->used = entry->used_available ? snapshot->alternate_ota.image_bytes : 0;
         } else if (strcmp(partition->label, "system") == 0) {
             if (snapshot->system_volume_available) {
                 uint64_t used = snapshot->system_volume_total - snapshot->system_volume_free;
