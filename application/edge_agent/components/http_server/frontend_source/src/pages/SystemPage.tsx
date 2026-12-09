@@ -5,6 +5,7 @@ import { createConfigTab } from '../state/configTab';
 import { TabShell } from '../components/layout/TabShell';
 import { InfoCard, InfoGrid } from '../components/status/primitives';
 import { RestartConfirmModal } from '../components/system/RestartConfirmModal';
+import { IndicatorSettings } from '../components/system/IndicatorSettings';
 import { Banner } from '../components/ui/Banner';
 import { Button } from '../components/ui/Button';
 import { StaticConfigBlock } from '../components/ui/ConfigBlocks';
@@ -14,16 +15,23 @@ import { SavePanel } from '../components/ui/SavePanel';
 import { formatText, formatUptime } from '../utils/format';
 
 export const SystemPage: Component<{ onRestartRequest: () => void }> = (props) => {
-  const tab = createConfigTab<{ time_timezone: string }>({
+  const tab = createConfigTab<{ time_timezone: string; led_indicator: string }>({
     tab: 'system',
-    groups: ['time'],
-    toForm: (config) => ({ time_timezone: config.time_timezone ?? '' }),
-    fromForm: (form) => ({ time_timezone: form.time_timezone.trim() }),
+    groups: ['time', 'indicator'],
+    toForm: (config) => ({
+      time_timezone: config.time_timezone ?? '',
+      led_indicator: config.led_indicator ?? '',
+    }),
+    fromForm: (form) => ({
+      time_timezone: form.time_timezone.trim(),
+      led_indicator: form.led_indicator,
+    }),
   });
   const [confirmOpen, setConfirmOpen] = createSignal(false);
   const device = () => appStatus()?.device;
   const handleSave = async () => {
-    if (await tab.save() && tab.restartRequired()) setConfirmOpen(true);
+    const timezoneChanged = tab.pendingPatch().time_timezone !== undefined;
+    if (await tab.save() && timezoneChanged && tab.restartRequired()) setConfirmOpen(true);
   };
 
   return (
@@ -43,6 +51,16 @@ export const SystemPage: Component<{ onRestartRequest: () => void }> = (props) =
           onInput={(event) => tab.setForm('time_timezone', event.currentTarget.value)}
         />
       </StaticConfigBlock>
+      <Show when={device()?.status_indicator?.supported === true}>
+        <StaticConfigBlock title={t('indicatorTitle')}>
+          <IndicatorSettings
+            value={tab.form.led_indicator}
+            status={device()?.status_indicator}
+            disabled={tab.loading() || tab.saving()}
+            onChange={(value) => tab.setForm('led_indicator', value)}
+          />
+        </StaticConfigBlock>
+      </Show>
       <StaticConfigBlock title={t('statusDevice')}>
         <InfoGrid>
           <InfoCard label={t('statusBoard')} value={formatText(device()?.board)} />
@@ -60,7 +78,7 @@ export const SystemPage: Component<{ onRestartRequest: () => void }> = (props) =
         restartRequired={tab.restartRequired()}
         onSave={() => void handleSave().catch(() => undefined)}
         onDiscard={tab.discard}
-        note={tab.dirty() ? t('restartHint') : undefined}
+        note={tab.pendingPatch().time_timezone !== undefined ? t('restartHint') : undefined}
       />
       <RestartConfirmModal
         open={confirmOpen()}

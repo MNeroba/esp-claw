@@ -53,11 +53,12 @@ export type AppConfig = {
   llm_visible_cap_groups: string;
   enabled_lua_modules: string;
   time_timezone: string;
+  led_indicator: string;
 };
 
 /** Server-side configuration groups (must stay in sync with
  * CONFIG_FIELDS in http_server_config_api.c). */
-export type ConfigGroup = 'wifi' | 'llm' | 'im' | 'search' | 'capabilities' | 'skills' | 'time' | 'memory';
+export type ConfigGroup = 'wifi' | 'llm' | 'im' | 'search' | 'capabilities' | 'skills' | 'time' | 'memory' | 'indicator';
 
 export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
   wifi: ['wifi_ssid', 'wifi_password', 'ap_ssid', 'ap_password', 'ap_behavior'],
@@ -106,6 +107,7 @@ export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
     'summary_budget',
   ],
   time: ['time_timezone'],
+  indicator: ['led_indicator'],
 };
 
 /** Sensitive NVS fields masked on GET (must stay in sync with
@@ -397,7 +399,17 @@ export type ServiceInfo = {
   status?: string | null;
 };
 
+export type IndicatorStatus = {
+  supported?: boolean;
+  owned?: boolean;
+  phase?: string | null;
+  result?: string | null;
+  /** Last successfully written, brightness-scaled RGB; null if unknown/released. */
+  rgb?: number | null;
+};
+
 export type DeviceStatus = {
+  status_indicator?: IndicatorStatus | null;
   board?: string | null;
   soc?: string | null;
   chip_revision?: number | null;

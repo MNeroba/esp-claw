@@ -85,6 +85,7 @@ static const config_field_def_t CONFIG_FIELDS[] = {
     CONFIG_FIELD("skills",       enabled_lua_modules),
 
     CONFIG_FIELD("time",         time_timezone),
+    CONFIG_FIELD("indicator",    led_indicator),
 };
 
 static const size_t CONFIG_FIELD_COUNT = sizeof(CONFIG_FIELDS) / sizeof(CONFIG_FIELDS[0]);
@@ -433,6 +434,14 @@ static esp_err_t config_post_handler(httpd_req_t *req)
             cJSON_Delete(root);
             free(config);
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "search_provider must be tavily or brave");
+        }
+        if (item && strcmp(field->name, "led_indicator") == 0) {
+            app_indicator_config_t parsed;
+            if (!cJSON_IsString(item) || !app_indicator_parse(item->valuestring, &parsed)) {
+                cJSON_Delete(root);
+                free(config);
+                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid LED indicator settings");
+            }
         }
         if (!cJSON_IsString(item)) {
             continue;

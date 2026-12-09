@@ -6,6 +6,7 @@
 #pragma once
 
 #include "app_claw.h"
+#include "app_indicator.h"
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -63,6 +64,7 @@ typedef struct {
     char llm_visible_cap_groups[APP_CONFIG_STR_LEN];
     char enabled_lua_modules[APP_CONFIG_STR_LEN];
     char time_timezone[APP_CONFIG_TIMEZONE_LEN];
+    char led_indicator[APP_INDICATOR_CONFIG_LEN];
 } app_config_t;
 
 esp_err_t app_config_init(void);

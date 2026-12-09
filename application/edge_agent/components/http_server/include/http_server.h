@@ -41,6 +41,9 @@ typedef struct {
     esp_err_t (*get_wifi_status)(http_server_wifi_status_t *status);
     esp_err_t (*restart_device)(void);
     esp_err_t (*get_storage_info)(uint64_t *total_bytes, uint64_t *free_bytes);
+    /* Optional board indicator, called only by the existing status collector. */
+    void (*update_indicator)(const char *settings, app_indicator_phase_t phase,
+                             uint64_t now_ms, app_indicator_status_t *out);
 } http_server_services_t;
 
 typedef struct {

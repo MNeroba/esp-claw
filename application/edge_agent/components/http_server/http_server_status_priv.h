@@ -162,6 +162,7 @@ typedef struct {
     char idf_version[32];
     char build_date[32];
     char reset_reason[24];
+    app_indicator_status_t indicator;
 
     bool system_time_valid;
     int64_t system_time_unix;

@@ -2,6 +2,19 @@
 
 ## 2026-12-09
 
+### Optional onboard RGB status indicator
+
+* Add a compact additive LED setting (default off) and bilingual System controls for
+  automatic/manual colours and brightness. Apply through the existing Status sampler;
+  indicator-only saves do not require a reboot. No new task, timer or polling endpoint.
+* Reuse the N16R8 WS2812 on GPIO38 and the existing hardware registry, so Lua and the
+  indicator cannot simultaneously own the driver. Clear and release on OFF; bound
+  retries and report actual successful writes or errors, not optimistic UI state.
+* Compile the production parser/controller against hardware fakes with ASan/UBSan;
+  verify the production TS codec with strict compilation and contract tests.
+  Full SDK/frontend builds, actual device UI and LED tests remain pending. The
+  canonical frontend gzip is intentionally unchanged; regenerate with pnpm build.
+
 ### Automation draft integration and upload safety
 
 * Route ordinary new reminders, agent tasks and monitoring through the bundled

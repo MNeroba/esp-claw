@@ -160,6 +160,15 @@ difference must be documented (see `docs/development/ram-psram-accounting.md`).
 when runtime statistics are unavailable. Detailed task collection is rate limited
 and must not run on every sample.
 
+## device.status_indicator (optional)
+
+N16R8 builds with the existing LED driver expose supported, owned, phase,
+result and rgb in the device object. phase is a sampled state (boot, offline,
+idle, context, llm, tool, error); result is off, ok, conflict, error,
+config_error or pending. rgb is the last successfully written, brightness-scaled
+0xRRGGBB integer, or null when the state is unknown or ownership was released.
+It is not a physical readback. See [status indicator](status-indicator.md).
+
 ## storage
 
 ```jsonc

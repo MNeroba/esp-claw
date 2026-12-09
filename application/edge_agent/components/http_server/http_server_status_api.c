@@ -249,6 +249,17 @@ static cJSON *build_device(const status_snapshot_t *snapshot)
                  snapshot->system_time_valid);
     cJSON_AddStringToObject(device, "ntp_status", ntp_status_name(snapshot));
     cJSON_AddItemToObject(device, "time", time_object);
+    if (snapshot->indicator.supported) {
+        cJSON *indicator = cJSON_CreateObject();
+        if (indicator) {
+            cJSON_AddBoolToObject(indicator, "supported", true);
+            cJSON_AddBoolToObject(indicator, "owned", snapshot->indicator.owned);
+            cJSON_AddStringToObject(indicator, "phase", app_indicator_phase_name(snapshot->indicator.phase));
+            cJSON_AddStringToObject(indicator, "result", app_indicator_result_name(snapshot->indicator.result));
+            json_add_u64(indicator, "rgb", snapshot->indicator.rgb, snapshot->indicator.rgb_known);
+            cJSON_AddItemToObject(device, "status_indicator", indicator);
+        }
+    }
     return device;
 }
 

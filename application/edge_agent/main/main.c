@@ -29,6 +29,7 @@
 #include "freertos/task.h"
 
 #include "app_config.h"
+#include "app_status_indicator.h"
 
 #define APP_ENABLE_MEM_LOG        (0)
 
@@ -99,6 +100,12 @@ static void on_wifi_state_changed(bool connected, void *user_ctx)
 static esp_err_t main_load_config(app_config_t *config)
 {
     return app_config_load(config);
+}
+
+static void main_update_indicator(const char *settings, app_indicator_phase_t phase,
+                                  uint64_t now_ms, app_indicator_status_t *out)
+{
+    app_status_indicator_update(s_hw_registry, settings, phase, now_ms, out);
 }
 
 static esp_err_t main_get_storage_info(uint64_t *total_bytes, uint64_t *free_bytes)
@@ -414,6 +421,10 @@ void app_main(void)
     ESP_ERROR_CHECK(claw_hw_registry_create(&s_hw_registry));
     ESP_ERROR_CHECK(app_claw_hw_bridge_init(s_hw_registry));
     ESP_ERROR_CHECK(esp_board_manager_init());
+    /* Optional LED feedback must never prevent the device from booting.
+     * The status collector becomes the sole caller after HTTP startup. */
+    app_indicator_status_t indicator_boot;
+    main_update_indicator(s_config->led_indicator, APP_INDICATOR_BOOT, 0, &indicator_boot);
     ESP_ERROR_CHECK(app_fs_init());
 
     /* Publish the resolved storage roots so any component can compose paths
@@ -437,6 +448,7 @@ void app_main(void)
             .get_wifi_status = main_get_wifi_status,
             .restart_device = main_restart_device,
             .get_storage_info = main_get_storage_info,
+            .update_indicator = main_update_indicator,
 
         },
     }));

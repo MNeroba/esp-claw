@@ -1090,6 +1090,42 @@ static void collect_partitions(status_snapshot_t *snapshot)
     if (it) esp_partition_iterator_release(it);
 }
 
+/* This uses the existing sampled state, not a separate polling task. Short
+ * phases between samples may be missed; the indicator is advisory only. */
+static app_indicator_phase_t indicator_phase(const status_snapshot_t *snapshot)
+{
+    if (!snapshot->core_available) return APP_INDICATOR_BOOT;
+    if (snapshot->wifi_available && !snapshot->wifi.wifi_connected) return APP_INDICATOR_OFFLINE;
+    switch (snapshot->core.phase) {
+    case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_LLM_HTTP:
+    case CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP:
+        return APP_INDICATOR_LLM;
+    case CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL:
+        return APP_INDICATOR_TOOL;
+    case CLAW_CORE_AGENT_LOOP_PHASE_IDLE:
+        if ((snapshot->llm_production_available &&
+             snapshot->llm_production.last_status == CLAW_LLM_REQUEST_RUNNING) ||
+            (snapshot->llm_diagnostic_available &&
+             snapshot->llm_diagnostic.last_status == CLAW_LLM_REQUEST_RUNNING)) {
+            return APP_INDICATOR_LLM;
+        }
+        if (snapshot->core.queue_depth) return APP_INDICATOR_CONTEXT;
+        return snapshot->core.last_run_failed ? APP_INDICATOR_ERROR : APP_INDICATOR_IDLE;
+    default:
+        return APP_INDICATOR_CONTEXT;
+    }
+}
+
+static void collect_indicator(status_snapshot_t *snapshot, const app_config_t *config)
+{
+    http_server_ctx_t *ctx = http_server_ctx();
+    if (ctx->services.update_indicator) {
+        ctx->services.update_indicator(snapshot->config_available && config ? config->led_indicator : NULL,
+                                       indicator_phase(snapshot), snapshot->captured_uptime_ms,
+                                       &snapshot->indicator);
+    }
+}
+
 static void collect_snapshot(status_snapshot_t *snapshot)
 {
     http_server_ctx_t *ctx = http_server_ctx();
@@ -1105,6 +1141,7 @@ static void collect_snapshot(status_snapshot_t *snapshot)
     collect_llm(snapshot, s_config);
     collect_core(snapshot);
     collect_device(snapshot);
+    collect_indicator(snapshot, s_config);
     collect_memory(snapshot);
     collect_time(snapshot);
 #if SOC_TEMP_SENSOR_SUPPORTED
