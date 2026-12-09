@@ -492,6 +492,16 @@ void claw_core_agent_loop_task(void *arg)
                                 strlen(llm_response.reasoning_content ?
                                        llm_response.reasoning_content : "") + 3) / 4);
             }
+            /* The completed request context is no longer needed after usage
+             * accounting. Release it before tools and persistence allocate
+             * their results; cached and runtime context own the next round. */
+            free(system_prompt);
+            free(tools_json);
+            cJSON_Delete(messages);
+            system_prompt = NULL;
+            tools_json = NULL;
+            messages = NULL;
+
             if (request.view.token_budget > 0) {
                 uint64_t used = (uint64_t)response.view.prompt_tokens +
                                 response.view.completion_tokens;

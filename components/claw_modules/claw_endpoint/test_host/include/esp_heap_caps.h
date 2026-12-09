@@ -1,6 +1,6 @@
 #pragma once
-/* Host shim for ESP-IDF heap capabilities. Values are simulated so that the
- * diagnostics code can be exercised without a device; they never allocate. */
+/* Host shim for ESP-IDF heap capabilities. Introspection values are simulated;
+ * allocations use the real host allocator so sanitizers can inspect them. */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -18,6 +18,7 @@ size_t heap_caps_get_minimum_free_size(uint32_t caps);
 size_t heap_caps_get_total_size(uint32_t caps);
 void *heap_caps_malloc(size_t size, uint32_t caps);
 void *heap_caps_calloc(size_t count, size_t size, uint32_t caps);
+void *heap_caps_realloc(void *ptr, size_t size, uint32_t caps);
 void heap_caps_free(void *ptr);
 
 /* Test hooks: set the simulated numbers and read the allocation counter. */

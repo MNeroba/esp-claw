@@ -296,8 +296,9 @@ esp_err_t cap_im_tg_api_send_markup(const char *chat_id,
                 cap_im_tg_add_markup(body, reply_markup_json);
             }
         }
-        last_err = cap_im_tg_send_json("sendMessage", body, NULL);
+        /* cJSON owns its text copy; release the source before serialization/TLS. */
         free(chunk);
+        last_err = cap_im_tg_send_json("sendMessage", body, NULL);
         if (last_err != ESP_OK) {
             ESP_LOGW(TAG, "sendMessage failed: %s", esp_err_to_name(last_err));
         }

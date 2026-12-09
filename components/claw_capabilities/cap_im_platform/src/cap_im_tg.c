@@ -867,13 +867,13 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
                               : (err == ESP_ERR_NOT_SUPPORTED || err == ESP_ERR_INVALID_ARG)
                                   ? "image_document_unsupported"
                               : NULL;
+            free(analysis);
             if (key) {
                 cap_im_tg_photo_send_error(chat_id, lang, key, NULL);
             } else {
                 cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_failed",
                                             esp_err_to_name(err));
             }
-            free(analysis);
             return true;
         }
 
@@ -895,6 +895,7 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
                         cap_im_tg_record_photo(saved_path, chat_id, message_id,
                                                session_id, file_id, file_unique_id,
                                                analysis, bytes);
+        free(analysis);
         esp_err_t published = cap_im_tg_publish_text(chat_id, sender_id, message_id, message);
         if (published != ESP_OK) {
             cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_failed",
@@ -906,7 +907,6 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
                      esp_err_to_name(published));
         }
         free(message);
-        free(analysis);
         return true;
     }
 

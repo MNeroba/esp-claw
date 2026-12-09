@@ -26,6 +26,7 @@ def main():
         MODULES / "claw_http/src/claw_http.c",
         HERE / "host_crypto.c",
         HERE / "host_platform.c",
+        MODULES / "claw_core/src/claw_paths.c",
         MODULES / "claw_core/src/llm/claw_llm_runtime.c",
         MODULES / "claw_core/src/llm/claw_llm_http_transport.c",
         MODULES / "claw_core/src/llm/media/claw_media_pipeline.c",
@@ -33,7 +34,7 @@ def main():
         args.cjson_dir / "cJSON.c",
     ]
     includes = [HERE / "include", args.cjson_dir]
-    includes += [MODULES / name / "include" for name in ("claw_endpoint", "claw_utils", "claw_http")]
+    includes += [MODULES / name / "include" for name in ("claw_endpoint", "claw_utils", "claw_http", "claw_core")]
     includes += [MODULES / "claw_core/src"]
     with tempfile.TemporaryDirectory(prefix="claw-endpoint-test-") as temporary:
         binary = Path(temporary) / "test_endpoint"

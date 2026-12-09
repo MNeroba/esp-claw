@@ -2,6 +2,23 @@
 
 ## 2026-12-09
 
+### Runtime memory allocation cleanup
+
+* Size retained Web Chat receipt text to its actual length while preserving
+  message limits, the 16-entry deduplication ring and retries after image cleanup.
+* Borrow the prepared image data URL during OpenAI-compatible media request
+  serialization, with explicit allocation-failure cleanup and unchanged payloads.
+* Transfer automation response ownership and release completed iteration context
+  and Telegram temporary buffers before subsequent processing.
+* Derive the relevant-memory output capacity from the existing eight-fact limit
+  and fact size: 2,065 bytes instead of 8,192, with unchanged selection and output.
+* Preserve storage formats, configuration, image/context limits and XIP settings.
+* Restore the existing endpoint host runner and add media serialization/ownership
+  regressions, including allocation failures. Host ASan/UBSan, frontend checks,
+  documentation checks and the ESP-IDF 5.5.3 N16R8 build pass. Firmware is
+  3,350,512 bytes (+416); frontend gzip remains 217,270 bytes.
+  Hardware measurements remain pending; see the runtime memory development notes.
+
 ### Web UI 2.2 navigation and settings
 
 * Group the sidebar into Agent, Device and Settings. Keep the existing route

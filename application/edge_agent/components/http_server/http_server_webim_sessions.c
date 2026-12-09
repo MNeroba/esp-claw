@@ -18,6 +18,7 @@
 
 #define SESSION_URI "/api/webim/sessions"
 #define WEBIM_MESSAGE_MAX 8192
+#define WEBIM_FILE_REFERENCE_PREFIX "\n/files"
 
 esp_err_t http_server_webim_error(httpd_req_t *req, esp_err_t err)
 {
@@ -239,12 +240,17 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
     const char *message_id = cJSON_GetStringValue(cJSON_GetObjectItem(body, "client_message_id"));
     const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(body, "text"));
     cJSON *files = cJSON_GetObjectItem(body, "files");
-    char *combined = calloc(1, WEBIM_MESSAGE_MAX + 1);
-    claw_session_info_t *info = calloc(1, sizeof(*info));
-    if (!combined || !info) err = ESP_ERR_NO_MEM;
+    char *combined = NULL;
+    claw_session_info_t *info = NULL;
+    size_t text_len = 0;
+    size_t combined_len = 0;
+    const size_t file_prefix_len = sizeof(WEBIM_FILE_REFERENCE_PREFIX) - 1;
     if (err == ESP_OK && (!id || strlen(id) != 32 || !message_id || !message_id[0] || strlen(message_id) > 64 || !text)) err = ESP_ERR_INVALID_ARG;
-    if (err == ESP_OK && strlen(text) > WEBIM_MESSAGE_MAX) err = ESP_ERR_INVALID_SIZE;
-    if (err == ESP_OK) strlcpy(combined, text, WEBIM_MESSAGE_MAX + 1);
+    if (err == ESP_OK) {
+        text_len = strlen(text);
+        if (text_len > WEBIM_MESSAGE_MAX) err = ESP_ERR_INVALID_SIZE;
+        else combined_len = text_len;
+    }
     if (err == ESP_OK && files && (!cJSON_IsArray(files) ||
             cJSON_GetArraySize(files) > (int)CLAW_WEB_IMAGE_MAX_COUNT)) err = ESP_ERR_INVALID_ARG;
     cJSON *file;
@@ -254,12 +260,36 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
         if (!claw_web_image_relative_path_valid(path) || !http_server_path_is_safe(path)) {
             err = ESP_ERR_INVALID_ARG; image_failed = true; break;
         }
-        /* Persist only a compact display reference, not the Vision payload. */
-        size_t used = strlen(combined);
-        int n = snprintf(combined + used, WEBIM_MESSAGE_MAX + 1 - used, "\n/files%s", path);
-        if (n < 0 || (size_t)n >= WEBIM_MESSAGE_MAX + 1 - used) err = ESP_ERR_INVALID_SIZE;
+        size_t path_len = strlen(path);
+        size_t remaining = WEBIM_MESSAGE_MAX - combined_len;
+        if (file_prefix_len > remaining || path_len > remaining - file_prefix_len) {
+            err = ESP_ERR_INVALID_SIZE;
+            break;
+        }
+        combined_len += file_prefix_len + path_len;
     }
-    if (err == ESP_OK && !combined[0]) err = ESP_ERR_INVALID_ARG;
+    if (err == ESP_OK && combined_len == 0) err = ESP_ERR_INVALID_ARG;
+    if (err == ESP_OK) {
+        /* Accepted receipts retain this allocation. Reserve only the text and
+         * compact display references, not the full message limit per receipt. */
+        combined = malloc(combined_len + 1);
+        info = calloc(1, sizeof(*info));
+        if (!combined || !info) err = ESP_ERR_NO_MEM;
+    }
+    if (err == ESP_OK) {
+        char *cursor = combined;
+        memcpy(cursor, text, text_len);
+        cursor += text_len;
+        cJSON_ArrayForEach(file, files) {
+            const char *path = cJSON_GetStringValue(file);
+            size_t path_len = strlen(path);
+            memcpy(cursor, WEBIM_FILE_REFERENCE_PREFIX, file_prefix_len);
+            cursor += file_prefix_len;
+            memcpy(cursor, path, path_len);
+            cursor += path_len;
+        }
+        *cursor = '\0';
+    }
     if (err == ESP_OK) err = claw_session_mgr_catalog_get(id, info);
     if (err == ESP_OK && !can_send(info)) err = ESP_ERR_NOT_SUPPORTED;
     http_server_ctx_t *ctx = http_server_ctx();

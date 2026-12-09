@@ -807,9 +807,9 @@ static void run_agent(const claw_automation_def_t *def,
     exec->completion_tokens += response.completion_tokens;
     exec->usage_estimated = exec->usage_estimated || response.usage_estimated;
     if (response.status == CLAW_CORE_RESPONSE_STATUS_OK && response.text) {
-        *out_result = strdup(response.text);
-        exec->state = *out_result ? CLAW_AUTOMATION_STATE_SUCCESS :
-                      CLAW_AUTOMATION_STATE_FAILED;
+        *out_result = response.text;
+        response.text = NULL;
+        exec->state = CLAW_AUTOMATION_STATE_SUCCESS;
     } else {
         exec->state = CLAW_AUTOMATION_STATE_FAILED;
         strlcpy(exec->error, response.error_message ? response.error_message :

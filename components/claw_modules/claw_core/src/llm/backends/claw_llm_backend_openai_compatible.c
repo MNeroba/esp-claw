@@ -642,6 +642,7 @@ static esp_err_t openai_compatible_infer_media(void *backend_ctx,
     cJSON *text_block = NULL;
     cJSON *image_block = NULL;
     cJSON *image_value = NULL;
+    cJSON *image_url = NULL;
     char *post_data = NULL;
     claw_llm_http_json_request_t http_request = {0};
     claw_llm_http_response_t http_response = {0};
@@ -686,41 +687,62 @@ static esp_err_t openai_compatible_infer_media(void *backend_ctx,
     image_value = cJSON_CreateObject();
     if (!body || !messages || !system_msg || !user_msg || !content ||
             !text_block || !image_block || !image_value) {
-        err = ESP_ERR_NO_MEM;
-        *out_error_message = dup_printf("Out of memory building media request");
-        goto cleanup;
+        goto build_failed;
     }
 
-    cJSON_AddStringToObject(body, "model", ctx->model);
     uint32_t max_tokens = ctx->max_tokens;
-    cJSON_AddNumberToObject(body, profile->max_tokens_field, max_tokens);
-    if (ctx->reasoning_effort && ctx->reasoning_effort[0]) {
-        cJSON_AddStringToObject(body, "reasoning_effort", ctx->reasoning_effort);
+    if (!cJSON_AddStringToObject(body, "model", ctx->model) ||
+            !cJSON_AddNumberToObject(body, profile->max_tokens_field, max_tokens)) {
+        goto build_failed;
+    }
+    if (ctx->reasoning_effort && ctx->reasoning_effort[0] &&
+            !cJSON_AddStringToObject(body, "reasoning_effort", ctx->reasoning_effort)) {
+        goto build_failed;
     }
 
-    cJSON_AddStringToObject(system_msg, "role", "system");
-    cJSON_AddStringToObject(system_msg, "content", request->system_prompt ? request->system_prompt : "");
-    cJSON_AddItemToArray(messages, system_msg);
+    if (!cJSON_AddStringToObject(system_msg, "role", "system") ||
+            !cJSON_AddStringToObject(system_msg, "content", request->system_prompt ? request->system_prompt : "") ||
+            !cJSON_AddItemToArray(messages, system_msg)) {
+        goto build_failed;
+    }
     system_msg = NULL;
 
-    cJSON_AddStringToObject(user_msg, "role", "user");
-    cJSON_AddStringToObject(text_block, "type", "text");
-    cJSON_AddStringToObject(text_block, "text", request->user_prompt);
-    cJSON_AddItemToArray(content, text_block);
+    if (!cJSON_AddStringToObject(user_msg, "role", "user") ||
+            !cJSON_AddStringToObject(text_block, "type", "text") ||
+            !cJSON_AddStringToObject(text_block, "text", request->user_prompt) ||
+            !cJSON_AddItemToArray(content, text_block)) {
+        goto build_failed;
+    }
     text_block = NULL;
 
-    cJSON_AddStringToObject(image_block, "type", "image_url");
-    cJSON_AddStringToObject(image_value, "url", prepared.payload);
-    cJSON_AddItemToObject(image_block, "image_url", image_value);
+    /* prepared owns the data URL through serialization; the JSON node only
+     * borrows it so building the body does not duplicate the Base64 payload. */
+    image_url = cJSON_CreateStringReference(prepared.payload);
+    if (!image_url || !cJSON_AddItemToObject(image_value, "url", image_url)) {
+        goto build_failed;
+    }
+    image_url = NULL;
+    if (!cJSON_AddStringToObject(image_block, "type", "image_url") ||
+            !cJSON_AddItemToObject(image_block, "image_url", image_value)) {
+        goto build_failed;
+    }
     image_value = NULL;
-    cJSON_AddItemToArray(content, image_block);
+    if (!cJSON_AddItemToArray(content, image_block)) {
+        goto build_failed;
+    }
     image_block = NULL;
 
-    cJSON_AddItemToObject(user_msg, "content", content);
+    if (!cJSON_AddItemToObject(user_msg, "content", content)) {
+        goto build_failed;
+    }
     content = NULL;
-    cJSON_AddItemToArray(messages, user_msg);
+    if (!cJSON_AddItemToArray(messages, user_msg)) {
+        goto build_failed;
+    }
     user_msg = NULL;
-    cJSON_AddItemToObject(body, "messages", messages);
+    if (!cJSON_AddItemToObject(body, "messages", messages)) {
+        goto build_failed;
+    }
     messages = NULL;
 
     post_data = cJSON_PrintUnformatted(body);
@@ -777,12 +799,16 @@ static esp_err_t openai_compatible_infer_media(void *backend_ctx,
     *out_text = response.text;
     response.text = NULL;
     err = ESP_OK;
+    goto cleanup;
+
+build_failed:
+    err = ESP_ERR_NO_MEM;
+    *out_error_message = dup_printf("Out of memory building media request");
 
 cleanup:
     free(post_data);
     claw_llm_http_response_free(&http_response);
     claw_llm_response_free(&response);
-    claw_media_prepared_free(&prepared);
     cJSON_Delete(body);
     cJSON_Delete(messages);
     cJSON_Delete(system_msg);
@@ -791,6 +817,8 @@ cleanup:
     cJSON_Delete(text_block);
     cJSON_Delete(image_block);
     cJSON_Delete(image_value);
+    cJSON_Delete(image_url);
+    claw_media_prepared_free(&prepared);
     return err;
 }
 

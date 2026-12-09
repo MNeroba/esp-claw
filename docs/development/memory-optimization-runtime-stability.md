@@ -575,3 +575,89 @@ After the final restart: Internal RAM free **174 403 B**, minimum **164 959 B**,
 largest **90 112 B**; PSRAM free **4 665 764 B**, minimum **4 543 056 B**,
 largest **4 587 520 B**; DATA free **2 666 496 B**. Production remains
 config A; B/C are experiment artifacts outside the repository.
+
+## 9. Allocation and lifetime cleanup (baseline `1a0fb8a`, 2026-12-09)
+
+This package removes redundant allocation capacity and short-lived copies. The
+earlier device measurements in this document belong to their stated revisions;
+they are not measurements of this package. The board was unavailable for this
+work, and no firmware, DATA, NVS or SYSTEM image was flashed.
+
+### Changes
+
+| Path | Change | Allocation effect |
+| --- | --- | --- |
+| Web Chat send receipts | Validate text and file-reference lengths before allocating the combined string; retain the exact allocation in the existing ring. | Sixteen 100-byte payloads retain 1,616 bytes instead of 131,088, excluding allocator metadata. |
+| OpenAI-compatible `infer_media()` | A cJSON string reference borrows the prepared data URL until serialization finishes. All JSON nodes are deleted before the prepared asset on every cleanup path. | One fewer Base64 string during serialization: approximately 341 KiB for a prepared 256 KiB image. |
+| Automation `run_agent()` | Transfer the received response text to the result and clear the old owner. | Removes one allocation and copy of the complete successful response. |
+| Agent loop | Free the completed request's messages, system prompt and tool schemas after usage accounting; clear all three pointers. | Releases the iteration context before tool execution and final persistence. |
+| Relevant-memory output | Derive capacity from the existing Top-8 count, 255-byte maximum fact content and line formatting. | 2,065 bytes instead of 8,192: 6,127 fewer bytes per allocation. |
+| Telegram send/photo handoff | Release the source text chunk after cJSON copies it; release photo analysis after the journal's final use and before handoff/error delivery. | Up to 4,097 bytes during text sending, or 8,192 bytes during the later photo-handoff phase. |
+
+These are requested allocation sizes or shorter lifetimes, not additive measured
+reductions in the whole-request peak. The existing allocator normally prefers
+PSRAM for these buffers and can fall back to internal memory. Image preparation,
+HTTP response parsing or another concurrent task may still set the overall peak.
+
+### Preserved behavior
+
+- Web Chat keeps the 8,192-byte combined text/reference limit and all 16 receipts.
+  Duplicate detection still precedes physical image validation, so an accepted
+  request can be retried after temporary uploads disappear. A rejected post does
+  not evict an existing receipt, and no new allocation is required to retain the
+  receipt after a successful post.
+- Media requests keep the same model, prompts, token limit, image bytes, session
+  headers and serialized field values. Direct Web Chat image attachment building
+  is unchanged; its prepared-asset lifetime differs from `infer_media()`.
+- The agent retains runtime messages and request-start context caches needed for
+  subsequent tool rounds. Existing failure/continue/final cleanup accepts the
+  cleared iteration pointers.
+- Memory ranking, byte/token limits, journal loading and user files are unchanged.
+  The new output capacity follows the existing fact-size and Top-K constants.
+- Telegram delivery, photo journaling and deletion conditions are unchanged.
+- Response-parser string transfers, general cJSON tree transfers, cold-data
+  placement, DNS task lifecycle, Lua argument sharing and display profiles are
+  separate follow-up candidates. In particular, transferring parsed Unicode
+  strings requires handling cJSON's excess capacity for `\uXXXX` input.
+
+### Validation
+
+Temporary host comparisons executed the actual production functions with mocked
+storage/network boundaries. Web Chat checks covered exact and over-limit payloads,
+image-only messages, receipt conflicts and retries, rejected posts and allocation
+failures. Sixteen `short` messages retained 96 bytes after the change, instead of
+the previous 131,088-byte capacity. Memory checks compared baseline/current output
+in 45 scenarios, including eight full 255-byte ASCII/RU facts. Automation checks
+covered 12 success, cancellation, timeout, failure and ownership scenarios.
+
+The repository's endpoint harness was updated for the current host dependencies
+and now includes media request ownership regressions. It compiles the real LLM
+backends and media pipeline:
+
+```bash
+python3 components/claw_modules/claw_endpoint/test_host/run_tests.py \
+  --cjson-dir "$IDF_PATH/components/json/cJSON"
+```
+
+The endpoint suite passed JSON body equivalence, all 42 pre-HTTP cJSON allocation
+failure positions, synthetic 128/256/512 KiB payloads without a full duplicate
+data URL allocation, and remote URLs. The large inputs use a PNG signature with
+padding to test encoding and serialization; no production image/provider request
+was made. ASan/UBSan passed. LeakSanitizer cannot run under the host's ptrace
+environment, so these runs used `ASAN_OPTIONS=detect_leaks=0`; the runner keeps its
+default sanitizer configuration. The receipt and automation harnesses separately
+asserted balanced tracked allocations. These checks do not test FreeRTOS
+contention, TLS behavior, or hardware timing.
+
+| Build/check | Result |
+| --- | --- |
+| ESP-IDF 5.5.3, regenerated `esp32_s3_n16r8` board configuration, `idf.py build` | PASS; application 3,350,512 bytes, +416 over baseline; 36% of the application partition remains free. |
+| Static memory sections | `.dram0.data` 27,580 bytes, `.dram0.bss` 46,496 bytes, `.ext_ram.bss` 25,544 bytes: all unchanged. |
+| Frontend `pnpm typecheck` and `pnpm build` | PASS; gzip unchanged at 217,270 bytes and verified byte-for-byte inside the firmware. |
+| Documentation alignment checker and `pnpm build` | PASS; the alignment checker ran through `node --import tsx` because the `tsx` CLI's IPC socket is restricted in this host. |
+| `git diff --check` | PASS. |
+
+Device validation remains open in `TODO.md`: compare minimum free heap and the
+largest free block during concurrent Web Chat/Telegram/automation activity,
+exercise multiple tool rounds and cancellation, and verify recovery from failed
+allocations with the same limits and configuration.

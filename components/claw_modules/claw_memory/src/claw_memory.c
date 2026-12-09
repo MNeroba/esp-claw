@@ -13,6 +13,13 @@
 
 #include "esp_log.h"
 
+#define CLAW_MEMORY_RELEVANT_MAX_ITEMS 8
+#define CLAW_MEMORY_RELEVANT_LINE_OVERHEAD (sizeof("- \n") - 1)
+/* Each fact contains at most sizeof(content) - 1 bytes, followed by a newline. */
+#define CLAW_MEMORY_RELEVANT_OUTPUT_SIZE \
+    (CLAW_MEMORY_RELEVANT_MAX_ITEMS * \
+     (sizeof(((claw_memory_item_t *)0)->content) - 1 + CLAW_MEMORY_RELEVANT_LINE_OVERHEAD) + 1)
+
 static const char *TAG = "claw_memory";
 
 claw_memory_state_t s_memory = {0};
@@ -892,21 +899,22 @@ static void claw_memory_topk_insert(claw_memory_ranked_t *top, size_t *count,
 {
     size_t pos = 0;
     while (pos < *count && top[pos].score >= score) pos++;
-    if (pos >= 8) return;
-    size_t move = *count < 8 ? *count : 7;
+    if (pos >= CLAW_MEMORY_RELEVANT_MAX_ITEMS) return;
+    size_t move = *count < CLAW_MEMORY_RELEVANT_MAX_ITEMS ?
+                  *count : CLAW_MEMORY_RELEVANT_MAX_ITEMS - 1;
     while (move > pos) { top[move] = top[move - 1]; move--; }
     top[pos] = (claw_memory_ranked_t){ item, score };
-    if (*count < 8) (*count)++;
+    if (*count < CLAW_MEMORY_RELEVANT_MAX_ITEMS) (*count)++;
 }
 
 static char *claw_memory_relevant_context(const char *query)
 {
     claw_memory_item_list_t items = {0};
-    claw_memory_ranked_t top[8];
+    claw_memory_ranked_t top[CLAW_MEMORY_RELEVANT_MAX_ITEMS];
     size_t count = 0, used = 0, selected = 0;
     char lowered_query[512];
     char normalized_query[512];
-    char *out = calloc(1, 8192);
+    char *out = calloc(1, CLAW_MEMORY_RELEVANT_OUTPUT_SIZE);
 
     if (!out) return NULL;
     claw_memory_lower_utf8(query, lowered_query, sizeof(lowered_query));
@@ -925,12 +933,13 @@ static char *claw_memory_relevant_context(const char *query)
             claw_memory_topk_insert(top, &count, &items.items[i], score);
         }
     }
-    for (size_t i = 0; i < count && selected < 8; i++) {
+    for (size_t i = 0; i < count && selected < CLAW_MEMORY_RELEVANT_MAX_ITEMS; i++) {
         size_t len = strlen(top[i].item->content);
-        if (used + len + 3 > 6144) break;
-        if ((used + len + 3) / 4 > 1536) break;
-        int n = snprintf(out + used, 8192 - used, "- %s\n", top[i].item->content);
-        if (n < 0 || (size_t)n >= 8192 - used) break;
+        if (used + len + CLAW_MEMORY_RELEVANT_LINE_OVERHEAD > 6144) break;
+        if ((used + len + CLAW_MEMORY_RELEVANT_LINE_OVERHEAD) / 4 > 1536) break;
+        int n = snprintf(out + used, CLAW_MEMORY_RELEVANT_OUTPUT_SIZE - used,
+                         "- %s\n", top[i].item->content);
+        if (n < 0 || (size_t)n >= CLAW_MEMORY_RELEVANT_OUTPUT_SIZE - used) break;
         used += (size_t)n;
         selected++;
     }

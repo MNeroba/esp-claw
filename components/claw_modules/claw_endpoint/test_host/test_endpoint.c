@@ -10,6 +10,7 @@
 #include "claw_http.h"
 #include "llm/claw_llm_runtime.h"
 #include "llm/claw_llm_http_transport.h"
+#include "llm/claw_llm_reservation.h"
 #include "llm/media/claw_media_pipeline.h"
 
 static int64_t now_ms;
@@ -23,6 +24,10 @@ static bool redirect_once, redirect_always, stall_retry_read;
 static unsigned first_attempt_ms;
 static const char *reply;
 static char last_url[256], last_auth[128], last_key[128], last_version[64];
+static bool capture_body;
+static char *last_body;
+static size_t json_allocations, json_fail_at, json_request_allocations;
+static size_t image_string_allocation_size, image_string_allocations;
 static enum { NORMAL, STALL_OPEN, STALL_WRITE, STALL_HEADERS, STALL_READ } stall;
 
 struct mock_http_client {
@@ -32,7 +37,17 @@ struct mock_http_client {
     size_t read;
     int status;
     int timeout;
+    char *body;
+    size_t body_size, body_written;
 };
+
+static void *json_test_allocate(size_t size)
+{
+    json_allocations++;
+    if (size == image_string_allocation_size) image_string_allocations++;
+    if (json_fail_at && json_allocations == json_fail_at) return NULL;
+    return malloc(size);
+}
 
 int64_t esp_timer_get_time(void) { return now_ms * 1000; }
 const char *esp_err_to_name(esp_err_t err) { return "mock-error"; }
@@ -58,6 +73,10 @@ esp_err_t esp_http_client_cleanup(esp_http_client_handle_t client)
     strlcpy(last_auth, client->auth, sizeof(last_auth));
     strlcpy(last_key, client->key, sizeof(last_key));
     strlcpy(last_version, client->version, sizeof(last_version));
+    if (client->body) {
+        free(last_body);
+        last_body = client->body;
+    }
     free(client->url);
     free(client);
     return ESP_OK;
@@ -79,6 +98,15 @@ esp_err_t esp_http_client_set_header(esp_http_client_handle_t c, const char *nam
 esp_err_t esp_http_client_open(esp_http_client_handle_t c, int size)
 {
     if (stall == STALL_OPEN) return ESP_ERR_HTTP_EAGAIN;
+    json_request_allocations = json_allocations;
+    if (capture_body) {
+        assert(size >= 0);
+        free(c->body);
+        c->body_size = (size_t)size;
+        c->body_written = 0;
+        c->body = calloc(1, c->body_size + 1);
+        assert(c->body);
+    }
     http_attempts++;
     if (http_attempts == 1) vTaskDelay(first_attempt_ms);
     c->status = reject_always || (reject_once && http_attempts == 1) ? 401 : 200;
@@ -97,7 +125,13 @@ esp_err_t esp_http_client_close(esp_http_client_handle_t c)
 }
 int esp_http_client_write(esp_http_client_handle_t c, const char *data, int size)
 {
-    return stall == STALL_WRITE ? 0 : (size > 13 ? 13 : size);
+    int written = stall == STALL_WRITE ? 0 : (size > 13 ? 13 : size);
+    if (c->body) {
+        assert(written >= 0 && c->body_written + (size_t)written <= c->body_size);
+        memcpy(c->body + c->body_written, data, (size_t)written);
+        c->body_written += (size_t)written;
+    }
+    return written;
 }
 int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c)
 {
@@ -164,6 +198,12 @@ static void reset(void)
     stall = NORMAL;
     reply = "{\"ok\":true}";
     last_url[0] = last_auth[0] = last_key[0] = last_version[0] = 0;
+    capture_body = false;
+    free(last_body);
+    last_body = NULL;
+    json_allocations = json_fail_at = json_request_allocations = 0;
+    image_string_allocation_size = image_string_allocations = 0;
+    assert(!claw_llm_heavy_owned_by_current_task());
 }
 static claw_endpoint_handle_t dynamic_endpoint(void)
 {
@@ -400,6 +440,106 @@ static void test_media_pipeline(void)
     free(error);
 }
 
+/* Exercise the actual runtime/backend: the prepared image must survive JSON
+ * serialization, all body fields must remain intact, and every failed cJSON
+ * allocation before HTTP must clean up rather than send a partial request. */
+static void test_media_request_ownership(void)
+{
+    claw_llm_runtime_config_t config = {
+        .backend_type = "openai_compatible", .endpoint_provider = "test-dynamic",
+        .model = "test", .timeout_ms = 100, .max_tokens = 512,
+        .reasoning_effort = "low", .supports_vision = true,
+        .image_max_bytes = 512 * 1024,
+    };
+    claw_llm_runtime_t *runtime = NULL;
+    char *error = NULL;
+    assert(claw_llm_runtime_init(&runtime, &config, &error) == ESP_OK);
+    claw_media_asset_t asset = {
+        .kind = CLAW_MEDIA_ASSET_KIND_INLINE_BYTES, .bytes = TEST_PNG,
+        .byte_count = sizeof(TEST_PNG), .mime_type = "image/png",
+    };
+    claw_llm_media_request_t request = {
+        .system_prompt = "System", .user_prompt = "Describe the image",
+        .session_id = "test-vision", .media = &asset, .media_count = 1,
+    };
+    const char *expected = "{\"model\":\"test\",\"max_tokens\":512,\"reasoning_effort\":\"low\","
+        "\"messages\":[{\"role\":\"system\",\"content\":\"System\"},"
+        "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Describe the image\"},"
+        "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgo=\"}}]}]}";
+    const char *success_reply = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"hello\"}}]}";
+    cJSON_Hooks hooks = {.malloc_fn = json_test_allocate, .free_fn = free};
+    char *text = NULL;
+
+    reset(); capture_body = true; reply = success_reply;
+    cJSON_InitHooks(&hooks);
+    assert(claw_llm_runtime_infer_media(runtime, &request, &text, &error) == ESP_OK);
+    size_t request_allocations = json_request_allocations;
+    cJSON_InitHooks(NULL);
+    assert(request_allocations > 0);
+    assert(text && !strcmp(text, "hello") && !error);
+    assert(last_body && !strcmp(last_body, expected));
+    free(text); text = NULL;
+
+    for (size_t fail_at = 1; fail_at <= request_allocations; fail_at++) {
+        reset(); reply = success_reply; json_fail_at = fail_at;
+        cJSON_InitHooks(&hooks);
+        esp_err_t err = claw_llm_runtime_infer_media(runtime, &request, &text, &error);
+        cJSON_InitHooks(NULL);
+        assert(err == ESP_ERR_NO_MEM && !text && error);
+        assert(http_attempts == 0);
+        assert(!claw_llm_heavy_owned_by_current_task());
+        free(error); error = NULL;
+    }
+
+    /* Keep the same payload at production-sized inputs, with no cJSON-owned
+     * allocation duplicating the full data URL. These are host scenarios,
+     * not device peak-memory or latency measurements. */
+    const size_t sizes[] = {128 * 1024, 256 * 1024, 512 * 1024};
+    const char *prefix = "data:image/png;base64,";
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        uint8_t *bytes = calloc(1, sizes[i]);
+        assert(bytes);
+        memcpy(bytes, TEST_PNG, sizeof(TEST_PNG));
+        asset.bytes = bytes;
+        asset.byte_count = sizes[i];
+        size_t encoded = ((sizes[i] + 2) / 3) * 4;
+        size_t padding = (3 - sizes[i] % 3) % 3;
+        reset(); capture_body = true; reply = success_reply;
+        image_string_allocation_size = strlen(prefix) + encoded + 1;
+        cJSON_InitHooks(&hooks);
+        assert(claw_llm_runtime_infer_media(runtime, &request, &text, &error) == ESP_OK);
+        cJSON_InitHooks(NULL);
+        assert(!image_string_allocations);
+        assert(text && !strcmp(text, "hello") && !error);
+        cJSON *body = cJSON_Parse(last_body);
+        assert(body);
+        cJSON *messages = cJSON_GetObjectItem(body, "messages");
+        cJSON *content = cJSON_GetObjectItem(cJSON_GetArrayItem(messages, 1), "content");
+        cJSON *image = cJSON_GetObjectItem(cJSON_GetArrayItem(content, 1), "image_url");
+        const char *url = cJSON_GetStringValue(cJSON_GetObjectItem(image, "url"));
+        assert(url && strlen(url) == strlen(prefix) + encoded);
+        assert(!strncmp(url, prefix, strlen(prefix)));
+        const char *data = url + strlen(prefix);
+        assert(!strncmp(data, "iVBORw0KGgoA", 12));
+        for (size_t j = 12; j < encoded - padding; j++) assert(data[j] == 'A');
+        for (size_t j = encoded - padding; j < encoded; j++) assert(data[j] == '=');
+        cJSON_Delete(body);
+        free(bytes); free(text); text = NULL;
+    }
+
+    reset(); capture_body = true; reply = success_reply;
+    asset = (claw_media_asset_t){.kind = CLAW_MEDIA_ASSET_KIND_REMOTE_URL,
+                               .url = "https://example.test/cat.png"};
+    assert(claw_llm_runtime_infer_media(runtime, &request, &text, &error) == ESP_OK);
+    assert(text && !strcmp(text, "hello") && !error);
+    assert(strstr(last_body, "\"url\":\"https://example.test/cat.png\""));
+    free(text);
+    claw_llm_runtime_deinit(runtime);
+    reset();
+    printf("PASS: media JSON equivalence, %zu allocation failures, 128/256/512 KiB payload ownership, remote URL\n",
+           request_allocations);
+}
+
 /* --- response ownership: every nested allocation is released ---------------- */
 
 static void test_response_lifecycle(void)
@@ -419,7 +559,8 @@ static void test_response_lifecycle(void)
         response.tool_calls[i].arguments_json = strdup("{\"ok\":true}");
     }
     claw_llm_response_free(&response);
-    /* ASan reports a leak if any nested field survived; the struct must be reset. */
+    /* With LeakSanitizer enabled, surviving nested fields are reported as leaks.
+     * The struct must also be reset independently of sanitizer availability. */
     static const claw_llm_response_t zero = {0};
     assert(memcmp(&response, &zero, sizeof(response)) == 0);
     /* Freeing twice must stay a no-op. */
@@ -433,6 +574,7 @@ int main(void)
     test_runtime_protocols();
     test_retry_cancel_and_cleanup();
     test_media_pipeline();
+    test_media_request_ownership();
     test_response_lifecycle();
     puts("PASS: static auth, all three protocols with dynamic credentials, bounded retry/redirects, cancellation, shared deadline, ownership, media pipeline, response lifecycle");
     return 0;
