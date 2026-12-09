@@ -20,6 +20,8 @@
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char *TAG = "cap_im_tg_http";
 
@@ -38,6 +40,7 @@ static bool cap_im_tg_response_is_not_modified(const char *response);
 #define CAP_IM_TG_HTTP_RESP_MAX      (512 * 1024)
 #define CAP_IM_TG_HTTP_TIMEOUT_MS    25000
 #define CAP_IM_TG_HTTP_RX_BUFFER     2048
+#define CAP_IM_TG_RATE_LIMIT_RETRY_MAX_S 2U
 #define CAP_IM_TG_MULTIPART_BOUNDARY "----espclawtgboundary"
 #define CAP_IM_TG_CAPTION_MAX        1024
 #define CAP_IM_TG_FILENAME_MAX       96
@@ -117,7 +120,43 @@ static void cap_im_tg_http_apply_config(esp_http_client_config_t *config,
 #endif
 }
 
-esp_err_t cap_im_tg_api_call(const char *method, const char *body_json, char **out_response)
+/* Only an explicit rejection is safe to repeat. In particular, a malformed
+ * success response or a transport timeout may follow an accepted send. */
+static esp_err_t cap_im_tg_http_response_result(int status, const char *response,
+                                                uint32_t *retry_delay_ms)
+{
+    esp_err_t err = ESP_FAIL;
+    cJSON *root = cJSON_ParseWithOpts(response, NULL, true);
+    const cJSON *ok = cJSON_GetObjectItemCaseSensitive(root, "ok");
+    const cJSON *code = cJSON_GetObjectItemCaseSensitive(root, "error_code");
+    const char *description = cJSON_GetStringValue(
+        cJSON_GetObjectItemCaseSensitive(root, "description"));
+
+    *retry_delay_ms = 0;
+    if (status >= 200 && status < 300 && cJSON_IsTrue(ok)) {
+        err = ESP_OK;
+    } else if (cJSON_IsFalse(ok) && cJSON_IsNumber(code)) {
+        if (status == 400 && code->valuedouble == 400 && description &&
+                (strstr(description, "can't parse entities") ||
+                 strstr(description, "can't find end of the entity"))) {
+            /* This code is reserved for the confirmed HTML rejection below. */
+            err = ESP_ERR_INVALID_RESPONSE;
+        } else if (status == 429 && code->valuedouble == 429) {
+            const cJSON *parameters = cJSON_GetObjectItemCaseSensitive(root, "parameters");
+            const cJSON *delay = cJSON_GetObjectItemCaseSensitive(parameters, "retry_after");
+            if (cJSON_IsNumber(delay) && delay->valuedouble >= 1 &&
+                    delay->valuedouble <= CAP_IM_TG_RATE_LIMIT_RETRY_MAX_S &&
+                    delay->valuedouble == (uint32_t)delay->valuedouble) {
+                *retry_delay_ms = (uint32_t)delay->valuedouble * 1000U;
+            }
+        }
+    }
+    cJSON_Delete(root);
+    return err;
+}
+
+static esp_err_t cap_im_tg_api_call_once(const char *method, const char *body_json,
+                                         char **out_response, uint32_t *retry_delay_ms)
 {
     cap_im_tg_http_resp_t resp = {0};
     esp_http_client_config_t config;
@@ -126,6 +165,7 @@ esp_err_t cap_im_tg_api_call(const char *method, const char *body_json, char **o
     esp_err_t err;
     int status;
 
+    *retry_delay_ms = 0;
     if (!method) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -163,20 +203,19 @@ esp_err_t cap_im_tg_api_call(const char *method, const char *body_json, char **o
 
     if (err != ESP_OK) {
         free(resp.buf);
-        return err;
+        /* An HTTP parser failure is not a Telegram HTML entity rejection. */
+        return err == ESP_ERR_INVALID_RESPONSE ? ESP_FAIL : err;
     }
     if (resp.overflow) {
         free(resp.buf);
         return ESP_ERR_INVALID_SIZE;
     }
-    if (status < 200 || status >= 300) {
-        bool parse_error = status == 400 && resp.buf &&
-                           (strstr(resp.buf, "can't parse entities") ||
-                            strstr(resp.buf, "can't find end of the entity"));
-        ESP_LOGW(TAG, "Telegram API %s failed: http=%d %s", method, status,
-                 resp.buf ? resp.buf : "");
+    err = cap_im_tg_http_response_result(status, resp.buf, retry_delay_ms);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Telegram API %s failed: http=%d (%s)", method, status,
+                 esp_err_to_name(err));
         free(resp.buf);
-        return parse_error ? ESP_ERR_INVALID_RESPONSE : ESP_FAIL;
+        return err;
     }
     if (out_response) {
         *out_response = resp.buf;
@@ -184,6 +223,21 @@ esp_err_t cap_im_tg_api_call(const char *method, const char *body_json, char **o
         free(resp.buf);
     }
     return ESP_OK;
+}
+
+esp_err_t cap_im_tg_api_call(const char *method, const char *body_json, char **out_response)
+{
+    uint32_t retry_delay_ms = 0;
+    esp_err_t err = cap_im_tg_api_call_once(method, body_json, out_response, &retry_delay_ms);
+
+    if (err != ESP_OK && retry_delay_ms) {
+        /* All response/TLS resources are released before this short wait. One
+         * retry stays local to the rejected API call, never the whole answer.
+         * Longer flood-control waits fail promptly instead of blocking poll. */
+        vTaskDelay(pdMS_TO_TICKS(retry_delay_ms));
+        err = cap_im_tg_api_call_once(method, body_json, out_response, &retry_delay_ms);
+    }
+    return err;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -301,6 +355,7 @@ esp_err_t cap_im_tg_api_send_markup(const char *chat_id,
         last_err = cap_im_tg_send_json("sendMessage", body, NULL);
         if (last_err != ESP_OK) {
             ESP_LOGW(TAG, "sendMessage failed: %s", esp_err_to_name(last_err));
+            return last_err;
         }
         offset += chunk_len;
     }
@@ -783,18 +838,20 @@ void cap_im_tg_clear_quick_actions(void)
     }
 }
 
-static char *cap_im_tg_answer_markup(void)
+static char *cap_im_tg_answer_markup(const char *action_token)
 {
+    if (!action_token || !action_token[0]) return NULL;
     cJSON *keyboard = cap_im_tg_kb_new();
     char *json;
+    char data[CAP_IM_TG_CALLBACK_DATA_MAX + 1];
 
     if (!keyboard) {
         return NULL;
     }
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_retry"),
-                           "dlg:retry");
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_continue"),
-                           "dlg:cont");
+    snprintf(data, sizeof(data), "dlg:retry:%s", action_token);
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_retry"), data);
+    snprintf(data, sizeof(data), "dlg:cont:%s", action_token);
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_continue"), data);
     (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_save_skill"),
                            "dlg:skill");
     json = cap_im_tg_kb_finish(keyboard);
@@ -803,7 +860,8 @@ static char *cap_im_tg_answer_markup(void)
 
 static esp_err_t cap_im_tg_send_markdown_common(const char *chat_id,
                                                 const char *markdown,
-                                                bool with_actions)
+                                                bool with_actions,
+                                                const char *action_token)
 {
     char *html;
     cap_im_tg_html_stream_t stream = {0};
@@ -846,7 +904,7 @@ static esp_err_t cap_im_tg_send_markdown_common(const char *chat_id,
         }
         bool parse_error = false;
         bool final = stream.done;
-        markup = (with_actions && quick_enabled && final) ? cap_im_tg_answer_markup() : NULL;
+        markup = (with_actions && quick_enabled && final) ? cap_im_tg_answer_markup(action_token) : NULL;
         err = cap_im_tg_send_html_part(chat_id, chunk, markup, &parse_error,
                                        last_message_id, sizeof(last_message_id));
         if (parse_error) {
@@ -939,12 +997,19 @@ esp_err_t cap_im_tg_send_answer(const char *chat_id,
                                 const char *markdown,
                                 bool with_actions)
 {
-    return cap_im_tg_send_markdown_common(chat_id, markdown, with_actions);
+    return cap_im_tg_send_markdown_common(chat_id, markdown, with_actions, NULL);
+}
+
+esp_err_t cap_im_tg_send_answer_bound(const char *chat_id,
+                                      const char *markdown,
+                                      const char *action_token)
+{
+    return cap_im_tg_send_markdown_common(chat_id, markdown, true, action_token);
 }
 
 esp_err_t cap_im_tg_send_formatted(const char *chat_id, const char *markdown)
 {
-    return cap_im_tg_send_markdown_common(chat_id, markdown, false);
+    return cap_im_tg_send_markdown_common(chat_id, markdown, false, NULL);
 }
 
 /* Public outbound entry point used by the event router binding. */

@@ -395,6 +395,7 @@ esp_err_t claw_core_get_diagnostics(claw_core_handle_t core, claw_core_diagnosti
     out_snapshot->successful_runs = core->diagnostics_successful_runs;
     out_snapshot->failed_runs = core->diagnostics_failed_runs;
     out_snapshot->last_run_failed = core->diagnostics_last_run_failed;
+    out_snapshot->active_request_id = core->inflight_request_id;
     strlcpy(out_snapshot->active_session_id,
             core->inflight_session_id,
             sizeof(out_snapshot->active_session_id));

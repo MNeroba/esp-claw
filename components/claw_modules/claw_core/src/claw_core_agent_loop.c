@@ -84,7 +84,8 @@ static esp_err_t drain_run_inbox(claw_core_state_t *core,
                                  const claw_core_request_item_t *request,
                                  const char *timing_point,
                                  cJSON **runtime_messages,
-                                 bool *out_drained)
+                                 bool *out_drained,
+                                 bool *context_persisted)
 {
     char *texts[CLAW_CORE_RUN_INBOX_CAPACITY] = {0};
     const char *persist_texts[CLAW_CORE_RUN_INBOX_CAPACITY] = {0};
@@ -96,7 +97,7 @@ static esp_err_t drain_run_inbox(claw_core_state_t *core,
     if (out_drained) {
         *out_drained = false;
     }
-    if (!core || !request || !runtime_messages || !out_drained) {
+    if (!core || !request || !runtime_messages || !out_drained || !context_persisted) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -124,6 +125,7 @@ static esp_err_t drain_run_inbox(claw_core_state_t *core,
                                               err);
         persisted = false;
     }
+    if (!persisted) *context_persisted = false;
     ESP_LOGI(TAG,
              "run_inbox_drained request=%" PRIu32 " timing=%s count=%u persisted=%s",
              request->view.request_id,
@@ -182,6 +184,7 @@ void claw_core_agent_loop_task(void *arg)
         char obs_providers_csv[CLAW_CORE_OBS_CSV_MAX] = {0};
         char obs_tool_calls_csv[CLAW_CORE_OBS_CSV_MAX] = {0};
         bool original_user_persisted = false;
+        bool context_persisted = false;
         bool inject_active_user = true;
         bool llm_incomplete = false;
 
@@ -286,6 +289,7 @@ void claw_core_agent_loop_task(void *arg)
             claw_core_log_context_persist_failure(&request.view,
                                                   "persist_context_user",
                                                   persist_err);
+            context_persisted = original_user_persisted;
         }
 
         runtime_messages = cJSON_CreateArray();
@@ -338,7 +342,8 @@ void claw_core_agent_loop_task(void *arg)
                                                      &request,
                                                      "before_build_iteration_context",
                                                      &runtime_messages,
-                                                     &drained);
+                                                     &drained,
+                                                     &context_persisted);
                 if (err != ESP_OK) {
                     response.view.error_message = claw_utils_string_dup(esp_err_to_name(err));
                     goto finish_request;
@@ -373,7 +378,8 @@ void claw_core_agent_loop_task(void *arg)
                                                      &request,
                                                      "before_llm_http",
                                                      &runtime_messages,
-                                                     &drained);
+                                                     &drained,
+                                                     &context_persisted);
                 if (err != ESP_OK) {
                     response.view.error_message = claw_utils_string_dup(esp_err_to_name(err));
                     goto finish_request;
@@ -463,7 +469,8 @@ void claw_core_agent_loop_task(void *arg)
                                                          &request,
                                                          "in_llm_http_abort",
                                                          &runtime_messages,
-                                                         &drained);
+                                                         &drained,
+                                                         &context_persisted);
                     if (err != ESP_OK) {
                         response.view.error_message = claw_utils_string_dup(esp_err_to_name(err));
                         goto finish_request;
@@ -538,7 +545,8 @@ void claw_core_agent_loop_task(void *arg)
                                               &request,
                                               "in_llm_http_abort",
                                               &runtime_messages,
-                                              &drained);
+                                              &drained,
+                                              &context_persisted);
                         if (err != ESP_OK) {
                             response.view.error_message = claw_utils_string_dup(esp_err_to_name(err));
                             goto finish_request;
@@ -607,7 +615,8 @@ void claw_core_agent_loop_task(void *arg)
                                                      &request,
                                                      "after_llm_before_tool",
                                                      &runtime_messages,
-                                                     &drained);
+                                                     &drained,
+                                                     &context_persisted);
                 if (err != ESP_OK) {
                     response.view.error_message = claw_utils_string_dup(esp_err_to_name(err));
                     goto finish_request;
@@ -731,6 +740,7 @@ void claw_core_agent_loop_task(void *arg)
                     .final_text = response.view.text,
                     .context_providers_csv = obs_providers_csv,
                     .tool_calls_csv = obs_tool_calls_csv,
+                    .context_persisted = context_persisted && persist_err == ESP_OK,
                 };
                 for (size_t i = 0; i < core->completion_observer_count; i++) {
                     core->completion_observers[i].fn(&summary,

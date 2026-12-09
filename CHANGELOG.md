@@ -2,6 +2,30 @@
 
 ## 2026-12-09
 
+### Telegram conversation identity and delivery recovery
+
+* Capture sessions before queued text/attachment work, validate their ownership
+  at routing, and add bounded UTF-8 text Reply context.
+* Replace the truncated global Retry buffer with pinned history receipts and
+  full stored text. Retry confirmations retain their original session; Continue
+  rejects an answer whose conversation has advanced. Fix `cfm:<token>` dispatch.
+* Bind Stop to the exact run and progress message, including stale-button and
+  reboot protection. Delayed photo work cannot replace a newer progress state.
+* Add `/resend` for explicit redelivery of the last stored assistant message
+  without running the LLM or tools. Already delivered parts may be repeated.
+* Validate Bot API JSON acknowledgements, stop after the first failed plain-text
+  chunk, and retry once only after a confirmed 429 with a one- or two-second
+  delay. Ambiguous failures never trigger automatic replay.
+* Add RU/EN errors and regression tests for history identity, callbacks,
+  attachment ingress, progress races and transport failures. No new task,
+  storage schema, model/provider, frontend dependency or audio backend.
+  Host ASan/UBSan, frontend/documentation checks and the ESP-IDF 5.5.3 N16R8
+  build pass. Firmware is 3,364,144 bytes (+13,632); frontend gzip stays at
+  217,270 bytes. Internal BSS grows by 72 bytes. Preserved PSRAM XIP crosses
+  MMU page boundaries: the calculated total heap budget falls by about 70,064
+  bytes after rodata-gap recovery. See the Telegram development notes for the
+  layout and limits; hardware performance/heap validation remains pending.
+
 ### Runtime memory allocation cleanup
 
 * Size retained Web Chat receipt text to its actual length while preserving

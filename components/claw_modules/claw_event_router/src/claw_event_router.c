@@ -1614,6 +1614,40 @@ static cJSON *claw_event_router_render_json(const cJSON *input, const cJSON *ctx
     return cJSON_Duplicate((cJSON *)input, 1);
 }
 
+/* Telegram captures its chat session before queued work. Only this trusted
+ * ingress may pin a chat session. Its public id identifies the instance even
+ * if an alias was deleted and recreated while the event waited. Custom
+ * non-chat routing policies retain their semantics. */
+static esp_err_t claw_event_router_bound_session(const claw_event_t *event,
+                                                 cJSON *metadata,
+                                                 claw_session_policy_t policy,
+                                                 const char **out_session_id)
+{
+    *out_session_id = NULL;
+    if (policy != CLAW_SESSION_POLICY_CHAT ||
+            strcmp(event->source_cap, "tg_gateway") != 0 ||
+            strcmp(event->source_channel, "telegram") != 0 ||
+            !event->payload_json || !event->payload_json[0]) return ESP_OK;
+
+    const char *id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(metadata, "session_id"));
+    const char *public_id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(metadata, "session"));
+    if (!id || !id[0] || strlen(id) >= CLAW_SESSION_MGR_ID_SIZE ||
+            !public_id || strlen(public_id) != CLAW_SESSION_PUBLIC_ID_SIZE - 1) return ESP_ERR_INVALID_ARG;
+
+    claw_session_info_t *info = heap_caps_calloc(1, sizeof(*info), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!info) info = calloc(1, sizeof(*info));
+    if (!info) return ESP_ERR_NO_MEM;
+    esp_err_t err = claw_session_mgr_catalog_get(public_id, info);
+    if (err == ESP_OK && (info->agent_id != 0 ||
+            strcmp(info->channel, event->source_channel) != 0 ||
+            strcmp(info->chat_id, event->chat_id) != 0 || strcmp(info->session_id, id) != 0)) {
+        err = ESP_ERR_INVALID_ARG;
+    }
+    free(info);
+    if (err == ESP_OK) *out_session_id = id;
+    return err;
+}
+
 static esp_err_t claw_event_router_prepare_session_id(const claw_event_t *event,
                                                               char *buf,
                                                               size_t buf_size,
@@ -1623,6 +1657,21 @@ static esp_err_t claw_event_router_prepare_session_id(const claw_event_t *event,
 
     if (!event || !buf || buf_size == 0 || !out_len) {
         return ESP_ERR_INVALID_ARG;
+    }
+
+    if (event->session_policy == CLAW_SESSION_POLICY_CHAT &&
+            strcmp(event->source_cap, "tg_gateway") == 0 &&
+            strcmp(event->source_channel, "telegram") == 0 &&
+            event->payload_json && event->payload_json[0]) {
+        cJSON *metadata = cJSON_Parse(event->payload_json);
+        const char *bound = NULL;
+        esp_err_t err = claw_event_router_bound_session(event, metadata, event->session_policy, &bound);
+        if (err == ESP_OK && bound) {
+            *out_len = strlcpy(buf, bound, buf_size);
+            if (*out_len >= buf_size) err = ESP_ERR_INVALID_SIZE;
+        }
+        cJSON_Delete(metadata);
+        return err;
     }
 
     ctx.agent_id = 0;
@@ -1849,6 +1898,41 @@ static esp_err_t claw_event_router_execute_cap_action(
     return err;
 }
 
+/* A Telegram update has already been acknowledged by long polling when the
+ * router reaches the core queue. Report a rejected submission through the
+ * existing binding instead of silently consuming that update. */
+static void claw_event_router_notify_submit_failure(const claw_event_t *event,
+                                                     cJSON *metadata,
+                                                     esp_err_t reason)
+{
+    if (strcmp(event->source_cap, "tg_gateway") != 0 ||
+            strcmp(event->source_channel, "telegram") != 0) return;
+    char cap_name[CLAW_EVENT_ROUTER_cap_SIZE];
+    char output[96];
+    if (claw_event_router_resolve_outbound_cap(event, event->source_channel, event->chat_id,
+                                              cap_name, sizeof(cap_name)) != ESP_OK) return;
+    cJSON *body = cJSON_CreateObject();
+    if (!body) return;
+    bool built = cJSON_AddStringToObject(body, "chat_id", event->chat_id) &&
+                 cJSON_AddStringToObject(body, "event_type", "agent_rejected") &&
+                 cJSON_AddStringToObject(body, "message", esp_err_to_name(reason));
+    char *payload = built ? cJSON_PrintUnformatted(body) : NULL;
+    cJSON_Delete(body);
+    if (!payload) return;
+    claw_cap_call_context_t call = {
+        .channel = event->source_channel,
+        .chat_id = event->chat_id,
+        .target_channel = event->source_channel,
+        .target_chat_id = event->chat_id,
+        .source_cap = "claw_event_router",
+        .session_id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(metadata, "session_id")),
+        .caller = CLAW_CAP_CALLER_SYSTEM,
+    };
+    esp_err_t notified = claw_cap_call(cap_name, payload, &call, output, sizeof(output));
+    if (notified != ESP_OK) ESP_LOGW(TAG, "Submission rejection could not be delivered: %s", esp_err_to_name(notified));
+    free(payload);
+}
+
 static esp_err_t claw_event_router_execute_agent_action(
     const claw_event_router_rule_t *rule,
     const claw_event_router_action_t *action,
@@ -1904,8 +1988,14 @@ static esp_err_t claw_event_router_execute_agent_action(
     agent_input.event_id = event->event_id;
     agent_input.target_channel = (target_channel && target_channel[0]) ? target_channel : event->source_channel;
     agent_input.target_chat_id = (target_chat_id && target_chat_id[0]) ? target_chat_id : event->chat_id;
-    err = claw_agent_mgr_post_root_message(
-        &agent_input, s_runtime->config.agent_submit_timeout_ms, &receipt);
+    cJSON *metadata = cJSON_GetObjectItemCaseSensitive(
+        cJSON_GetObjectItemCaseSensitive(ctx, "event"), "payload");
+    err = claw_event_router_bound_session(event, metadata, agent_input.session_policy,
+                                           &agent_input.session_id);
+    if (err == ESP_OK) {
+        err = claw_agent_mgr_post_root_message(
+            &agent_input, s_runtime->config.agent_submit_timeout_ms, &receipt);
+    }
 
     if (err == ESP_OK) {
         snprintf(submit_output, sizeof(submit_output), "run_id=%" PRIu32,
@@ -1967,6 +2057,7 @@ static esp_err_t claw_event_router_execute_agent_action(
     } else {
         claw_event_router_update_last_output(ctx, "agent", agent_input.target_channel, "error",
                                              esp_err_to_name(err));
+        claw_event_router_notify_submit_failure(event, metadata, err);
     }
 
     if (result) {
@@ -2069,6 +2160,22 @@ static esp_err_t claw_event_router_execute_send_message_action(
     cJSON_AddStringToObject(payload_root, "chat_id", chat_id);
     cJSON_AddStringToObject(payload_root, "message", message);
     cJSON_AddStringToObject(payload_root, "event_type", event->event_type);
+    /* Preserve the completed run identity for channel-specific actions. It
+     * must come from the core event, never from a current-chat lookup. */
+    cJSON *metadata = cJSON_GetObjectItemCaseSensitive(
+        cJSON_GetObjectItemCaseSensitive(ctx, "event"), "payload");
+    bool core_reply = strcmp(event->source_cap, "claw_core") == 0 &&
+                      strcmp(event->event_type, "out_message") == 0;
+    const char *session_id = core_reply ? cJSON_GetStringValue(
+        cJSON_GetObjectItemCaseSensitive(metadata, "session_id")) : NULL;
+    cJSON *request_id = core_reply ? cJSON_GetObjectItemCaseSensitive(metadata, "request_id") : NULL;
+    if (cJSON_IsNumber(request_id)) {
+        if (!cJSON_AddNumberToObject(payload_root, "request_id", request_id->valuedouble)) {
+            cJSON_Delete(payload_root);
+            cJSON_Delete(rendered_input);
+            return ESP_ERR_NO_MEM;
+        }
+    }
     payload = cJSON_PrintUnformatted(payload_root);
     cJSON_Delete(payload_root);
     if (!payload) {
@@ -2080,6 +2187,7 @@ static esp_err_t claw_event_router_execute_send_message_action(
     call_ctx.target_channel = channel;
     call_ctx.target_chat_id = chat_id;
     call_ctx.source_cap = "claw_event_router";
+    call_ctx.session_id = session_id;
     call_ctx.caller = CLAW_CAP_CALLER_SYSTEM;
     err = claw_cap_call(cap_name, payload, &call_ctx, output, sizeof(output));
     ESP_LOGI(TAG,

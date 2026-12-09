@@ -49,6 +49,8 @@ typedef struct {
     uint64_t successful_runs;
     uint64_t failed_runs;
     bool last_run_failed;
+    /** Run currently owned by the loop; 0 when idle. Safe for exact cancellation. */
+    uint32_t active_request_id;
     /** Session of the request currently owned by the agent loop. */
     char active_session_id[CLAW_CORE_ACTIVE_SESSION_ID_SIZE];
     /** Capability name being executed while phase is RUNNING_TOOL. */
@@ -233,6 +235,8 @@ typedef struct {
     const char *final_text;            /* may be NULL or empty */
     const char *context_providers_csv; /* providers that injected non-empty content */
     const char *tool_calls_csv;        /* tool calls invoked across all rounds */
+    /** All user messages consumed by this run and its final answer were saved. */
+    bool context_persisted;
 } claw_core_completion_summary_t;
 
 typedef void (*claw_core_completion_observer_fn)(const claw_core_completion_summary_t *summary,

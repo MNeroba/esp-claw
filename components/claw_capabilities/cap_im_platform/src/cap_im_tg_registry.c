@@ -50,8 +50,10 @@ static const cap_im_tg_command_t s_commands[] = {
         CAP_IM_TG_CMD_CAT_DIALOG, cap_im_tg_cmd_new, CAP_IM_TG_REQ_SESSION, CAP_IM_TG_ARG_OPTIONAL),
     CMD("stop", "", "", "Cancel the current run", "Остановить текущий запрос",
         CAP_IM_TG_CMD_CAT_DIALOG, cap_im_tg_cmd_stop, CAP_IM_TG_REQ_SESSION, CAP_IM_TG_ARG_OPTIONAL),
-    CMD("retry", "", "", "Repeat the last request", "Повторить последний запрос",
-        CAP_IM_TG_CMD_CAT_DIALOG, cap_im_tg_cmd_retry, CAP_IM_TG_REQ_SESSION, CAP_IM_TG_ARG_OPTIONAL),
+    CMD("retry", "", "", "Confirm and repeat the last saved request", "Повторить сохранённый запрос с подтверждением",
+        CAP_IM_TG_CMD_CAT_DIALOG, cap_im_tg_cmd_retry, CAP_IM_TG_REQ_SESSION | CAP_IM_TG_REQ_MEMORY, CAP_IM_TG_ARG_OPTIONAL),
+    CMD("resend", "", "", "Send the last saved answer again", "Повторно доставить сохранённый ответ",
+        CAP_IM_TG_CMD_CAT_DIALOG, cap_im_tg_cmd_resend, CAP_IM_TG_REQ_SESSION | CAP_IM_TG_REQ_MEMORY, CAP_IM_TG_ARG_OPTIONAL),
     CMD("sessions", "", "", "List sessions", "Список сессий",
         CAP_IM_TG_CMD_CAT_DIALOG, cap_im_tg_cmd_sessions, CAP_IM_TG_REQ_SESSION, CAP_IM_TG_ARG_OPTIONAL),
     CMD("switch", "ID", "ID", "Switch the active session", "Переключить активную сессию",
@@ -564,10 +566,11 @@ static void cap_im_tg_cb_confirm(const cap_im_tg_cmd_ctx_t *ctx,
                                  const char *verb,
                                  const char *arg)
 {
-    (void)verb;
     char action[24] = {0};
     char args[CAP_IM_TG_ARGS_MAX] = {0};
-    int result = cap_im_tg_confirm_take(arg, action, sizeof(action), args, sizeof(args));
+    /* Builders use cfm:<token>; retain support for cfm:<verb>:<token>. */
+    const char *token = arg && arg[0] ? arg : verb;
+    int result = cap_im_tg_confirm_take(token, action, sizeof(action), args, sizeof(args));
 
     if (result == CAP_IM_TG_CB_EXPIRED) {
         (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "pending_expired"));
@@ -643,8 +646,10 @@ void cap_im_tg_registry_handle_callback(const char *chat_id,
         return;
     }
     if (strcmp(ns, "prg") == 0) {
-        (void)cap_im_tg_ui_strip(&ctx);
-        (void)cap_im_tg_cmd_stop(&ctx);
+        if (strcmp(verb, "stop") == 0) {
+            ctx.args = arg;
+            (void)cap_im_tg_cmd_stop(&ctx);
+        }
         return;
     }
     if (strcmp(ns, "cfg") == 0) {

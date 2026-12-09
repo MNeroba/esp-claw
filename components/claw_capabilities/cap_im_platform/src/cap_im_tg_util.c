@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Small formatting and parsing helpers shared by the Telegram command
- * handlers, plus the "last request" memory used by /retry.
+ * handlers.
  */
 #include "cap_im_tg_internal.h"
 
@@ -14,10 +14,6 @@
 #include <string.h>
 #include <time.h>
 #include <ctype.h>
-
-static char s_last_text[CAP_IM_TG_LAST_TEXT_MAX];
-static char s_last_tools[CAP_IM_TG_LAST_TOOLS_MAX];
-static bool s_last_valid;
 
 bool cap_im_tg_parse_delay(const char **cursor, int64_t *out_ms)
 {
@@ -159,38 +155,5 @@ bool cap_im_tg_parse_u32(const char *text, uint32_t min, uint32_t max, uint32_t 
         return false;
     }
     *out = (uint32_t)value;
-    return true;
-}
-
-void cap_im_tg_note_last_request(const char *text, const char *tool_calls_csv)
-{
-    if (!text || !text[0]) {
-        return;
-    }
-    strlcpy(s_last_text, text, sizeof(s_last_text));
-    strlcpy(s_last_tools, tool_calls_csv ? tool_calls_csv : "", sizeof(s_last_tools));
-    s_last_valid = true;
-}
-
-void cap_im_tg_note_last_tools(const char *tool_calls_csv)
-{
-    if (!s_last_valid) {
-        return;
-    }
-    strlcpy(s_last_tools, tool_calls_csv ? tool_calls_csv : "", sizeof(s_last_tools));
-}
-
-bool cap_im_tg_take_last_request(char *text,
-                                 size_t text_size,
-                                 char *tools,
-                                 size_t tools_size)
-{
-    if (!s_last_valid || !text || text_size == 0) {
-        return false;
-    }
-    strlcpy(text, s_last_text, text_size);
-    if (tools && tools_size > 0) {
-        strlcpy(tools, s_last_tools, tools_size);
-    }
     return true;
 }

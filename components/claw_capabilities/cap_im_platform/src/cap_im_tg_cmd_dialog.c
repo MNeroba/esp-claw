@@ -107,12 +107,22 @@ esp_err_t cap_im_tg_cmd_stop(const cap_im_tg_cmd_ctx_t *ctx)
     if (!core) {
         return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_no_core"));
     }
-    err = cap_im_tg_current_session(session_id, sizeof(session_id));
-    if (err == ESP_OK) {
-        err = claw_core_cancel_session(core, session_id);
+    if (ctx->from_callback) {
+        uint32_t request_id = 0;
+        if (!cap_im_tg_parse_u32(ctx->args, 1, UINT32_MAX, &request_id) ||
+                !cap_im_tg_progress_stop_matches(ctx->chat_id, ctx->message_id, request_id)) {
+            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "history_action_expired"));
+        }
+        err = claw_core_cancel_request(core, request_id);
+        cap_im_tg_progress_dismiss(ctx->chat_id, ctx->message_id);
+    } else {
+        err = cap_im_tg_current_session(session_id, sizeof(session_id));
+        if (err == ESP_OK) err = claw_core_cancel_session(core, session_id);
     }
     if (err == ESP_OK) {
-        cap_im_tg_progress_finish(ctx->chat_id, true, false);
+        if (!ctx->from_callback) {
+            cap_im_tg_progress_finish_session(ctx->chat_id, session_id, true, false);
+        }
         cap_im_tg_stop_typing();
         if (ctx->from_callback) {
             /* The progress message is removed; no extra chat message. */
@@ -131,58 +141,7 @@ esp_err_t cap_im_tg_cmd_stop(const cap_im_tg_cmd_ctx_t *ctx)
 
 esp_err_t cap_im_tg_cmd_retry(const cap_im_tg_cmd_ctx_t *ctx)
 {
-    char text[CAP_IM_TG_LAST_TEXT_MAX];
-    char tools[CAP_IM_TG_LAST_TOOLS_MAX];
-    char message[1024];
-
-    if (!cap_im_tg_take_last_request(text, sizeof(text), tools, sizeof(tools))) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "retry_none"));
-    }
-    if (tools[0] && !ctx->confirmed) {
-        char token[16];
-        char *keyboard = NULL;
-        cJSON *kb = cap_im_tg_kb_new();
-        char data[32];
-
-        if (!kb) {
-            return ESP_ERR_NO_MEM;
-        }
-        if (cap_im_tg_confirm_create("retry", "", token, sizeof(token)) != ESP_OK) {
-            cJSON_Delete(kb);
-            return ESP_FAIL;
-        }
-        snprintf(data, sizeof(data), "cfm:%s", token);
-        (void)cap_im_tg_kb_add(kb, cap_im_tg_tr(ctx->lang, "btn_confirm"), data);
-        (void)cap_im_tg_kb_add(kb, cap_im_tg_tr(ctx->lang, "btn_cancel"), "dlg:cancel");
-        keyboard = cap_im_tg_kb_finish(kb);
-        char warning[384];
-
-        cap_im_tg_fmt(warning, sizeof(warning), ctx->lang, "retry_warning", tools);
-        snprintf(message, sizeof(message), "%s\n%s\n\n%s",
-                 cap_im_tg_tr(ctx->lang, "retry_confirm"),
-                 warning,
-                 text);
-        esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM, message, keyboard);
-
-        free(keyboard);
-        return err;
-    }
-
-    if (!ctx->chat_id || !text[0]) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    cap_im_tg_progress_begin(ctx->chat_id);
-    if (cap_im_tg_publish_text(ctx->chat_id, ctx->user_id, ctx->message_id, text) != ESP_OK) {
-        cap_im_tg_progress_finish(ctx->chat_id, true, true);
-        if (ctx->from_callback) {
-            return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
-        }
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
-    }
-    if (ctx->from_callback) {
-        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "retry_sent"));
-    }
-    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "retry_sent"));
+    return cap_im_tg_history_retry(ctx, NULL);
 }
 
 /* The original helper returned the JSON through an out parameter. Keep this
@@ -710,25 +669,13 @@ void cap_im_tg_cmd_dialog_callback(const cap_im_tg_cmd_ctx_t *ctx,
         return;
     }
     if (strcmp(verb, "retry") == 0) {
-        cap_im_tg_cmd_ctx_t next = *ctx;
-
         (void)cap_im_tg_ui_strip(ctx);
-        /* The quick-action keyboard lives on a content message: never turn
-         * that answer into a menu. */
-        next.from_callback = false;
-        next.message_id = "";
-        (void)cap_im_tg_cmd_retry(&next);
+        (void)cap_im_tg_history_retry(ctx, arg);
         return;
     }
     if (strcmp(verb, "cont") == 0) {
-        char session_text[] = "Continue";
-
         (void)cap_im_tg_ui_strip(ctx);
-        cap_im_tg_progress_begin(ctx->chat_id);
-        if (cap_im_tg_publish_text(ctx->chat_id, ctx->user_id, ctx->message_id,
-                                   session_text) != ESP_OK) {
-            cap_im_tg_progress_finish(ctx->chat_id, true, true);
-        }
+        (void)cap_im_tg_history_continue(ctx, arg);
         return;
     }
     if (strcmp(verb, "skill") == 0) {

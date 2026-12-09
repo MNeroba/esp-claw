@@ -3,6 +3,7 @@ set(srcs
     "src/cap_im_tg.c"
     "src/cap_im_tg_commands.c"
     "src/cap_im_tg_http.c"
+    "src/cap_im_tg_history.c"
     "src/cap_im_tg_markdown.c"
     "src/cap_im_tg_i18n.c"
     "src/cap_im_tg_kb.c"

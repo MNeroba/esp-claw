@@ -16,6 +16,7 @@
 
 #include "cJSON.h"
 #include "cap_im_tg.h"
+#include "claw_core.h"
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -30,8 +31,6 @@ extern "C" {
 #define CAP_IM_TG_HISTORY_LIMIT_DEF  10
 #define CAP_IM_TG_MAX_TOKENS_MIN     256
 #define CAP_IM_TG_MAX_TOKENS_MAX     32768
-#define CAP_IM_TG_LAST_TEXT_MAX      512
-#define CAP_IM_TG_LAST_TOOLS_MAX     128
 #define CAP_IM_TG_REMIND_MAX_MS      (30LL * 24 * 60 * 60 * 1000)
 #define CAP_IM_TG_PENDING_TTL_MS     (5 * 60 * 1000)
 #define CAP_IM_TG_CONFIRM_TTL_MS     (5 * 60 * 1000)
@@ -217,6 +216,10 @@ void cap_im_tg_clear_quick_actions(void);
 esp_err_t cap_im_tg_send_answer(const char *chat_id,
                                 const char *markdown,
                                 bool with_actions);
+/** Interactive answer whose actions refer to a verified completion receipt. */
+esp_err_t cap_im_tg_send_answer_bound(const char *chat_id,
+                                      const char *markdown,
+                                      const char *action_token);
 
 /* ------------------------------------------------------------------------ */
 /* Keyboards, callback data and confirmations (cap_im_tg_kb.c)              */
@@ -334,11 +337,21 @@ esp_err_t cap_im_tg_progress_start(void);
 esp_err_t cap_im_tg_progress_stop(void);
 /** Called when an inbound user message is about to be handled by the agent. */
 void cap_im_tg_progress_begin(const char *chat_id);
+uint32_t cap_im_tg_progress_begin_session(const char *chat_id, const char *session_id);
 /** Begin progress with a real operation label (e.g. image analysis). */
 void cap_im_tg_progress_begin_label(const char *chat_id, const char *stage_label);
 void cap_im_tg_progress_set_label(const char *stage_label);
+void cap_im_tg_progress_set_label_session(const char *session_id, const char *stage_label);
+/** Async attachment work may update only the progress instance it started. */
+void cap_im_tg_progress_set_label_generation(uint32_t generation, const char *stage_label);
+void cap_im_tg_progress_finish_generation(uint32_t generation);
 /** Called when the agent reply for the admin chat has been delivered. */
 void cap_im_tg_progress_finish(const char *chat_id, bool cancelled, bool failed);
+void cap_im_tg_progress_finish_session(const char *chat_id, const char *session_id,
+                                        bool cancelled, bool failed);
+/** Dismiss only the progress message whose Stop button was clicked. */
+void cap_im_tg_progress_dismiss(const char *chat_id, const char *message_id);
+bool cap_im_tg_progress_stop_matches(const char *chat_id, const char *message_id, uint32_t request_id);
 /** Send the final answer and drop the progress message. */
 bool cap_im_tg_progress_active(void);
 
@@ -355,6 +368,7 @@ esp_err_t cap_im_tg_cmd_settings(const cap_im_tg_cmd_ctx_t *ctx);
 esp_err_t cap_im_tg_cmd_new(const cap_im_tg_cmd_ctx_t *ctx);
 esp_err_t cap_im_tg_cmd_stop(const cap_im_tg_cmd_ctx_t *ctx);
 esp_err_t cap_im_tg_cmd_retry(const cap_im_tg_cmd_ctx_t *ctx);
+esp_err_t cap_im_tg_cmd_resend(const cap_im_tg_cmd_ctx_t *ctx);
 esp_err_t cap_im_tg_cmd_sessions(const cap_im_tg_cmd_ctx_t *ctx);
 void cap_im_tg_retention_tick(void);
 esp_err_t cap_im_tg_cmd_switch(const cap_im_tg_cmd_ctx_t *ctx);
@@ -443,13 +457,14 @@ void cap_im_tg_format_duration(int64_t total_seconds, char *buf, size_t size);
 void cap_im_tg_format_clock(int64_t unix_seconds, char *buf, size_t size);
 bool cap_im_tg_parse_u32(const char *text, uint32_t min, uint32_t max, uint32_t *out);
 bool cap_im_tg_parse_delay(const char **cursor, int64_t *out_ms);
-/** Latest administrator request, kept for /retry. */
-void cap_im_tg_note_last_request(const char *text, const char *tool_calls_csv);
-/** Update the tool list of the most recent request (from the core observer). */
-void cap_im_tg_note_last_tools(const char *tool_calls_csv);
 esp_err_t cap_im_tg_scheduler_setup(void);
-bool cap_im_tg_take_last_request(char *text, size_t text_size,
-                                 char *tools, size_t tools_size);
+
+/* Bounded receipts refer to persisted history, never retained prompt copies. */
+void cap_im_tg_history_completed(const claw_core_completion_summary_t *summary);
+esp_err_t cap_im_tg_history_action_token(uint32_t request_id, const char *session_id,
+                                         char *token, size_t token_size);
+esp_err_t cap_im_tg_history_retry(const cap_im_tg_cmd_ctx_t *ctx, const char *token);
+esp_err_t cap_im_tg_history_continue(const cap_im_tg_cmd_ctx_t *ctx, const char *token);
 
 /* shared helpers used by handlers */
 /** Send a localized, formatted reply to the invoking chat. */
@@ -469,6 +484,13 @@ esp_err_t cap_im_tg_publish_text(const char *chat_id,
                                  const char *sender_id,
                                  const char *message_id,
                                  const char *text);
+/** Publish using the session captured before asynchronous work started. */
+esp_err_t cap_im_tg_publish_text_session(const char *chat_id,
+                                         const char *sender_id,
+                                         const char *message_id,
+                                         const char *text,
+                                         const char *session_id,
+                                         const char *public_session_id);
 
 #ifdef __cplusplus
 }

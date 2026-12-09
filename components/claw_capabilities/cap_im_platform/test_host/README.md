@@ -1,0 +1,103 @@
+# Telegram host tests
+
+## HTTP transport reliability
+
+The runner compiles the complete production `cap_im_tg_http.c` and Markdown
+renderer, replacing only platform includes with host stubs. HTTP responses and
+delays are scripted: no Telegram API or network request is performed.
+
+```bash
+python3 run_http_transport_tests.py --cjson-dir "$IDF_PATH/components/json/cJSON"
+```
+
+Requires a C compiler, Python 3 and cJSON sources. The build enables AddressSanitizer,
+UndefinedBehaviorSanitizer and compiler warnings as errors. Under an executor
+that prevents LeakSanitizer from operating through ptrace, use
+`ASAN_OPTIONS=detect_leaks=0` for that run and report the limitation.
+
+The assertions cover:
+
+- 2xx requires a valid JSON response with `ok: true`;
+- retry only after HTTP 429 with Telegram `ok: false`, `error_code: 429` and a
+  positive integer `parameters.retry_after` no greater than two seconds;
+- at most one retry of the same serialized API request, with HTTP resources
+  released before the bounded wait;
+- no automatic retry after timeout, transport failure, 5xx, oversized response,
+  malformed JSON, missing/invalid delay or a longer flood-control delay;
+- a plain-text chunk failure stops the sequence and cannot be masked by a later
+  successful chunk;
+- confirmed HTTP 400 entity rejection permits a plain-text fallback for that
+  HTML chunk only; ambiguous failures never trigger fallback or full-answer replay.
+
+The response policy follows Telegram's
+[ResponseParameters](https://core.telegram.org/bots/api#responseparameters).
+Longer rate limits return failure promptly. There is no global sleep gate,
+background resend queue, multipart upload retry or live delivery test here.
+
+## Progress, Stop and captured sessions
+
+```bash
+python3 run_progress_session_tests.py --cjson-dir "$IDF_PATH/components/json/cJSON"
+```
+
+This compiles the complete progress implementation and extracts the production
+Stop handler, final-answer handler, router session-binding helpers and input
+validators. Platform tasks, diagnostics, session lookup and network delivery
+are scripted. The same sanitizer and compiler settings apply.
+
+Covered cases include exact-request Stop; old message, wrong chat, stale ID and
+reboot-reused ID rejection before Core cancellation; no Stop for another
+session or image preprocessing; updating Stop when the active request changes;
+generation changes while a progress send/edit is in flight; rejecting late
+photo labels/finish from an older generation in the same session; and final
+answers preserving newer queued/running progress. Router cases reject deleted
+aliases and mismatched chat/agent/channel, reject an old public session ID after
+the same alias/internal ID is deleted and recreated, preserve a captured alias
+after the current selection changes, copy its ID before freeing JSON metadata, and keep
+custom non-chat routing policies. These are host simulations, not device or
+live Telegram checks.
+
+## Markdown renderer
+
+```bash
+cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror test_markdown.c ../src/cap_im_tg_markdown.c -o /tmp/test_markdown
+/tmp/test_markdown
+```
+
+The renderer tests cover escaping, balanced tags, text limits and splitting of
+Russian, Latvian and non-BMP characters.
+
+## Persisted-history actions and confirmation dispatch
+
+```bash
+python3 run_history_tests.py --cjson-dir "$IDF_PATH/components/json/cJSON"
+```
+
+The runner compiles production history actions, keyboards and RU/EN strings,
+plus the actual registry/confirmation functions extracted without changing their
+bodies. Session storage and delivery are fixtures. It covers a complete 40,000-byte
+Russian prompt, switching sessions before confirmation, the real `cfm:<token>`
+callback, single-use/expired/evicted receipts, stale Continue, failed persistence
+with identical old answer text, modified/deleted sources and busy sessions.
+Resend tests verify large answers and saved failure notes, delivery-state errors
+and zero agent submissions. Disabled quick actions perform zero history reads
+on completion. Returned history strings transfer ownership without a second
+full-text allocation.
+
+## Attachment ingress and Reply context
+
+```bash
+python3 run_ingress_tests.py --cjson-dir "$IDF_PATH/components/json/cJSON"
+```
+
+This compiles the actual extracted ingress helpers with mocked queue, storage
+and capability boundaries. It checks session capture before enqueue and
+alias switching, explicit image context, deleted/foreign session rejection,
+same-chat/forwarded/caption replies, UTF-8 quote boundaries and an untruncated
+5,999-byte new message. Invalid message ids, queue exhaustion, failed publication
+and sequential allocation failures are covered. An allocation ledger checks
+cleanup even when the host prevents LeakSanitizer from running.
+
+All four runners use ASan/UBSan and warnings as errors. They exercise deterministic
+host scenarios, not real FreeRTOS scheduling, Telegram delivery, Wi-Fi or hardware
+heap/stack measurements.

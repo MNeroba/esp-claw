@@ -13,6 +13,7 @@
 #include "cap_im_tg_internal.h"
 
 #include <stdio.h>
+#include <inttypes.h>
 #include <string.h>
 
 #include "claw_agent_mgr.h"
@@ -32,14 +33,17 @@ static const char *TAG = "cap_im_tg_progress";
 #define CAP_IM_TG_PROGRESS_TIMEOUT_MS   (10 * 60 * 1000)
 #define CAP_IM_TG_PROGRESS_TEXT_MAX     512
 #define CAP_IM_TG_PROGRESS_ID_MAX       24
+#define CAP_IM_TG_PROGRESS_MARKUP_MAX   192
 
 typedef struct {
     bool active;
     char chat_id[32];
+    char session_id[CLAW_CORE_ACTIVE_SESSION_ID_SIZE];
     char message_id[CAP_IM_TG_PROGRESS_ID_MAX];
+    uint32_t generation;
+    uint32_t request_id;
     int64_t started_ms;
     int64_t last_edit_ms;
-    uint64_t tool_baseline;
     char last_text[CAP_IM_TG_PROGRESS_TEXT_MAX];
     char stage_label[96];
 } cap_im_tg_progress_state_t;
@@ -48,6 +52,7 @@ static struct {
     TaskHandle_t task;
     SemaphoreHandle_t lock;
     volatile bool stop;
+    uint32_t generation;
     cap_im_tg_progress_state_t run;
 } s_progress;
 
@@ -187,8 +192,7 @@ static void cap_im_tg_progress_render(char *buf,
         }
     }
     if (diag) {
-        unsigned active_tools = diag->tool_calls > run->tool_baseline
-                                ? (unsigned)(diag->tool_calls - run->tool_baseline) : 0;
+        unsigned active_tools = (unsigned)diag->active_tool_calls;
         written = snprintf(buf + used, size - used, "\n🛠️ %s: %u",
                            cap_im_tg_tr(lang, "progress_label_tools"), active_tools);
         if (written > 0 && (size_t)written < size - used) {
@@ -197,16 +201,23 @@ static void cap_im_tg_progress_render(char *buf,
     }
 }
 
-static void cap_im_tg_progress_send_stop_button(char *out, size_t size)
+static void cap_im_tg_progress_send_stop_button(char *out, size_t size, uint32_t request_id)
 {
+    /* A queued message or image preprocessing stage has no cancellable core
+     * run yet. Never offer an unbound Stop action. */
+    if (!request_id) {
+        strlcpy(out, "{\"inline_keyboard\":[]}", size);
+        return;
+    }
     cJSON *keyboard = cap_im_tg_kb_new();
+    char data[32];
 
     if (!keyboard) {
         out[0] = '\0';
         return;
     }
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_stop"),
-                           "prg:stop");
+    snprintf(data, sizeof(data), "prg:stop:%" PRIu32, request_id);
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_stop"), data);
     char *json = cap_im_tg_kb_finish(keyboard);
 
     if (!json) {
@@ -259,8 +270,14 @@ static void cap_im_tg_progress_worker(void *arg)
         if (core) {
             (void)claw_core_get_diagnostics(core, &diag);
         }
-        claw_core_agent_loop_phase_t phase = core ? claw_core_get_agent_loop_phase(core)
-                                                  : CLAW_CORE_AGENT_LOOP_PHASE_IDLE;
+        bool own_run = !run.stage_label[0] && diag.active_request_id &&
+                       strcmp(diag.active_session_id, run.session_id) == 0;
+        uint32_t request_id = own_run ? diag.active_request_id : 0;
+        claw_core_agent_loop_phase_t phase = own_run ? diag.phase : CLAW_CORE_AGENT_LOOP_PHASE_IDLE;
+        if (!own_run) {
+            diag.current_tool[0] = '\0';
+            diag.active_tool_calls = 0;
+        }
         stage = cap_im_tg_progress_stage_text(cap_im_tg_lang_current(), phase,
                                               diag.current_tool,
                                               stage_buf,
@@ -270,7 +287,7 @@ static void cap_im_tg_progress_worker(void *arg)
 
         cap_im_tg_progress_lock();
         bool still_active = s_progress.run.active &&
-                            strcmp(s_progress.run.chat_id, run.chat_id) == 0;
+                            s_progress.run.generation == run.generation;
         bool has_message = run.message_id[0] != '\0';
         int64_t last_edit = run.last_edit_ms;
         char message_id[CAP_IM_TG_PROGRESS_ID_MAX];
@@ -288,12 +305,12 @@ static void cap_im_tg_progress_worker(void *arg)
             if (now - run.started_ms < CAP_IM_TG_PROGRESS_FIRST_MS) {
                 continue;
             }
-            char stop_json[192];
+            char stop_json[CAP_IM_TG_PROGRESS_MARKUP_MAX];
             char *response = NULL;
             cJSON *body = cJSON_CreateObject();
             char *body_json;
 
-            cap_im_tg_progress_send_stop_button(stop_json, sizeof(stop_json));
+            cap_im_tg_progress_send_stop_button(stop_json, sizeof(stop_json), request_id);
             if (!body) {
                 continue;
             }
@@ -321,10 +338,16 @@ static void cap_im_tg_progress_worker(void *arg)
 
                     snprintf(id, sizeof(id), "%lld", (long long)msg_id->valuedouble);
                     cap_im_tg_progress_lock();
-                    strlcpy(s_progress.run.message_id, id, sizeof(s_progress.run.message_id));
-                    strlcpy(s_progress.run.last_text, text, sizeof(s_progress.run.last_text));
-                    s_progress.run.last_edit_ms = now;
+                    bool current = s_progress.run.active &&
+                                   s_progress.run.generation == run.generation;
+                    if (current) {
+                        strlcpy(s_progress.run.message_id, id, sizeof(s_progress.run.message_id));
+                        strlcpy(s_progress.run.last_text, text, sizeof(s_progress.run.last_text));
+                        s_progress.run.last_edit_ms = now;
+                        s_progress.run.request_id = request_id;
+                    }
                     cap_im_tg_progress_unlock();
+                    if (!current) (void)cap_im_tg_api_delete_message(run.chat_id, id);
                 }
                 cJSON_Delete(root);
             }
@@ -333,13 +356,27 @@ static void cap_im_tg_progress_worker(void *arg)
             continue;
         }
 
-        if (now - last_edit < CAP_IM_TG_PROGRESS_EDIT_MS || strcmp(previous, text) == 0) {
+        if (now - last_edit < CAP_IM_TG_PROGRESS_EDIT_MS ||
+                (strcmp(previous, text) == 0 && run.request_id == request_id)) {
             continue;
         }
-        if (cap_im_tg_api_edit_text(run.chat_id, message_id, text, NULL) == ESP_OK) {
+        char *markup = NULL;
+        if (run.request_id != request_id) {
+            markup = malloc(CAP_IM_TG_PROGRESS_MARKUP_MAX);
+            if (!markup) continue;
+            cap_im_tg_progress_send_stop_button(markup, CAP_IM_TG_PROGRESS_MARKUP_MAX, request_id);
+            if (!markup[0]) { free(markup); continue; }
+        }
+        esp_err_t edited = markup ? cap_im_tg_api_edit_markup(run.chat_id, message_id, text, markup, NULL)
+                                  : cap_im_tg_api_edit_text(run.chat_id, message_id, text, NULL);
+        free(markup);
+        if (edited == ESP_OK) {
             cap_im_tg_progress_lock();
-            strlcpy(s_progress.run.last_text, text, sizeof(s_progress.run.last_text));
-            s_progress.run.last_edit_ms = now;
+            if (s_progress.run.active && s_progress.run.generation == run.generation) {
+                strlcpy(s_progress.run.last_text, text, sizeof(s_progress.run.last_text));
+                s_progress.run.last_edit_ms = now;
+                s_progress.run.request_id = request_id;
+            }
             cap_im_tg_progress_unlock();
         }
     }
@@ -401,29 +438,75 @@ void cap_im_tg_progress_begin(const char *chat_id)
     if (!s_progress.task || !chat_id) {
         return;
     }
-    claw_core_handle_t core = claw_agent_mgr_get_root_core();
-    claw_core_diagnostics_t diag = {0};
-
-    if (core) {
-        (void)claw_core_get_diagnostics(core, &diag);
+    char *session_id = malloc(CLAW_SESSION_MGR_ID_SIZE);
+    if (!session_id) return;
+    if (cap_im_tg_current_session(session_id, CLAW_SESSION_MGR_ID_SIZE) == ESP_OK) {
+        cap_im_tg_progress_begin_session(chat_id, session_id);
     }
+    free(session_id);
+}
+
+uint32_t cap_im_tg_progress_begin_session(const char *chat_id, const char *session_id)
+{
+    if (!s_progress.task || !chat_id || !session_id || !session_id[0] ||
+            strlen(session_id) >= sizeof(s_progress.run.session_id)) return 0;
+    char old_chat[32];
+    char old_message[CAP_IM_TG_PROGRESS_ID_MAX];
     cap_im_tg_progress_lock();
+    strlcpy(old_chat, s_progress.run.chat_id, sizeof(old_chat));
+    strlcpy(old_message, s_progress.run.message_id, sizeof(old_message));
     memset(&s_progress.run, 0, sizeof(s_progress.run));
     s_progress.run.active = true;
+    s_progress.run.generation = ++s_progress.generation;
+    if (!s_progress.run.generation) s_progress.run.generation = ++s_progress.generation;
+    uint32_t generation = s_progress.run.generation;
     s_progress.run.started_ms = cap_im_tg_progress_now_ms();
-    s_progress.run.tool_baseline = diag.tool_calls;
     strlcpy(s_progress.run.chat_id, chat_id, sizeof(s_progress.run.chat_id));
+    strlcpy(s_progress.run.session_id, session_id, sizeof(s_progress.run.session_id));
     cap_im_tg_progress_unlock();
+    if (old_message[0]) (void)cap_im_tg_api_delete_message(old_chat, old_message);
+    return generation;
 }
 
 void cap_im_tg_progress_set_label(const char *stage_label)
 {
+    cap_im_tg_progress_set_label_session(NULL, stage_label);
+}
+
+void cap_im_tg_progress_set_label_session(const char *session_id, const char *stage_label)
+{
     if (!stage_label) return;
     cap_im_tg_progress_lock();
-    if (s_progress.run.active) {
+    if (s_progress.run.active &&
+            (!session_id || strcmp(s_progress.run.session_id, session_id) == 0)) {
         strlcpy(s_progress.run.stage_label, stage_label, sizeof(s_progress.run.stage_label));
     }
     cap_im_tg_progress_unlock();
+}
+
+void cap_im_tg_progress_set_label_generation(uint32_t generation, const char *stage_label)
+{
+    if (!generation || !stage_label) return;
+    cap_im_tg_progress_lock();
+    if (s_progress.run.active && s_progress.run.generation == generation) {
+        strlcpy(s_progress.run.stage_label, stage_label, sizeof(s_progress.run.stage_label));
+    }
+    cap_im_tg_progress_unlock();
+}
+
+void cap_im_tg_progress_finish_generation(uint32_t generation)
+{
+    if (!generation) return;
+    char chat_id[32] = {0};
+    char message_id[CAP_IM_TG_PROGRESS_ID_MAX] = {0};
+    cap_im_tg_progress_lock();
+    if (s_progress.run.active && s_progress.run.generation == generation) {
+        strlcpy(chat_id, s_progress.run.chat_id, sizeof(chat_id));
+        strlcpy(message_id, s_progress.run.message_id, sizeof(message_id));
+        s_progress.run.active = false;
+    }
+    cap_im_tg_progress_unlock();
+    if (message_id[0]) (void)cap_im_tg_api_delete_message(chat_id, message_id);
 }
 
 void cap_im_tg_progress_begin_label(const char *chat_id, const char *stage_label)
@@ -439,6 +522,12 @@ void cap_im_tg_progress_begin_label(const char *chat_id, const char *stage_label
 
 void cap_im_tg_progress_finish(const char *chat_id, bool cancelled, bool failed)
 {
+    cap_im_tg_progress_finish_session(chat_id, NULL, cancelled, failed);
+}
+
+void cap_im_tg_progress_finish_session(const char *chat_id, const char *session_id,
+                                        bool cancelled, bool failed)
+{
     (void)cancelled;
     (void)failed;
     if (!s_progress.task) {
@@ -446,7 +535,8 @@ void cap_im_tg_progress_finish(const char *chat_id, bool cancelled, bool failed)
     }
     cap_im_tg_progress_lock();
     bool active = s_progress.run.active &&
-                  (!chat_id || strcmp(s_progress.run.chat_id, chat_id) == 0);
+                  (!chat_id || strcmp(s_progress.run.chat_id, chat_id) == 0) &&
+                  (!session_id || strcmp(s_progress.run.session_id, session_id) == 0);
     char message_id[CAP_IM_TG_PROGRESS_ID_MAX];
     char run_chat[32];
 
@@ -472,4 +562,27 @@ bool cap_im_tg_progress_active(void)
     active = s_progress.run.active;
     cap_im_tg_progress_unlock();
     return active;
+}
+
+void cap_im_tg_progress_dismiss(const char *chat_id, const char *message_id)
+{
+    if (!chat_id || !message_id || !message_id[0]) return;
+    cap_im_tg_progress_lock();
+    if (strcmp(s_progress.run.chat_id, chat_id) == 0 &&
+            strcmp(s_progress.run.message_id, message_id) == 0) {
+        s_progress.run.active = false;
+    }
+    cap_im_tg_progress_unlock();
+    (void)cap_im_tg_api_delete_message(chat_id, message_id);
+}
+
+bool cap_im_tg_progress_stop_matches(const char *chat_id, const char *message_id, uint32_t request_id)
+{
+    if (!chat_id || !message_id || !request_id) return false;
+    cap_im_tg_progress_lock();
+    bool matches = s_progress.run.active && s_progress.run.request_id == request_id &&
+                   strcmp(s_progress.run.chat_id, chat_id) == 0 &&
+                   strcmp(s_progress.run.message_id, message_id) == 0;
+    cap_im_tg_progress_unlock();
+    return matches;
 }

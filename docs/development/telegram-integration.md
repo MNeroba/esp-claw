@@ -1,12 +1,13 @@
-# Telegram integration 2.0
+# Telegram integration
 
 Telegram is a first-class control surface for ESP-Claw: every supported action
 is a deterministic command handled on the device, and the agent is only
 invoked for free-text conversation or explicit skill-draft work.
 
 This document describes the implemented architecture, the command registry, the
-localization and menu-registration model, runtime behaviour, and the checks
-that were performed on hardware.
+localization and menu-registration model, runtime behaviour, and validation.
+The December 2026 reliability changes are host-validated; the historical
+Telegram 2.0 hardware checks below do not validate this new firmware.
 
 ## Architecture
 
@@ -48,7 +49,8 @@ Module layout (`components/claw_capabilities/cap_im_platform/src/`):
 | `cap_im_tg_menu.c` | `setMyCommands` worker, retries, registration snapshot, registry JSON |
 | `cap_im_tg_progress.c` | Single editable progress message driven by Agent Loop phases |
 | `cap_im_tg_cmd_*.c` | Command handlers grouped by domain |
-| `cap_im_tg_util.c` | Formatting helpers and the last-request memory used by `/retry` |
+| `cap_im_tg_util.c` | Small formatting and parsing helpers |
+| `cap_im_tg_history.c` | Bounded answer receipts, pinned Retry/Continue and saved-message redelivery |
 
 A single command table drives dispatch, `/help`, and `setMyCommands`; there is no
 second list to keep in sync.
@@ -68,7 +70,8 @@ operation needs an explicit confirmation.
 | `/settings` | core | – | Toggles, menu status, refresh button |
 | `/new [name]` | dialog | session | Creates a session, never deletes others |
 | `/stop` | dialog | session | Cancels the run of the current session |
-| `/retry` | dialog | session | Confirms first when the previous run used tools |
+| `/retry` | dialog | session, memory | Confirms and repeats the complete saved user text in the selected session |
+| `/resend` | dialog | session, memory | Sends the last saved assistant message again, without invoking the LLM or tools |
 | `/sessions` | dialog | session | Paginated inline keyboard |
 | `/switch [id]` | dialog | session | Alias switching through the session manager |
 | `/rename [name]` | dialog | session | Display title sidecar; the session id is unchanged |
@@ -178,7 +181,8 @@ All keyboards go through one small manager (`cap_im_tg_ui.c`):
   status, directory listing).
 * **Single-use callbacks.** Confirmation tokens are consumed once, and
   quick-action keyboards (Retry/Continue/Save as skill) are stripped from the
-  answer message on first use.
+  answer message on first use. Confirmation routing accepts the emitted
+  `cfm:<token>` form as well as `cfm:<verb>:<token>`.
 * **Expiry without a new task.** The manager keeps the chat/message id and an
   open timestamp. The existing menu worker calls `cap_im_tg_ui_expire()` on
   its normal tick, so an expired menu loses its buttons; callbacks that still
@@ -191,17 +195,69 @@ All keyboards go through one small manager (`cap_im_tg_ui.c`):
 * One message per run, created after ~0.9 s and edited in place at most every
   2.5 s; unchanged text is skipped, and the message is deleted when the final
   answer is delivered.
-* Stages come from `claw_core_get_agent_loop_phase()`: preparing context,
-  waiting for the model, running a tool (name from the new
-  `claw_core_diagnostics_t.current_tool`), processing the result, finalizing.
+* Stages come from the existing diagnostics snapshot: preparing context,
+  waiting for the model, running a tool, processing the result, finalizing.
+  A different session's active run is not displayed as this request's progress.
 * The message also shows the elapsed time, the active model, and the number of
   tool calls; the iteration number is not exposed by the core, so it is not
   fabricated.
-* A **Stop** button cancels the session run. The temporary message is deleted
+* A **Stop** button cancels its exact run id. The callback must also match the
+  currently tracked chat and progress message, so a stale button or an id reused
+  after reboot cannot cancel a different request. Queued work and photo
+  preprocessing do not offer a Stop button for an unrelated active run.
+  The temporary message is deleted
   on every outcome (success, error, cancellation) and after ten minutes if no
   result arrives.
 * Live progress can be disabled in `/settings`; when disabled no extra message
   is created.
+* Asynchronous photo work keeps a progress generation. Its delayed labels,
+  completion and HTTP results cannot overwrite a newer progress message,
+  including another message in the same session.
+
+## Conversation identity and recovery
+
+* Text and queued attachments capture the internal and public Telegram session
+  ids before publishing or downloading. The existing router carries that id
+  into the agent only for trusted Telegram chat ingress, revalidating the
+  public catalog entry against the same root agent and chat. Switching sessions
+  while a file downloads does not move it
+  to the newly selected session. Deleted or mismatched sessions fail closed;
+  recreating the same alias does not accept a job with the old public id.
+  Explicit custom router policies such as `global` keep their existing meaning.
+* A text **Reply** includes one quoted text/caption and its Telegram message id.
+  The quote is limited to 1,024 UTF-8 bytes; the new user text is retained in
+  full at ingress and placed first. The unchanged 4,096-character stored-text
+  limit therefore preserves a normal maximum-length Telegram user message;
+  the trailing quote may be omitted at that limit. Replies use the session
+  selected when the new message is received. Telegram message ids are not
+  treated as a cross-session lookup.
+  Replying to a photo retains the existing photo-reanalysis path.
+* With quick actions enabled, a completed answer gets a bounded receipt only
+  after its consumed user messages and final answer were successfully persisted
+  and the saved tail matches. Eight receipts retain ids, ordinals and hashes,
+  never prompt or answer bodies. Tokens expire after ten minutes and are
+  single use. With quick actions disabled, this completion path performs no
+  history reads.
+* **Retry** is tied to the saved user record and original session. `/retry`
+  selects the last saved user text in the currently selected session. Both
+  show a session name, a bounded preview and a confirmation warning that tools
+  may execute again. The confirmation pins the same record even if another
+  session is selected while it is open. The complete stored text is repeated;
+  the old 511-byte in-memory truncation is gone. Attachments are not
+  automatically downloaded or reanalysed by Retry; replying to the original
+  photo is the explicit way to request a fresh image analysis.
+* **Continue** stays in the answer's original session and is rejected if the
+  saved conversation has since advanced. An expired, deleted, modified or
+  unavailable source never falls back to another request.
+* `/resend` reads the last saved assistant message in the selected idle session
+  and sends it through the existing formatter. It may be an answer or a saved
+  failure note. No model or tool runs, and no new history record is created.
+  The existing delivery state becomes `pending`, then `submitted` or `failed`.
+  This is an explicit complete copy, not exactly-once continuation: after a
+  timeout or partial delivery, previously received parts can appear again.
+* Queue exhaustion, allocation failure, download/save failure and core
+  submission rejection produce RU/EN notices when Telegram transport is
+  available. Accepted updates are never automatically replayed into the agent.
 
 ## Formatting and long answers
 
@@ -209,14 +265,22 @@ All keyboards go through one small manager (`cap_im_tg_ui.c`):
   (escaping, fenced/inline code, bold, links, headers, URL autolinking).
 * The renderer is host-tested (`test_host/test_markdown.c`): stray `<`, `&`,
   unterminated constructs and unbalanced tags are covered.
-* If the rendered HTML exceeds one message or Telegram rejects the entities, the
-  answer is resent as plain text once; long answers are chunked on UTF-8
-  boundaries with fence-aware splitting, and generated reports are sent as
+* Long HTML answers are split into valid parts. A confirmed entity rejection
+  retries only the rejected part as plain text; previously delivered parts
+  are not repeated. Text is chunked on UTF-8 boundaries with fence-aware
+  splitting, and generated reports are sent as
   `.json`/`.md`/`.txt` documents instead of dozens of messages.
 * Command replies are plain text: no markup can mangle skill ids or paths.
-* Every final agent answer carries a compact quick-action row: **Retry**
-  (confirmed again when the previous run used tools), **Continue** (a normal
-  follow-up turn) and **Save as skill** (points at `/skill_save ID`).
+* When quick actions are enabled and a completion receipt is available, a final
+  answer carries **Retry**, **Continue** and **Save as skill** (which points at
+  `/skill_save ID`). Other sends do not acquire actions for an unrelated run.
+* JSON Bot API calls require a valid `ok: true` response. Only an explicit HTTP
+  429 rejection with `error_code: 429` and integer `retry_after` of one or two
+  seconds permits one automatic retry of that API call. HTTP resources are
+  released before the bounded wait. Longer rate limits, timeouts, transport
+  errors, 5xx and malformed replies fail without automatic replay. Multipart
+  uploads keep their existing behaviour. See Telegram's
+  [ResponseParameters](https://core.telegram.org/bots/api#responseparameters).
 
 ## Media and voice
 
@@ -228,6 +292,12 @@ All keyboards go through one small manager (`cap_im_tg_ui.c`):
 * Voice messages require an STT backend. `cap_im_tg_set_stt_provider()` is the
   seam; with no provider installed the bot answers that recognition is not
   configured. There is no TTS component in this release.
+* On 9 December 2026, the public
+  [OpenCode Go model catalog](https://opencode.ai/inference/go/v1/models)
+  advertises text and JPEG/PNG/GIF/WebP inputs for `deepseek-v4.1-flash`, with
+  no audio input. Sending a voice file through that same chat route is not
+  implemented or presented as supported. No separate transcription provider,
+  paid audio probe or audio-processing UI was added.
 
 ## Security
 
@@ -235,8 +305,7 @@ All keyboards go through one small manager (`cap_im_tg_ui.c`):
 * Commands addressed to other bots (`/cmd@other_bot`) are ignored, including
   when `getMe` has not answered yet.
 * Destructive actions require a single-use, expiring confirmation: reboot,
-  memory deletion, task deletion, skill publication and discard, retrying a run
-  that used tools.
+  memory deletion, task deletion, skill publication and discard, and Retry.
 * `/files` and `/download` are confined to the DATA root; `router_rules`,
   `scheduler`, `.recovery`, NVS-like names and any `..` segment are denied.
 * Tokens are never rendered: `/llm status` masking is reused, diagnostics keep
@@ -258,7 +327,62 @@ All keyboards go through one small manager (`cap_im_tg_ui.c`):
   request without pins performs no extra allocation.
 * The progress message is rate limited well below Telegram's edit limits.
 
-## Verification performed
+## Reliability validation on 9 December 2026
+
+Baseline: `d307ae13caa1030418a7597099ebfa38c16a76ca`. ESP-IDF 5.5.3,
+`esp32_s3_n16r8`, the existing XIP configuration and compiler options.
+
+* The four documented [Telegram host suites](../../components/claw_capabilities/cap_im_platform/test_host/README.md)
+  pass with ASan, UBSan and compiler warnings as errors. They exercise actual
+  production functions with mocked platform boundaries, including allocation
+  failures, session deletion/recreation, real confirmation dispatch, stale Stop,
+  asynchronous progress races, response validation and failed-chunk handling.
+* The actual history normalizer preserves 4,096 user characters in ASCII,
+  Cyrillic, CJK and emoji Reply tests; the existing limit is unchanged.
+* The Markdown renderer suite, RU/EN placeholder checks, `pnpm typecheck`,
+  `pnpm build`, documentation alignment and documentation build pass.
+* Firmware build and app partition-size validation pass. Only pre-existing
+  unused-symbol and duplicate/unknown Kconfig warnings remain.
+* LeakSanitizer cannot operate under the executor's ptrace restrictions and
+  was disabled for these runs; ASan/UBSan ran, and ingress allocation ledgers
+  separately check ownership and cleanup.
+
+| Build measurement | Baseline | Updated | Change |
+| --- | ---: | ---: | ---: |
+| Application binary | 3,350,512 B | 3,364,144 B | +13,632 B (0.41%) |
+| Embedded frontend gzip | 217,270 B | 217,270 B | Unchanged, byte-for-byte |
+| Internal `.dram0.data` | 27,580 B | 27,580 B | Unchanged |
+| Internal `.dram0.bss` | 46,496 B | 46,568 B | +72 B |
+| External `.ext_ram.bss` | 25,544 B | 25,544 B | Unchanged |
+| XIP-aligned `.ext_ram.dummy` | 3,211,232 B | 3,342,304 B | +131,072 B |
+
+The BSS figure alone does not describe the PSRAM cost. With instructions and
+rodata copied to PSRAM, the extra code/data crosses two 64 KiB MMU boundaries.
+XIP reservation grows by 128 KiB. ESP-IDF returns the rodata alignment gap as
+a separate heap pool: its size grows from 2,664 to 63,672 bytes. The calculated
+change in total PSRAM heap budget is therefore `-131072 + 61008 = -70064 B`
+(about 68.42 KiB less). The main continuous region is 128 KiB smaller; the
+post-boot largest free block also depends on subsequent allocations. This
+follows the ELF layout and ESP-IDF 5.5.3's
+[PSRAM heap setup](https://github.com/espressif/esp-idf/blob/v5.5.3/components/esp_psram/system_layer/esp_psram.c)
+and [ESP32-S3 linker layout](https://github.com/espressif/esp-idf/blob/v5.5.3/components/esp_system/ld/esp32s3/sections.ld.in).
+It is a build-time estimate, not a hardware heap measurement.
+
+No additional task, periodic poll, model request, NVS schema or storage format
+is introduced. Quick actions off means no completion-history read. Enabling
+them adds a bounded tail lookup that reads the existing 10-byte-per-record
+history index; its cost is linear in session length and is not zero. Retry and
+Resend transfer the selected text buffer instead of retaining a second copy.
+
+The board was unavailable. Real Telegram delivery, Wi-Fi failure/recovery,
+FreeRTOS timing, stack watermarks, minimum heap and largest free block remain
+unverified. No device was flashed, and no paid LLM or Telegram API call was
+used for these tests.
+
+## Historical Telegram 2.0 verification
+
+These are earlier device results. The board was unavailable for the December
+2026 reliability changes; none of the following device checks was repeated.
 
 Device (ESP32-S3 N16R8, firmware in `ota_1`):
 

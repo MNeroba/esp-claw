@@ -32,3 +32,31 @@ Every inbound message is checked before text or attachments are published to the
 ## Runtime
 
 The Telegram gateway uses Bot API long polling, deduplicates updates, downloads supported attachments asynchronously, and exposes text and media send capabilities to the agent. The `edge_agent` build binds the `telegram` event channel to those capabilities.
+
+Text and attachments keep the session selected when they are received, including
+files waiting in the download queue. A text Reply adds a bounded quote to that
+session; it does not switch back to the quoted message's original session.
+Your new text takes priority within the existing history limit; the trailing
+quote may be omitted from saved history when that limit is reached.
+
+## Retry and delivery recovery
+
+| Action | Behaviour |
+| --- | --- |
+| `/retry` | Confirm and repeat the complete saved user text in the selected session. Tools may execute again. |
+| **Retry** below an answer | Repeat that answer's saved user text in its original session after confirmation. |
+| **Continue** below an answer | Continue in the original session, provided its saved conversation has not advanced. |
+| `/resend` | Deliver the last saved assistant message again, without invoking the model or tools. |
+| **Stop** on progress | Cancel the exact run shown by that progress message. Stale buttons cannot cancel a newer run. |
+
+Quick actions must be enabled in Telegram settings and require a successfully
+saved source. Their tokens expire after ten minutes. Retry does not automatically
+download or analyse attachments again; reply to the original photo for a fresh
+image analysis. A resend is a complete copy and can repeat parts that arrived
+before a delivery failure. It can also return a saved failure note.
+
+Requests that cannot enter a queue or whose attachment cannot be saved receive
+an error notice when Telegram is reachable. Timeouts are not automatically
+replayed, because Telegram might already have accepted the message. An explicit
+429 rejection with a one- or two-second `retry_after` allows one bounded retry
+of that API call.
