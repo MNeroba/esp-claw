@@ -88,6 +88,9 @@ typedef struct {
     uint32_t max_output_tokens;
     uint32_t max_iterations;
     uint32_t max_tool_calls;
+    /* Trusted Web Chat ingress only: {"prompt": "...", "paths": [absolute paths]}.
+     * Cloned by the request queue. Never persisted as a Base64/user message. */
+    const char *image_input_json;
 } claw_core_request_t;
 
 typedef enum {

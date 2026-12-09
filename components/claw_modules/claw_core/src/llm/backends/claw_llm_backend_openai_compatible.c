@@ -15,6 +15,7 @@
 #include "llm/claw_llm_http_transport.h"
 #include "llm/claw_llm_diag.h"
 #include "llm/media/claw_media_pipeline.h"
+#include "claw_web_image_path.h"
 #include "mbedtls/sha256.h"
 
 #define OPENCODE_SESSION_HEADER_VALUE_SIZE 29
@@ -360,6 +361,72 @@ static esp_err_t parse_chat_response(const char *body,
     return ESP_OK;
 }
 
+/* Transform only the selected CURRENT user message, in the transport-owned
+ * copy. History and Agent Core never own or serialize these Base64 strings. */
+static esp_err_t attach_web_images(const openai_compatible_backend_ctx_t *ctx,
+                                   const claw_llm_model_profile_t *profile,
+                                   const claw_llm_chat_request_t *request,
+                                   cJSON *message, char **out_error_message)
+{
+    const cJSON *paths = cJSON_GetObjectItemCaseSensitive(request->image_input, "paths");
+    const char *prompt = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(request->image_input, "prompt"));
+    const char *role = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(message, "role"));
+    if (!role || strcmp(role, "user") != 0 || !prompt || !cJSON_IsArray(paths) ||
+            !cJSON_GetArraySize(paths) || cJSON_GetArraySize(paths) > (int)CLAW_WEB_IMAGE_MAX_COUNT) {
+        *out_error_message = dup_printf("Invalid image attachment message");
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON *content = cJSON_CreateArray();
+    cJSON *block = cJSON_CreateObject();
+    cJSON *value = NULL;
+    esp_err_t err = ESP_ERR_NO_MEM;
+    if (!content || !block || !cJSON_AddStringToObject(block, "type", "text") ||
+            !cJSON_AddStringToObject(block, "text", prompt) ||
+            !cJSON_AddItemToArray(content, block)) goto cleanup;
+    block = NULL;
+    size_t remaining = CLAW_WEB_IMAGE_MAX_TOTAL_BYTES;
+    cJSON *path;
+    cJSON_ArrayForEach(path, paths) {
+        if (!remaining) { err = ESP_ERR_INVALID_SIZE; goto cleanup; }
+        size_t limit = ctx->image_max_bytes < remaining ? ctx->image_max_bytes : remaining;
+        claw_media_asset_t asset = {
+            .kind = CLAW_MEDIA_ASSET_KIND_LOCAL_PATH,
+            .path = cJSON_GetStringValue(path),
+        };
+        claw_media_prepared_t prepared = {0};
+        err = claw_media_prepare_asset(&asset, profile, limit, &prepared, out_error_message);
+        if (err != ESP_OK) { claw_media_prepared_free(&prepared); goto cleanup; }
+        if (prepared.original_size > remaining) {
+            claw_media_prepared_free(&prepared);
+            err = ESP_ERR_INVALID_SIZE;
+            goto cleanup;
+        }
+        remaining -= prepared.original_size;
+        block = cJSON_CreateObject();
+        value = cJSON_CreateObject();
+        bool ok = block && value && cJSON_AddStringToObject(block, "type", "image_url") &&
+                  cJSON_AddStringToObject(value, "url", prepared.payload);
+        claw_media_prepared_free(&prepared);
+        err = ESP_ERR_NO_MEM;
+        if (!ok || !cJSON_AddItemToObject(block, "image_url", value)) goto cleanup;
+        value = NULL;
+        if (!cJSON_AddItemToArray(content, block)) goto cleanup;
+        block = NULL;
+    }
+    if (!cJSON_ReplaceItemInObjectCaseSensitive(message, "content", content)) goto cleanup;
+    content = NULL;
+    err = ESP_OK;
+
+cleanup:
+    cJSON_Delete(value);
+    cJSON_Delete(block);
+    cJSON_Delete(content);
+    if (err != ESP_OK && !*out_error_message) {
+        *out_error_message = dup_printf("Could not prepare image attachments: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
 static esp_err_t build_chat_body(const openai_compatible_backend_ctx_t *ctx,
                                  const claw_llm_model_profile_t *profile,
                                  const claw_llm_chat_request_t *request,
@@ -399,6 +466,8 @@ static esp_err_t build_chat_body(const openai_compatible_backend_ctx_t *ctx,
     cJSON_AddItemToArray(messages, system_msg);
     system_msg = NULL;
 
+    int message_index = 0;
+    bool images_attached = false;
     cJSON_ArrayForEach(item, request->messages) {
         cJSON *dup = cJSON_Duplicate(item, true);
         if (!dup) {
@@ -407,7 +476,25 @@ static esp_err_t build_chat_body(const openai_compatible_backend_ctx_t *ctx,
             cJSON_Delete(messages);
             return ESP_ERR_NO_MEM;
         }
-        cJSON_AddItemToArray(messages, dup);
+        if (request->image_input && message_index == request->image_message_index) {
+            esp_err_t err = attach_web_images(ctx, profile, request, dup, out_error_message);
+            if (err != ESP_OK) {
+                cJSON_Delete(dup); cJSON_Delete(body); cJSON_Delete(messages);
+                return err;
+            }
+            images_attached = true;
+        }
+        message_index++;
+        if (!cJSON_AddItemToArray(messages, dup)) {
+            cJSON_Delete(dup); cJSON_Delete(body); cJSON_Delete(messages);
+            *out_error_message = dup_printf("Out of memory appending message");
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    if (request->image_input && !images_attached) {
+        cJSON_Delete(body); cJSON_Delete(messages);
+        *out_error_message = dup_printf("Image attachment message is missing");
+        return ESP_ERR_INVALID_ARG;
     }
 
     cJSON_AddItemToObject(body, "messages", messages);
@@ -680,9 +767,10 @@ static esp_err_t openai_compatible_infer_media(void *backend_ctx,
     if (err != ESP_OK) {
         goto cleanup;
     }
-    if (!response.text || !response.text[0]) {
+    if (response.incomplete || response.cancelled || response.tool_call_count ||
+            !response.text || !response.text[0]) {
         err = ESP_FAIL;
-        *out_error_message = dup_printf("LLM returned empty media response");
+        *out_error_message = dup_printf("LLM returned an incomplete or empty media response");
         goto cleanup;
     }
 

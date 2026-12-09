@@ -1,9 +1,10 @@
 import { Copy, CornerDownRight, RotateCcw } from 'lucide-solid';
-import { Show, type Component, type JSX } from 'solid-js';
+import { For, Show, createSignal, type Component, type JSX } from 'solid-js';
 
 import type { WebImMessage } from '../../api/client';
 import { t, type TKey } from '../../i18n';
 import { MarkdownMessage } from './MarkdownMessage';
+import { splitWebimAttachments, webimAttachmentUrl } from '../../utils/webimAttachments';
 
 export type SystemNoteKind = 'cancelled' | 'timeout' | 'error';
 
@@ -133,9 +134,29 @@ const IconButton: Component<{
 
 /** One chat message with a compact action toolbar. Assistant output keeps the
  *  existing DOMPurify + Markdown pipeline and never renders raw reasoning. */
+const HistoryImage: Component<{ path: string }> = (props) => {
+  const [unavailable, setUnavailable] = createSignal(false);
+  const name = () => props.path.split('/').pop() || 'image';
+  return (
+    <Show when={!unavailable()} fallback={
+      <div class="my-1 rounded-lg border border-white/10 px-3 py-2 text-xs text-[var(--color-text-secondary)]">
+        {t('chatImageUnavailable')}
+      </div>
+    }>
+      <a href={webimAttachmentUrl(props.path)} target="_blank" rel="noopener noreferrer"
+        class="my-1 block max-w-xs overflow-hidden rounded-lg" title={name()}>
+        <img src={webimAttachmentUrl(props.path)} alt={name()} loading="lazy"
+          class="max-h-60 max-w-full rounded-lg object-contain"
+          onError={() => setUnavailable(true)} />
+      </a>
+    </Show>
+  );
+};
+
 export const ChatMessage: Component<ChatMessageProps> = (props) => {
   const assistant = () => props.message.role !== 'user';
   const time = () => clock(props.message.ts_ms);
+  const attachment = () => assistant() ? { text: props.message.text, files: [] as string[] } : splitWebimAttachments(props.message.text);
   return (
     <article
       class={[
@@ -163,11 +184,12 @@ export const ChatMessage: Component<ChatMessageProps> = (props) => {
       >
         <MarkdownMessage
           preview={assistant()}
-          text={props.message.text}
+          text={attachment().text}
           onCopyCode={(code) => {
             props.onCopyCode(code);
           }}
         />
+        <For each={attachment().files}>{(path) => <HistoryImage path={path} />}</For>
       </div>
       <div
         class={[

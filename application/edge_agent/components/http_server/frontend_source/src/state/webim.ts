@@ -2,12 +2,27 @@ import { createSignal, onCleanup } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { cancelWebimRequest, createWebimSession, deleteWebimSession, fetchWebimHistory, fetchWebimProgress, fetchWebimSession, fetchWebimSessions, renameWebimSession, setWebimSessionPinned, sendWebimMessage, webimWebSocketUrl, type WebImMessage, type WebImProgress, type WebImSession } from '../api/client';
 import { t } from '../i18n';
+import { splitWebimAttachments } from '../utils/webimAttachments';
 
 type Thread = { messages: WebImMessage[]; draft: string; files: string[]; before: number; more: boolean; loading: boolean; scroll: number; loaded: boolean; error: string; pending?: { id: string; text: string; files: string[]; state: 'sending' | 'accepted' | 'failed' }; run: WebImSession['run_state']; delivery: string; runStartedAt: number; progress: WebImProgress | null; cancelling: boolean };
 const emptyThread = (): Thread => ({ messages: [], draft: '', files: [], before: 0, more: false, loading: false, scroll: -1, loaded: false, error: '', run: 'idle', delivery: '', runStartedAt: 0, progress: null, cancelling: false });
 const STORAGE_KEY = 'esp-claw-active-session';
 const DRAFT_KEY = (id: string) => `esp-claw-draft-${id}`;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function webimSendError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  switch (message) {
+    case 'attachment_invalid': return t('chatAttachmentInvalid') as string;
+    case 'attachment_not_found': return t('chatAttachmentMissing') as string;
+    case 'attachment_too_large': return t('chatAttachmentBatchTooLarge') as string;
+    case 'attachment_unsupported': return t('chatAttachmentUnsupported') as string;
+    case 'attachment_vision_unavailable': return t('chatAttachmentVisionUnavailable') as string;
+    case 'attachment_busy': return t('chatAttachmentBusy') as string;
+    case 'attachment_failed': return t('chatAttachmentFailed') as string;
+    default: return message;
+  }
+}
 
 export function createWebChat() {
   const [sessions, setSessions] = createSignal<WebImSession[]>([]);
@@ -143,7 +158,7 @@ export function createWebChat() {
       setThreads(id, { run: 'queued', pending: { id: messageId, text, files, state: 'accepted' }, runStartedAt: Date.now() });
       await load(id);
     } catch (e) {
-      if (!disposed) { ensure(id); setThreads(id, { ...(!threads[id]!.draft ? { draft: text, files } : {}), error: (e as Error).message, pending: { id: messageId, text, files, state: 'failed' } }); }
+      if (!disposed) { ensure(id); setThreads(id, { ...(!threads[id]!.draft ? { draft: text, files } : {}), error: webimSendError(e), pending: { id: messageId, text, files, state: 'failed' } }); }
     } finally { creating = false; }
   };
   const rename = async (id: string, title: string) => {
@@ -186,21 +201,22 @@ export function createWebChat() {
     let id = active();
     if (!id || disposed || runningBlocked()) return;
     const messageId = globalThis.crypto?.randomUUID?.() ?? `w-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const attachment = splitWebimAttachments(text);
     setThreads(id, {
       error: '',
-      pending: { id: messageId, text, files: [], state: 'sending' },
+      pending: { id: messageId, text: attachment.text, files: attachment.files, state: 'sending' },
       runStartedAt: Date.now(),
       progress: null,
       cancelling: false,
     });
     try {
-      const receipt = await sendWebimMessage(id, messageId, text, []);
+      const receipt = await sendWebimMessage(id, messageId, attachment.text, attachment.files);
       if (disposed) return;
       checkBoot(receipt.boot_id);
-      setThreads(id, { run: 'queued', pending: { id: messageId, text, files: [], state: 'accepted' } });
+      setThreads(id, { run: 'queued', pending: { id: messageId, text: attachment.text, files: attachment.files, state: 'accepted' } });
       await load(id);
     } catch (e) {
-      if (!disposed) setThreads(id, { error: (e as Error).message, pending: undefined });
+      if (!disposed) setThreads(id, { error: webimSendError(e), pending: undefined });
     }
   };
   const runningBlocked = () => thread().run !== 'idle' || thread().pending?.state === 'sending';

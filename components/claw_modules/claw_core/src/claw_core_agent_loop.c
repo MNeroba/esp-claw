@@ -171,6 +171,7 @@ void claw_core_agent_loop_task(void *arg)
         claw_core_cached_context_t *request_start_contexts = NULL;
         size_t request_start_context_count = 0;
         cJSON *runtime_messages = NULL;
+        cJSON *image_input = NULL;
         cJSON *messages = NULL;
         char *system_prompt = NULL;
         char *tools_json = NULL;
@@ -291,6 +292,15 @@ void claw_core_agent_loop_task(void *arg)
         if (!runtime_messages) {
             response.view.error_message = claw_utils_string_dup("Failed to allocate runtime messages");
             goto finish_request;
+        }
+
+        if (request.view.image_input_json) {
+            image_input = cJSON_Parse(request.view.image_input_json);
+            if (!cJSON_IsObject(image_input)) {
+                response.view.error_message = claw_utils_string_dup("Invalid image attachment metadata");
+                err = ESP_ERR_INVALID_ARG;
+                goto finish_request;
+            }
         }
 
         err = claw_core_collect_request_start_only_contexts(core,
@@ -431,12 +441,15 @@ void claw_core_agent_loop_task(void *arg)
                                                system_prompt ? (uint32_t)strlen(system_prompt) : 0,
                                                0);
             }
-            err = claw_core_llm_chat_messages(core,
+            int image_message_index = image_input
+                ? cJSON_GetArraySize(messages) - cJSON_GetArraySize(runtime_messages) - 1 : -1;
+            err = claw_core_llm_chat_messages_with_images(core,
                                               system_prompt,
                                               request.view.session_id,
                                               messages,
                                               tools_json,
                                               effective_max_output,
+                                              image_input, image_message_index,
                                               &llm_response,
                                               &response.view.error_message);
             if (err != ESP_OK) {
@@ -782,6 +795,7 @@ finish_request:
 
         claw_core_llm_response_free(&llm_response);
         cJSON_Delete(runtime_messages);
+        cJSON_Delete(image_input);
         cJSON_Delete(messages);
         free(system_prompt);
         free(tools_json);

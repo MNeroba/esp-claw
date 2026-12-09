@@ -6,6 +6,8 @@
 #include "http_server_priv.h"
 
 #include "llm/claw_llm_reservation.h"
+#include "claw_web_image_path.h"
+#include "llm/media/claw_media_pipeline.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -318,7 +320,12 @@ static esp_err_t file_download_handler(httpd_req_t *req)
         return ESP_ERR_NO_MEM;
     }
 
-    httpd_resp_set_type(req, "application/octet-stream");
+    /* Display only validated raster images inline, never uploaded HTML. */
+    const char *mime = claw_web_image_relative_path_valid(relative_path) &&
+                       st.st_size > 0 && (uint64_t)st.st_size <= CLAW_WEB_IMAGE_MAX_BYTES
+                       ? claw_media_local_image_mime(full_path) : NULL;
+    httpd_resp_set_type(req, mime ? mime : "application/octet-stream");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store, max-age=0");
     while (!feof(file)) {
         size_t read_bytes = fread(scratch, 1, HTTP_SERVER_SCRATCH_SIZE, file);

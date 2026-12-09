@@ -583,6 +583,15 @@ esp_err_t claw_core_build_iteration_context(claw_core_state_t *core,
         goto cleanup;
     }
 
+    /* Ensure the image-bearing message immediately precedes runtime messages.
+     * Persisted history can truncate the current user's text. */
+    if (request->view.image_input_json && !inject_active_user) {
+        cJSON *last = cJSON_GetArrayItem(messages, cJSON_GetArraySize(messages) - 1);
+        const char *role = cJSON_GetStringValue(cJSON_GetObjectItem(last, "role"));
+        const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(last, "content"));
+        if (!role || strcmp(role, "user") != 0 || !text ||
+                strcmp(text, request->view.user_text) != 0) inject_active_user = true;
+    }
     if (inject_active_user) {
         err = claw_core_append_user_message(messages, request->view.user_text);
         if (err != ESP_OK) {

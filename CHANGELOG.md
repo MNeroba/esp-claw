@@ -1,5 +1,21 @@
 # ChangeLog
 
+## 2026-12-09
+
+### Web Chat Vision and Telegram photo lifecycle
+
+* Carry actual validated Web Chat images through the queued OpenAI-compatible
+  request, rather than asking the model to open HTTP paths as local files.
+* Keep image bytes out of persisted chat messages; restore previews and retry
+  attachments from compact references.
+* Bound the combined raw image input to 512 KiB and preserve existing model,
+  history, reservation and tool handling.
+* Release newly downloaded ordinary Telegram photos only after analysis,
+  bounded result journaling and successful text handoff. Keep image documents,
+  failed analyses and pre-existing files; reply to an original photo to reanalyze.
+* Source-only change: rebuild frontend and firmware locally. No board validation,
+  automatic Web/failed-file TTL sweeper or bulk cleanup UI in this commit.
+
 ## 2026-12-08
 
 ### Memory 2.2 completion hotfix

@@ -13,6 +13,8 @@
 #include "claw_memory.h"
 #include "claw_event_router.h"
 #include "esp_log.h"
+#include "claw_web_image_path.h"
+#include "llm/media/claw_media_pipeline.h"
 
 #define SESSION_URI "/api/webim/sessions"
 #define WEBIM_MESSAGE_MAX 8192
@@ -200,9 +202,38 @@ static esp_err_t session_handler(httpd_req_t *req)
     return http_server_send_json_response(req, result);
 }
 
+static esp_err_t webim_image_error(httpd_req_t *req, esp_err_t err, const char *detail)
+{
+    const char *status = "400 Bad Request";
+    const char *code = "attachment_invalid";
+    if (err == ESP_ERR_NOT_FOUND) { status = "404 Not Found"; code = "attachment_not_found"; }
+    else if (err == ESP_ERR_INVALID_SIZE) { status = "413 Content Too Large"; code = "attachment_too_large"; }
+    else if (err == ESP_ERR_NOT_SUPPORTED) {
+        status = "415 Unsupported Media Type";
+        code = detail && strncmp(detail, "Vision unavailable", 18) == 0
+               ? "attachment_vision_unavailable" : "attachment_unsupported";
+    }
+    else if (err == ESP_FAIL || err == ESP_ERR_INVALID_STATE) {
+        status = "500 Internal Server Error"; code = "attachment_failed";
+    }
+    else if (err == ESP_ERR_NO_MEM || err == ESP_ERR_TIMEOUT) { status = "503 Service Unavailable"; code = "attachment_busy"; }
+    cJSON *json = cJSON_CreateObject();
+    if (!json) return http_server_webim_error(req, ESP_ERR_NO_MEM);
+    cJSON_AddStringToObject(json, "error", code);
+    cJSON_AddStringToObject(json, "message", code);
+    cJSON_AddStringToObject(json, "detail", detail ? detail : "");
+    httpd_resp_set_status(req, status);
+    return http_server_send_json_response(req, json);
+}
+
 esp_err_t http_server_webim_send_session(httpd_req_t *req)
 {
+    if (!http_server_auth_require(req)) return ESP_OK;
     cJSON *body = NULL;
+    cJSON *image_input = NULL;
+    char *image_input_json = NULL;
+    char *image_error = NULL;
+    bool image_failed = false;
     esp_err_t err = http_server_parse_json_body(req, &body);
     const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(body, "session"));
     const char *message_id = cJSON_GetStringValue(cJSON_GetObjectItem(body, "client_message_id"));
@@ -214,15 +245,19 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
     if (err == ESP_OK && (!id || strlen(id) != 32 || !message_id || !message_id[0] || strlen(message_id) > 64 || !text)) err = ESP_ERR_INVALID_ARG;
     if (err == ESP_OK && strlen(text) > WEBIM_MESSAGE_MAX) err = ESP_ERR_INVALID_SIZE;
     if (err == ESP_OK) strlcpy(combined, text, WEBIM_MESSAGE_MAX + 1);
-    if (err == ESP_OK && files && (!cJSON_IsArray(files) || cJSON_GetArraySize(files) > 4)) err = ESP_ERR_INVALID_ARG;
+    if (err == ESP_OK && files && (!cJSON_IsArray(files) ||
+            cJSON_GetArraySize(files) > (int)CLAW_WEB_IMAGE_MAX_COUNT)) err = ESP_ERR_INVALID_ARG;
     cJSON *file;
     cJSON_ArrayForEach(file, files) {
         if (err != ESP_OK) break;
         const char *path = cJSON_GetStringValue(file);
-        if (!path || strncmp(path, "/inbox/webim/", 13) != 0 || !http_server_path_is_safe(path)) { err = ESP_ERR_INVALID_ARG; break; }
+        if (!claw_web_image_relative_path_valid(path) || !http_server_path_is_safe(path)) {
+            err = ESP_ERR_INVALID_ARG; image_failed = true; break;
+        }
+        /* Persist only a compact display reference, not the Vision payload. */
         size_t used = strlen(combined);
         int n = snprintf(combined + used, WEBIM_MESSAGE_MAX + 1 - used, "\n/files%s", path);
-        if (n < 0 || n >= WEBIM_MESSAGE_MAX + 1 - used) err = ESP_ERR_INVALID_SIZE;
+        if (n < 0 || (size_t)n >= WEBIM_MESSAGE_MAX + 1 - used) err = ESP_ERR_INVALID_SIZE;
     }
     if (err == ESP_OK && !combined[0]) err = ESP_ERR_INVALID_ARG;
     if (err == ESP_OK) err = claw_session_mgr_catalog_get(id, info);
@@ -240,8 +275,57 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
             break;
         }
     }
+    /* Deduplicate before touching files: an accepted send may be retried
+     * after the local copy is gone. Never rerun Vision in that case. */
+    if (err == ESP_OK && !duplicate && cJSON_GetArraySize(files) > 0) {
+        claw_core_diagnostics_t diag = {0};
+        claw_core_handle_t core = claw_agent_mgr_get_root_core();
+        app_config_t *config = calloc(1, sizeof(*config));
+        size_t image_limit = CLAW_WEB_IMAGE_MAX_BYTES;
+        if (!config) err = ESP_ERR_NO_MEM;
+        else if (!core || claw_core_get_diagnostics(core, &diag) != ESP_OK) err = ESP_ERR_TIMEOUT;
+        else if (!diag.supports_vision) {
+            err = ESP_ERR_NOT_SUPPORTED;
+            image_error = strdup("Vision unavailable");
+        } else if (ctx->services.load_config(config) != ESP_OK) err = ESP_FAIL;
+        else if (strcmp(config->llm_backend_type, "openai_compatible") != 0 ||
+                strcmp(config->llm_image_remote_url_only, "true") == 0 ||
+                strcmp(config->llm_image_remote_url_only, "1") == 0) {
+            err = ESP_ERR_NOT_SUPPORTED;
+            image_error = strdup("Vision unavailable for local images on the selected backend");
+        } else {
+            unsigned long configured = strtoul(config->llm_default_image_max_bytes, NULL, 10);
+            if (configured && configured < image_limit) image_limit = (size_t)configured;
+        }
+        if (config) { memset(config, 0, sizeof(*config)); free(config); }
+        if (err == ESP_OK) {
+            image_input = cJSON_CreateObject();
+            cJSON *resolved = image_input ? cJSON_AddArrayToObject(image_input, "paths") : NULL;
+            if (!resolved || !cJSON_AddStringToObject(image_input, "prompt",
+                    text[0] ? text : "Describe the attached image(s) in the conversation language.")) err = ESP_ERR_NO_MEM;
+            cJSON_ArrayForEach(file, files) {
+                if (err != ESP_OK) break;
+                char full_path[HTTP_SERVER_PATH_MAX];
+                err = http_server_resolve_storage_path(cJSON_GetStringValue(file), full_path, sizeof(full_path));
+                if (err == ESP_OK) {
+                    cJSON *value = cJSON_CreateString(full_path);
+                    if (!value || !cJSON_AddItemToArray(resolved, value)) {
+                        cJSON_Delete(value);
+                        err = ESP_ERR_NO_MEM;
+                    }
+                }
+            }
+            if (err == ESP_OK) err = claw_media_validate_web_images(resolved, image_limit, NULL, &image_error);
+            if (err == ESP_OK) {
+                image_input_json = cJSON_PrintUnformatted(image_input);
+                if (!image_input_json) err = ESP_ERR_NO_MEM;
+            }
+        }
+        image_failed = err != ESP_OK;
+    }
     if (err == ESP_OK && !duplicate) {
-        err = claw_agent_mgr_post_session_message(id, combined, message_id, strcmp(reply_channel(info), "web") != 0, &receipt);
+        err = claw_agent_mgr_post_session_images(id, combined, message_id,
+                strcmp(reply_channel(info), "web") != 0, image_input_json, &receipt);
         if (err == ESP_OK) {
             http_webim_receipt_t *slot = &ctx->webim_receipts[ctx->webim_receipt_next++ % HTTP_WEBIM_RECEIPTS];
             free(slot->text); slot->text = combined; combined = NULL;
@@ -259,7 +343,15 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
         cJSON_AddStringToObject(result, "boot_id", ctx->boot_id);
         httpd_resp_set_status(req, "202 Accepted");
     }
-    cJSON_Delete(body); free(combined); free(info);
+    cJSON_Delete(body); cJSON_Delete(image_input); free(image_input_json);
+    free(combined); free(info);
+    if (image_failed) {
+        cJSON_Delete(result);
+        esp_err_t reply = webim_image_error(req, err, image_error);
+        free(image_error);
+        return reply;
+    }
+    free(image_error);
     if (err != ESP_OK || !result) return http_server_webim_error(req, err != ESP_OK ? err : ESP_ERR_NO_MEM);
     return http_server_send_json_response(req, result);
 }

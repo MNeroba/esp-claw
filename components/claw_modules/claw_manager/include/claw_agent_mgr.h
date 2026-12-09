@@ -63,6 +63,7 @@ typedef struct {
     uint32_t max_output_tokens;
     uint32_t max_iterations;
     uint32_t max_tool_calls;
+    const char *image_input_json;
 } claw_agent_mgr_root_input_t;
 
 typedef struct {
@@ -101,6 +102,9 @@ esp_err_t claw_agent_mgr_receive_root_for(uint32_t request_id,
                                           uint32_t timeout_ms);
 /* Keep the session history; reply to its source or to Web as selected by the caller. */
 esp_err_t claw_agent_mgr_post_session_message(const char *id, const char *text, const char *message_id, bool reply_to_source, claw_core_message_receipt_t *receipt);
+esp_err_t claw_agent_mgr_post_session_images(const char *id, const char *text, const char *message_id,
+                                             bool reply_to_source, const char *image_input_json,
+                                             claw_core_message_receipt_t *receipt);
 esp_err_t claw_agent_mgr_delete_session(const char *id);
 const char *claw_agent_mgr_session_state(const char *session_id);
 esp_err_t claw_agent_mgr_cancel_root_request(uint32_t request_id);

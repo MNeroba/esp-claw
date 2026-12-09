@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "llm/media/claw_media_pipeline.h"
+#include "claw_paths.h"
+#include "claw_web_image_path.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -102,7 +104,7 @@ static bool image_mime_is_supported(const char *mime)
  *  MIME type is trusted as-is. */
 static const char *image_mime_from_signature(const uint8_t *bytes, size_t byte_count)
 {
-    static const uint8_t png_signature[] = { 0x89, 0x50, 0x4E, 0x47 };
+    static const uint8_t png_signature[] = { 0x89, 0x50, 0x4E, 0x47, 0x0d, 0x0a, 0x1a, 0x0a };
     static const uint8_t jpeg_signature[] = { 0xFF, 0xD8, 0xFF };
     static const uint8_t gif_signature[] = { 'G', 'I', 'F', '8' };
     static const uint8_t webp_riff_signature[] = { 'R', 'I', 'F', 'F' };
@@ -119,8 +121,8 @@ static const char *image_mime_from_signature(const uint8_t *bytes, size_t byte_c
             memcmp(bytes, jpeg_signature, sizeof(jpeg_signature)) == 0) {
         return "image/jpeg";
     }
-    if (byte_count >= sizeof(gif_signature) &&
-            memcmp(bytes, gif_signature, sizeof(gif_signature)) == 0) {
+    if (byte_count >= 6 && memcmp(bytes, gif_signature, sizeof(gif_signature)) == 0 &&
+            (bytes[4] == '7' || bytes[4] == '9') && bytes[5] == 'a') {
         return "image/gif";
     }
     if (byte_count >= CLAW_MEDIA_WEBP_TAG_OFFSET + sizeof(webp_tag) &&
@@ -202,6 +204,65 @@ static esp_err_t build_data_url(const uint8_t *bytes,
     return ESP_OK;
 }
 
+const char *claw_media_local_image_mime(const char *path)
+{
+    if (!path) return NULL;
+    const char *mime = image_mime_from_path(path);
+    uint8_t prefix[12];
+    if (!mime) return NULL;
+    FILE *file = fopen(path, "rb");
+    if (!file) return NULL;
+    size_t n = fread(prefix, 1, sizeof(prefix), file);
+    bool ok = !ferror(file);
+    fclose(file);
+    const char *detected = ok ? image_mime_from_signature(prefix, n) : NULL;
+    return detected && strcmp(mime, detected) == 0 ? mime : NULL;
+}
+
+esp_err_t claw_media_validate_web_images(const cJSON *paths, size_t max_image_bytes,
+                                         size_t *out_bytes, char **out_error_message)
+{
+    if (out_bytes) *out_bytes = 0;
+    if (!out_error_message) return ESP_ERR_INVALID_ARG;
+    *out_error_message = NULL;
+    if (!cJSON_IsArray(paths) || cJSON_GetArraySize(paths) < 1 ||
+            cJSON_GetArraySize(paths) > (int)CLAW_WEB_IMAGE_MAX_COUNT) {
+        *out_error_message = dup_printf("Invalid image attachment count");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!max_image_bytes || max_image_bytes > CLAW_WEB_IMAGE_MAX_BYTES)
+        max_image_bytes = CLAW_WEB_IMAGE_MAX_BYTES;
+    const char *base = claw_paths_get(CLAW_PATH_DATA);
+    if (!base) return ESP_ERR_INVALID_STATE;
+    size_t base_len = strlen(base), total = 0;
+    cJSON *item;
+    cJSON_ArrayForEach(item, paths) {
+        const char *path = cJSON_GetStringValue(item);
+        if (!path || strncmp(path, base, base_len) != 0 ||
+                !claw_web_image_relative_path_valid(path + base_len)) {
+            *out_error_message = dup_printf("Invalid image attachment path");
+            return ESP_ERR_INVALID_ARG;
+        }
+        struct stat st;
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+            *out_error_message = dup_printf("Attachment not found");
+            return ESP_ERR_NOT_FOUND;
+        }
+        if (st.st_size <= 0 || (uint64_t)st.st_size > max_image_bytes ||
+                (uint64_t)st.st_size > CLAW_WEB_IMAGE_MAX_TOTAL_BYTES - total) {
+            *out_error_message = dup_printf("Image is empty or exceeds the image/aggregate size limit");
+            return ESP_ERR_INVALID_SIZE;
+        }
+        if (!claw_media_local_image_mime(path)) {
+            *out_error_message = dup_printf("Invalid or unsupported image format");
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+        total += (size_t)st.st_size;
+    }
+    if (out_bytes) *out_bytes = total;
+    return ESP_OK;
+}
+
 static esp_err_t prepare_local_path_asset(const claw_media_asset_t *asset,
                                           size_t image_max_bytes,
                                           claw_media_prepared_t *out_prepared,
@@ -228,7 +289,7 @@ static esp_err_t prepare_local_path_asset(const claw_media_asset_t *asset,
         *out_error_message = dup_printf("Only local jpg/jpeg/png/gif/webp files are supported");
         return ESP_ERR_NOT_SUPPORTED;
     }
-    if (stat(asset->path, &st) != 0) {
+    if (stat(asset->path, &st) != 0 || !S_ISREG(st.st_mode)) {
         *out_error_message = dup_printf("Media file not found: %s", asset->path);
         return ESP_ERR_NOT_FOUND;
     }
@@ -264,6 +325,12 @@ static esp_err_t prepare_local_path_asset(const claw_media_asset_t *asset,
         return ESP_FAIL;
     }
 
+    const char *detected = image_mime_from_signature(raw, (size_t)st.st_size);
+    if (!detected || strcasecmp(mime, detected) != 0) {
+        free(raw);
+        *out_error_message = dup_printf("Invalid image signature or MIME mismatch");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
     err = build_data_url(raw, (size_t)st.st_size, mime, out_prepared, out_error_message);
     free(raw);
     return err;

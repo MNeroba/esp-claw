@@ -10,6 +10,9 @@
 #include "claw_utils_string.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <time.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -81,6 +84,7 @@ typedef struct {
     char *content_type;
     char *fallback_file_id1;
     char *fallback_file_id2;
+    bool disposable_photo;
 } cap_im_tg_attachment_job_t;
 
 typedef struct {
@@ -404,7 +408,8 @@ static cap_im_tg_attachment_job_t *cap_im_tg_make_attachment_job(
     const char *caption,
     const char *content_type,
     const char *fallback_file_id1,
-    const char *fallback_file_id2)
+    const char *fallback_file_id2,
+    bool disposable_photo)
 {
     cap_im_tg_attachment_job_t *job = calloc(1, sizeof(*job));
 
@@ -423,6 +428,7 @@ static cap_im_tg_attachment_job_t *cap_im_tg_make_attachment_job(
     job->content_type = cap_im_tg_strdup_or_empty(content_type);
     job->fallback_file_id1 = cap_im_tg_strdup_or_empty(fallback_file_id1);
     job->fallback_file_id2 = cap_im_tg_strdup_or_empty(fallback_file_id2);
+    job->disposable_photo = disposable_photo;
     if (!job->chat_id || !job->sender_id || !job->message_id || !job->attachment_kind ||
             !job->file_id || !job->original_filename || !job->mime || !job->caption ||
             !job->content_type || !job->fallback_file_id1 || !job->fallback_file_id2) {
@@ -610,7 +616,7 @@ static cJSON *cap_im_tg_select_best_photo(cJSON *message_json,
     return selected;
 }
 
-static char *cap_im_tg_get_file_path(const char *file_id)
+static char *cap_im_tg_get_file_path(const char *file_id, char *unique_id, size_t unique_size)
 {
     char method[256];
     char *resp = NULL;
@@ -624,7 +630,9 @@ static char *cap_im_tg_get_file_path(const char *file_id)
         return NULL;
     }
 
-    snprintf(method, sizeof(method), "getFile?file_id=%s", file_id);
+    if (unique_id && unique_size) unique_id[0] = '\0';
+    int n = snprintf(method, sizeof(method), "getFile?file_id=%s", file_id);
+    if (n < 0 || (size_t)n >= sizeof(method)) return NULL;
     if (cap_im_tg_api_call(method, NULL, &resp) != ESP_OK) {
         return NULL;
     }
@@ -640,6 +648,8 @@ static char *cap_im_tg_get_file_path(const char *file_id)
     file_path_json = cJSON_IsObject(result_json) ? cJSON_GetObjectItem(result_json, "file_path") : NULL;
     if (cJSON_IsTrue(ok_json) && cJSON_IsString(file_path_json) && file_path_json->valuestring) {
         copy = strdup(file_path_json->valuestring);
+        const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(result_json, "file_unique_id"));
+        if (unique_id && unique_size && id) strlcpy(unique_id, id, unique_size);
     }
 
     cJSON_Delete(root);
@@ -664,17 +674,94 @@ static void cap_im_tg_photo_send_error(const char *chat_id,
     (void)cap_im_tg_api_send_text(chat_id, message);
 }
 
-/* Returns true when the photo path itself produced the user-visible result, so
- * the generic attachment_saved router reply would be redundant. Files and
- * voice still return false and keep the existing Event Router behaviour. */
+/* Bounded journal, written only by the attachment worker. Store file IDs
+ * and analysis, never the download URL or bot token. */
+#define CAP_IM_TG_PHOTO_REF_SLOTS 8U
+#define CAP_IM_TG_PHOTO_REF_MAX_BYTES (24U * 1024U)
+
+static bool cap_im_tg_record_photo(const char *saved_path, const char *chat_id,
+                                   const char *message_id, const char *session_id,
+                                   const char *file_id, const char *file_unique_id,
+                                   const char *analysis, size_t bytes)
+{
+    char path[CAP_IM_TG_PATH_BUF_SIZE];
+    char tmp[CAP_IM_TG_PATH_BUF_SIZE + 8];
+    char bak[CAP_IM_TG_PATH_BUF_SIZE + 8];
+    const char *slash = strrchr(saved_path, '/');
+    if (!slash) return false;
+    unsigned slot = (unsigned)(cap_im_tg_fnv1a64(message_id) % CAP_IM_TG_PHOTO_REF_SLOTS);
+    int n = snprintf(path, sizeof(path), "%.*s/.espclaw-photo-ref-%u.json",
+                     (int)(slash - saved_path), saved_path, slot);
+    if (n < 0 || (size_t)n >= sizeof(path)) return false;
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    snprintf(bak, sizeof(bak), "%s.bak", path);
+
+    cJSON *record = cJSON_CreateObject();
+    if (!record) return false;
+    bool ok = cJSON_AddNumberToObject(record, "version", 1) &&
+              cJSON_AddStringToObject(record, "state", "analyzed") &&
+              cJSON_AddStringToObject(record, "source", "telegram") &&
+              cJSON_AddStringToObject(record, "chat_id", chat_id) &&
+              cJSON_AddStringToObject(record, "message_id", message_id) &&
+              cJSON_AddStringToObject(record, "session_id", session_id) &&
+              cJSON_AddStringToObject(record, "file_id", file_id) &&
+              cJSON_AddStringToObject(record, "file_unique_id", file_unique_id ? file_unique_id : "") &&
+              cJSON_AddStringToObject(record, "filename", slash + 1) &&
+              cJSON_AddStringToObject(record, "mime", "image/jpeg") &&
+              cJSON_AddNumberToObject(record, "size_bytes", (double)bytes) &&
+              cJSON_AddNumberToObject(record, "completed_at", (double)time(NULL)) &&
+              cJSON_AddStringToObject(record, "analysis", analysis);
+    char *json = ok ? cJSON_PrintUnformatted(record) : NULL;
+    cJSON_Delete(record);
+    if (!json) return false;
+    size_t len = strlen(json);
+    if (len > CAP_IM_TG_PHOTO_REF_MAX_BYTES) { free(json); return false; }
+
+    /* Recover an interrupted rotation. Only reserved journal names are
+     * touched; no directory traversal or user-file sweep. */
+    struct stat st;
+    if (stat(bak, &st) == 0) {
+        if (stat(path, &st) != 0) {
+            if (rename(bak, path) != 0) { free(json); return false; }
+        } else if (remove(bak) != 0) { free(json); return false; }
+    }
+    if (stat(tmp, &st) == 0 && remove(tmp) != 0) { free(json); return false; }
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) { free(json); return false; }
+    FILE *f = fdopen(fd, "wb");
+    if (!f) { close(fd); remove(tmp); free(json); return false; }
+    ok = fwrite(json, 1, len, f) == len && fflush(f) == 0;
+    if (fclose(f) != 0) ok = false;
+    free(json);
+    if (!ok) { remove(tmp); return false; }
+
+    bool had_previous = stat(path, &st) == 0;
+    if (had_previous && rename(path, bak) != 0) { remove(tmp); return false; }
+    if (rename(tmp, path) != 0) {
+        if (had_previous) (void)rename(bak, path);
+        remove(tmp);
+        return false;
+    }
+    if (had_previous) (void)remove(bak);
+    return true;
+}
+
+/* handled suppresses the generic event, including on analysis failure.
+ * consumed separately indicates successful analysis and handoff. */
 static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
                                                const char *sender_id,
                                                const char *message_id,
                                                const char *attachment_kind,
                                                const char *saved_path,
                                                const char *original_filename,
-                                               const char *caption)
+                                               const char *caption,
+                                               bool disposable_photo,
+                                               const char *file_id,
+                                               const char *file_unique_id,
+                                               size_t bytes,
+                                               bool *consumed)
 {
+    *consumed = false;
     cap_im_tg_lang_t lang = cap_im_tg_lang_current();
     char prompt[1024];
 
@@ -804,7 +891,20 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
             return true;
         }
         snprintf(message, (size_t)needed + 1, fmt, analysis);
-        (void)cap_im_tg_publish_text(chat_id, sender_id, message_id, message);
+        bool recorded = disposable_photo &&
+                        cap_im_tg_record_photo(saved_path, chat_id, message_id,
+                                               session_id, file_id, file_unique_id,
+                                               analysis, bytes);
+        esp_err_t published = cap_im_tg_publish_text(chat_id, sender_id, message_id, message);
+        if (published != ESP_OK) {
+            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_failed",
+                                        esp_err_to_name(published));
+        }
+        *consumed = recorded && published == ESP_OK;
+        if (disposable_photo && !*consumed) {
+            ESP_LOGW(TAG, "Photo retained: journal=%d publish=%s", recorded,
+                     esp_err_to_name(published));
+        }
         free(message);
         free(analysis);
         return true;
@@ -831,13 +931,15 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
                                            const char *caption,
                                            const char *content_type,
                                            const char *fallback_file_id1,
-                                           const char *fallback_file_id2)
+                                           const char *fallback_file_id2,
+                                           bool disposable_photo)
 {
     char saved_dir[CAP_IM_TG_PATH_BUF_SIZE];
     char saved_name[CAP_IM_TG_NAME_BUF_SIZE];
     char saved_path[CAP_IM_TG_PATH_BUF_SIZE];
     char *remote_path = NULL;
-    char download_url[CAP_IM_TG_PATH_BUF_SIZE];
+    char download_url[512];
+    char unique_id[128] = {0};
     const char *extension = NULL;
     size_t bytes = 0;
     char *payload_json = NULL;
@@ -863,7 +965,7 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
         return ESP_ERR_INVALID_STATE;
     }
 
-    remote_path = cap_im_tg_get_file_path(file_id);
+    remote_path = cap_im_tg_get_file_path(file_id, unique_id, sizeof(unique_id));
     if (!remote_path) {
         return ESP_FAIL;
     }
@@ -901,14 +1003,20 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
         const char *attempt_id = attempt_ids[attempt];
         if (!attempt_id || !attempt_id[0]) continue;
         if (attempt > 0) {
-            remote_path = cap_im_tg_get_file_path(attempt_id);
+            remote_path = cap_im_tg_get_file_path(attempt_id, unique_id, sizeof(unique_id));
             if (!remote_path) {
                 err = ESP_FAIL;
                 continue;
             }
         }
-        snprintf(download_url, sizeof(download_url), "%s/file/bot%s/%s",
-                 CAP_IM_TG_API_BASE, s_tg.bot_token, remote_path);
+        int url_len = snprintf(download_url, sizeof(download_url), "%s/file/bot%s/%s",
+                               CAP_IM_TG_API_BASE, s_tg.bot_token, remote_path);
+        if (url_len < 0 || (size_t)url_len >= sizeof(download_url)) {
+            free(remote_path);
+            remote_path = NULL;
+            err = ESP_FAIL;
+            break;
+        }
         err = cap_im_attachment_download_url_to_file(TAG,
                                                      download_url,
                                                      saved_path,
@@ -925,7 +1033,7 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
         }
         ESP_LOGW(TAG, "Photo variant exceeded limit; retrying a smaller PhotoSize (%u)",
                  (unsigned)(attempt + 1));
-        remove(saved_path);
+        /* Downloader already removed its own incomplete file. */
     }
     if (err != ESP_OK) {
         if (photo_progress) cap_im_tg_progress_finish(chat_id, false, true);
@@ -961,13 +1069,19 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
     }
 
     ESP_LOGI(TAG, "Saved Telegram %s to %s (%u bytes)", attachment_kind, saved_path, (unsigned int)bytes);
+    bool consumed = false;
     bool handled_by_specialized_path = cap_im_tg_forward_saved_attachment(chat_id,
                                                                           sender_id,
                                                                           message_id,
                                                                           attachment_kind,
                                                                           saved_path,
                                                                           original_filename,
-                                                                          caption);
+                                                                          caption,
+                                                                          disposable_photo,
+                                                                          active_file_id,
+                                                                          unique_id,
+                                                                          bytes,
+                                                                          &consumed);
     /* A successfully attempted photo analysis already produces the user-visible
      * result. Keep the generic attachment_saved rule for files/voice and for
      * photos where vision is unavailable. */
@@ -983,6 +1097,13 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
                      message_id,
                      saved_path,
                      esp_err_to_name(err));
+        }
+    }
+    if (handled_by_specialized_path && consumed && disposable_photo) {
+        if (remove(saved_path) == 0) {
+            ESP_LOGI(TAG, "Released analyzed Telegram photo (%u bytes)", (unsigned)bytes);
+        } else {
+            ESP_LOGW(TAG, "Analyzed photo cleanup failed: errno=%d", errno);
         }
     }
     free(payload_json);
@@ -1009,7 +1130,8 @@ static void cap_im_tg_attachment_task(void *arg)
                                                           job->caption,
                                                           job->content_type,
                                                           job->fallback_file_id1,
-                                                          job->fallback_file_id2);
+                                                          job->fallback_file_id2,
+                                                          job->disposable_photo);
                 if (err != ESP_OK) {
                     ESP_LOGW(TAG,
                              "Failed to save Telegram %s message=%s err=%s",
@@ -1052,7 +1174,8 @@ static bool cap_im_tg_queue_attachment(const char *chat_id,
                                        const char *caption,
                                        const char *content_type,
                                        const char *fallback_file_id1,
-                                       const char *fallback_file_id2)
+                                       const char *fallback_file_id2,
+                                       bool disposable_photo)
 {
     cap_im_tg_attachment_job_t *job = NULL;
 
@@ -1070,7 +1193,8 @@ static bool cap_im_tg_queue_attachment(const char *chat_id,
                                         caption,
                                         content_type,
                                         fallback_file_id1,
-                                        fallback_file_id2);
+                                        fallback_file_id2,
+                                        disposable_photo);
     if (!job) {
         ESP_LOGW(TAG, "Telegram attachment queue alloc failed message=%s", message_id);
         return false;
@@ -1158,7 +1282,8 @@ static void cap_im_tg_handle_voice(cJSON *voice_json,
                                    NULL,
                                    "voice",
                                    NULL,
-                                   NULL)) {
+                                   NULL,
+                                   false)) {
         cap_im_tg_start_typing();
     }
 }
@@ -1192,6 +1317,35 @@ static bool cap_im_tg_image_document_heic(const char *mime, const char *name)
            strcasecmp(ext, ".heic") == 0 || strcasecmp(ext, ".heif") == 0;
 }
 
+static bool cap_im_tg_queue_photo_message(cJSON *source, const char *chat_id,
+                                         const char *sender_id, const char *message_id,
+                                         const char *caption, cap_im_tg_lang_t lang)
+{
+    if (!s_tg.enable_inbound_attachments ||
+            !cJSON_IsArray(cJSON_GetObjectItem(source, "photo"))) return false;
+    if (!cap_im_tg_effective_image_limit()) {
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "image_storage_unavailable"));
+        return true;
+    }
+    cJSON *fallback1 = NULL, *fallback2 = NULL;
+    cJSON *photo = cap_im_tg_select_best_photo(source, &fallback1, &fallback2);
+    const char *file_id = photo ? cJSON_GetStringValue(cJSON_GetObjectItem(photo, "file_id")) : NULL;
+    if (!file_id || !file_id[0]) {
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "image_too_large_document"));
+        return true;
+    }
+    if (cap_im_tg_queue_attachment(chat_id, sender_id, message_id, "photo",
+                                    file_id, "photo.jpg", "image/jpeg", caption, "image",
+                                    fallback1 ? cJSON_GetStringValue(cJSON_GetObjectItem(fallback1, "file_id")) : NULL,
+                                    fallback2 ? cJSON_GetStringValue(cJSON_GetObjectItem(fallback2, "file_id")) : NULL,
+                                    true)) {
+        cap_im_tg_start_typing();
+    } else {
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "image_download_failed"));
+    }
+    return true;
+}
+
 static void cap_im_tg_handle_message(cJSON *message_json)
 {
     cJSON *chat_json = cJSON_GetObjectItem(message_json, "chat");
@@ -1203,11 +1357,6 @@ static void cap_im_tg_handle_message(cJSON *message_json)
     cJSON *text_json = cJSON_GetObjectItem(message_json, "text");
     cJSON *document_json = cJSON_GetObjectItem(message_json, "document");
     cJSON *voice_json = cJSON_GetObjectItem(message_json, "voice");
-    cJSON *photo_fallback1 = NULL;
-    cJSON *photo_fallback2 = NULL;
-    cJSON *photo_json = cap_im_tg_select_best_photo(message_json,
-                                                    &photo_fallback1,
-                                                    &photo_fallback2);
     const char *caption = cJSON_GetStringValue(cJSON_GetObjectItem(message_json, "caption"));
     char chat_id[32];
     char sender_id[32];
@@ -1233,37 +1382,8 @@ static void cap_im_tg_handle_message(cJSON *message_json)
     cap_im_tg_lang_note_client(cJSON_GetStringValue(language_json));
     lang = cap_im_tg_lang_resolve(cJSON_GetStringValue(language_json));
 
-    if (s_tg.enable_inbound_attachments && !photo_json &&
-            cJSON_IsArray(cJSON_GetObjectItem(message_json, "photo")) &&
-            cap_im_tg_effective_image_limit() == 0) {
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "image_storage_unavailable"));
-    }
-
-    if (s_tg.enable_inbound_attachments && photo_json) {
-        const char *file_id = cJSON_GetStringValue(cJSON_GetObjectItem(photo_json, "file_id"));
-
-        ESP_LOGI(TAG, "Telegram photo message=%s chat=%s", message_id, chat_id);
-        if (file_id && file_id[0] &&
-                cap_im_tg_queue_attachment(chat_id,
-                                           sender_id,
-                                           message_id,
-                                           "photo",
-                                           file_id,
-                                           "photo.jpg",
-                                           "image/jpeg",
-                                           caption,
-                                           "image",
-                                           photo_fallback1
-                                               ? cJSON_GetStringValue(cJSON_GetObjectItem(
-                                                     photo_fallback1, "file_id"))
-                                               : NULL,
-                                           photo_fallback2
-                                               ? cJSON_GetStringValue(cJSON_GetObjectItem(
-                                                     photo_fallback2, "file_id"))
-                                               : NULL)) {
-            cap_im_tg_start_typing();
-        }
-    }
+    if (cap_im_tg_queue_photo_message(message_json, chat_id, sender_id, message_id,
+                                       caption, lang)) return;
 
     if (s_tg.enable_inbound_attachments && cJSON_IsObject(document_json)) {
         const char *file_id = cJSON_GetStringValue(cJSON_GetObjectItem(document_json, "file_id"));
@@ -1301,7 +1421,8 @@ static void cap_im_tg_handle_message(cJSON *message_json)
                                                caption,
                                                "image",
                                                NULL,
-                                               NULL)) {
+                                               NULL,
+                                               false)) {
                 cap_im_tg_start_typing();
             }
             return;
@@ -1317,7 +1438,8 @@ static void cap_im_tg_handle_message(cJSON *message_json)
                                            caption,
                                            "file",
                                            NULL,
-                                           NULL)) {
+                                           NULL,
+                                           false)) {
             cap_im_tg_start_typing();
         }
     }
@@ -1347,6 +1469,16 @@ static void cap_im_tg_handle_message(cJSON *message_json)
             }
             ESP_LOGI(TAG, "Handled Telegram command from admin");
         }
+        return;
+    }
+
+    /* Reply to an original photo to analyze it again using Telegram's IDs. */
+    cJSON *reply = cJSON_GetObjectItem(message_json, "reply_to_message");
+    cJSON *reply_chat = cJSON_GetObjectItem(reply, "chat");
+    cJSON *reply_chat_id = cJSON_GetObjectItem(reply_chat, "id");
+    if (cJSON_IsNumber(reply_chat_id) &&
+            (int64_t)reply_chat_id->valuedouble == (int64_t)chat_id_json->valuedouble &&
+            cap_im_tg_queue_photo_message(reply, chat_id, sender_id, message_id, text, lang)) {
         return;
     }
 

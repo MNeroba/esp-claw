@@ -8,6 +8,8 @@
 #include "llm/claw_llm_profile.h"
 #include "llm/claw_llm_reservation.h"
 #include "llm/claw_llm_diag.h"
+#include "llm/media/claw_media_pipeline.h"
+#include "llm/backends/claw_llm_backend_openai_compatible.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -530,7 +532,28 @@ static esp_err_t claw_llm_runtime_chat_impl(claw_llm_runtime_t *runtime,
     }
 
     scope = request_scope(request->scope);
-    err = check_context_budget(estimate_text_request(request), out_error_message);
+    size_t estimated = estimate_text_request(request);
+    if (request->image_input) {
+        if (!runtime->profile.supports_vision || runtime->profile.image_remote_url_only ||
+                strcmp(runtime->backend->id, CLAW_LLM_BACKEND_OPENAI_COMPATIBLE_ID) != 0) {
+            if (out_error_message) *out_error_message = strdup("Vision unavailable for local attachments on the active backend");
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+        const cJSON *paths = cJSON_GetObjectItemCaseSensitive(request->image_input, "paths");
+        const char *prompt = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(request->image_input, "prompt"));
+        if (!prompt || request->image_message_index < 0 ||
+                request->image_message_index >= cJSON_GetArraySize(request->messages)) {
+            if (out_error_message) *out_error_message = strdup("Invalid image attachment message");
+            return ESP_ERR_INVALID_ARG;
+        }
+        size_t raw_bytes = 0;
+        err = claw_media_validate_web_images(paths, runtime->config.image_max_bytes, &raw_bytes,
+                                             out_error_message);
+        if (err != ESP_OK) return err;
+        estimated = size_add_sat(estimated, ((raw_bytes + 2U) / 3U) * 4U + 2048U);
+        estimated = size_add_sat(estimated, strlen(prompt) * 6U);
+    }
+    err = check_context_budget(estimated, out_error_message);
     if (err != ESP_OK) return err;
     claw_llm_diag_checkpoint(40, request->messages ? (uint32_t)cJSON_GetArraySize(request->messages) : 0);
     deadline_us = request_deadline_us(runtime->config.timeout_ms);

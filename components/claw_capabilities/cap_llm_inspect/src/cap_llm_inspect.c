@@ -12,6 +12,8 @@
 #include "cJSON.h"
 #include "claw_cap.h"
 #include "claw_core_llm.h"
+#include "claw_paths.h"
+#include "claw_web_image_path.h"
 
 static const char *CAP_LLM_INSPECT_SYSTEM_PROMPT =
     "You analyze local image files for the ESP32 claw. "
@@ -59,8 +61,20 @@ static esp_err_t cap_llm_inspect_execute(const char *input_json,
         return ESP_ERR_INVALID_ARG;
     }
 
+    char resolved[256];
+    const char *path = path_json->valuestring;
+    if (strncmp(path, "/files" CLAW_WEB_IMAGE_PREFIX, sizeof("/files" CLAW_WEB_IMAGE_PREFIX) - 1) == 0) {
+        const char *relative = path + sizeof("/files") - 1;
+        if (!claw_web_image_relative_path_valid(relative) ||
+                claw_paths_join(CLAW_PATH_DATA, relative + 1, resolved, sizeof(resolved)) != ESP_OK) {
+            cJSON_Delete(root);
+            snprintf(output, output_size, "Error: invalid Web Chat attachment path");
+            return ESP_ERR_INVALID_ARG;
+        }
+        path = resolved;
+    }
     asset.kind = CLAW_MEDIA_ASSET_KIND_LOCAL_PATH;
-    asset.path = path_json->valuestring;
+    asset.path = path;
     request.system_prompt = CAP_LLM_INSPECT_SYSTEM_PROMPT;
     request.user_prompt = prompt_json->valuestring;
     request.session_id = ctx->session_id;
@@ -75,6 +89,7 @@ static esp_err_t cap_llm_inspect_execute(const char *input_json,
                  esp_err_to_name(err),
                  error_message ? ": " : "",
                  error_message ? error_message : "");
+        free(analysis);
         free(error_message);
         return err;
     }
@@ -100,7 +115,7 @@ static const claw_cap_descriptor_t s_llm_inspect_descriptors[] = {
         .name = "inspect_image",
         .family = "system",
         .description =
-        "Analyze a local image from an absolute path. Confirm the path first, then provide a prompt describing what to inspect.",
+        "Analyze a local image from an absolute path or a Web Chat /files/inbox/webim/ attachment reference. Provide a prompt describing what to inspect.",
         .kind = CLAW_CAP_KIND_CALLABLE,
         .cap_flags = CLAW_CAP_FLAG_CALLABLE_BY_LLM,
         .input_schema_json =

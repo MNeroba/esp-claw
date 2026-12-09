@@ -863,6 +863,7 @@ esp_err_t claw_agent_mgr_post_root_message(
     request.max_output_tokens = input->max_output_tokens;
     request.max_iterations = input->max_iterations;
     request.max_tool_calls = input->max_tool_calls;
+    request.image_input_json = input->image_input_json;
     request.user_text = input->user_text;
     request.source_channel = input->source_channel;
     request.source_chat_id = input->source_chat_id;
@@ -1422,6 +1423,13 @@ const char *claw_agent_mgr_status_to_string(claw_agent_mgr_status_t status)
 
 esp_err_t claw_agent_mgr_post_session_message(const char *id, const char *text, const char *message_id, bool reply_to_source, claw_core_message_receipt_t *receipt)
 {
+    return claw_agent_mgr_post_session_images(id, text, message_id, reply_to_source, NULL, receipt);
+}
+
+esp_err_t claw_agent_mgr_post_session_images(const char *id, const char *text, const char *message_id,
+                                             bool reply_to_source, const char *image_input_json,
+                                             claw_core_message_receipt_t *receipt)
+{
     if (!id || !text || !message_id || !receipt || !claw_agent_mgr_is_ready()) return ESP_ERR_INVALID_ARG;
     claw_session_info_t *info = calloc(1, sizeof(*info));
     claw_agent_mgr_root_input_t *input = calloc(1, sizeof(*input));
@@ -1433,6 +1441,7 @@ esp_err_t claw_agent_mgr_post_session_message(const char *id, const char *text, 
         input->session_id = info->session_id;
         input->session_policy = CLAW_SESSION_POLICY_CHAT;
         input->user_text = text;
+        input->image_input_json = image_input_json;
         input->source_cap = "web_chat";
         input->source_channel = "web";
         input->source_chat_id = "web-ui";

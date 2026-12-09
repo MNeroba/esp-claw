@@ -42,6 +42,7 @@ void claw_core_free_request_item(claw_core_request_item_t *item)
     free(item->owned_source_cap);
     free(item->owned_target_channel);
     free(item->owned_target_chat_id);
+    free(item->owned_image_input_json);
     memset(item, 0, sizeof(*item));
 }
 
@@ -69,6 +70,7 @@ static esp_err_t clone_request_item(const claw_core_request_t *request,
     item.owned_source_cap = claw_utils_string_dup(request->source_cap);
     item.owned_target_channel = claw_utils_string_dup(request->target_channel);
     item.owned_target_chat_id = claw_utils_string_dup(request->target_chat_id);
+    item.owned_image_input_json = claw_utils_string_dup(request->image_input_json);
 
     item.view.session_id = item.owned_session_id;
     item.view.user_text = item.owned_user_text;
@@ -79,7 +81,9 @@ static esp_err_t clone_request_item(const claw_core_request_t *request,
     item.view.source_cap = item.owned_source_cap;
     item.view.target_channel = item.owned_target_channel;
     item.view.target_chat_id = item.owned_target_chat_id;
-    if ((request->session_id && !item.owned_session_id) ||
+    item.view.image_input_json = item.owned_image_input_json;
+    if ((request->image_input_json && !item.owned_image_input_json) ||
+            (request->session_id && !item.owned_session_id) ||
             (request->source_channel && !item.owned_source_channel) ||
             (request->source_chat_id && !item.owned_source_chat_id) ||
             (request->source_sender_id && !item.owned_source_sender_id) ||
@@ -233,9 +237,12 @@ esp_err_t claw_core_ingress_post_message(
                                        : ESP_ERR_INVALID_STATE;
     }
 
-    err = try_append_message(core, request, out_receipt);
-    if (err == ESP_OK) return ESP_OK;
-    if (err == ESP_ERR_NO_MEM || err == ESP_ERR_TIMEOUT) return err;
+    /* The existing run inbox is text-only. Image messages keep their own run. */
+    if (!request->image_input_json) {
+        err = try_append_message(core, request, out_receipt);
+        if (err == ESP_OK) return ESP_OK;
+        if (err == ESP_ERR_NO_MEM || err == ESP_ERR_TIMEOUT) return err;
+    }
 
     err = claw_core_ingress_start_run(core, request, timeout_ms);
     if (err == ESP_OK) {

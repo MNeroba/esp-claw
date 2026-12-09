@@ -7,6 +7,8 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -27,6 +29,7 @@ typedef struct {
     size_t bytes_written;
     size_t max_bytes;
     bool limit_hit;
+    bool write_failed;
 } cap_im_attachment_download_t;
 
 static uint64_t cap_im_attachment_fnv1a64(const char *text)
@@ -337,12 +340,14 @@ static esp_err_t cap_im_attachment_download_event_handler(esp_http_client_event_
         return ESP_OK;
     }
 
-    if (dl->bytes_written + (size_t)event->data_len > dl->max_bytes) {
+    if (dl->limit_hit || dl->write_failed) return ESP_FAIL;
+    if ((size_t)event->data_len > dl->max_bytes - dl->bytes_written) {
         dl->limit_hit = true;
         return ESP_FAIL;
     }
 
     if (fwrite(event->data, 1, (size_t)event->data_len, dl->file) != (size_t)event->data_len) {
+        dl->write_failed = true;
         return ESP_FAIL;
     }
 
@@ -372,9 +377,15 @@ esp_err_t cap_im_attachment_download_url_to_file(const char *log_tag,
         return ESP_FAIL;
     }
 
-    file = fopen(dest_path, "wb");
+    int fd = open(dest_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) {
+        ESP_LOGW(log_tag, "attachment create failed: path=%s errno=%d", dest_path, errno);
+        return ESP_FAIL;
+    }
+    file = fdopen(fd, "wb");
     if (!file) {
-        ESP_LOGW(log_tag, "attachment fopen failed: path=%s errno=%d", dest_path, errno);
+        close(fd);
+        remove(dest_path);
         return ESP_FAIL;
     }
 
@@ -399,9 +410,10 @@ esp_err_t cap_im_attachment_download_url_to_file(const char *log_tag,
     err = esp_http_client_perform(client);
     status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
-    fclose(file);
+    if (fclose(file) != 0) dl.write_failed = true;
 
-    if (err != ESP_OK || status < 200 || status >= 300 || dl.limit_hit || dl.bytes_written == 0) {
+    if (err != ESP_OK || status < 200 || status >= 300 || dl.limit_hit ||
+            dl.write_failed || dl.bytes_written == 0) {
         ESP_LOGW(log_tag,
                  "attachment download failed: err=%s http=%d bytes=%u limit_hit=%d",
                  esp_err_to_name(err),

@@ -234,7 +234,7 @@ export const WebImPage: Component = () => {
       for (const path of pending) void deletePath(path).catch(() => undefined);
     };
     try {
-      await createFolder('/inbox/webim').catch(() => undefined);
+      await createFolder('/inbox/webim', { recursive: true });
       const id = chat.active();
       const meta: Record<string, AttachmentMeta> = { ...attachmentMeta() };
       for (const [index, file] of files.entries()) {
@@ -259,8 +259,12 @@ export const WebImPage: Component = () => {
           setImageStatus(t('imageProcessingFailed') as string);
           return;
         }
-        const safe = optimized.file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const path = `/inbox/webim/${Date.now().toString(36)}_${index}_${safe}`;
+        const safe = optimized.file.name.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.{2,}/g, '_');
+        const dot = safe.lastIndexOf('.');
+        const ext = dot > 0 ? safe.slice(dot).slice(0, 8) : '';
+        const name = (dot > 0 ? safe.slice(0, dot) : safe).slice(0, 110) || 'image';
+        const nonce = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
+        const path = `/inbox/webim/${Date.now().toString(36)}_${nonce}_${index}_${name}${ext}`;
         setImageStatus(t('imageUploading') as string);
         await uploadFile(path, optimized.file);
         added.push(path);

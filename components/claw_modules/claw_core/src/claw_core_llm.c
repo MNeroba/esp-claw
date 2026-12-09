@@ -200,6 +200,21 @@ esp_err_t claw_core_llm_chat_messages(claw_core_handle_t core,
                                       claw_core_llm_response_t *out_response,
                                       char **out_error_message)
 {
+    return claw_core_llm_chat_messages_with_images(core, system_prompt, session_id,
+            messages, tools_json, max_output_tokens, NULL, -1, out_response, out_error_message);
+}
+
+esp_err_t claw_core_llm_chat_messages_with_images(claw_core_handle_t core,
+                                      const char *system_prompt,
+                                      const char *session_id,
+                                      cJSON *messages,
+                                      const char *tools_json,
+                                      uint32_t max_output_tokens,
+                                      const cJSON *image_input,
+                                      int image_message_index,
+                                      claw_core_llm_response_t *out_response,
+                                      char **out_error_message)
+{
     claw_llm_chat_request_t request = {0};
 #if CLAW_CORE_LOG_FULL_LLM_REQUEST
     char *messages_json = NULL;
@@ -222,6 +237,8 @@ esp_err_t claw_core_llm_chat_messages(claw_core_handle_t core,
     request.session_id = session_id;
     request.abort_flag = &core->inflight_abort;
     request.max_output_tokens = max_output_tokens;
+    request.image_input = image_input;
+    request.image_message_index = image_message_index;
 
 #if CLAW_CORE_LOG_FULL_LLM_REQUEST
     messages_json = cJSON_PrintUnformatted(messages);
