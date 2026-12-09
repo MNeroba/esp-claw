@@ -181,7 +181,7 @@ function restartTab(key: keyof AppConfig): TabId | undefined {
   if (key === 'image_quality' || key === 'llm_default_image_max_bytes') return 'llm'; // Telegram reads these on boot.
   if (key === 'session_retention_days') return 'memory';
   const pages = { wifi: 'basic', time: 'system', im: 'im', memory: 'memory',
-    search: 'webreq', capabilities: 'capabilities', skills: 'skills' } as const;
+    search: 'webreq', mcp: 'webreq', capabilities: 'capabilities', skills: 'skills' } as const;
   for (const group of Object.keys(pages) as (keyof typeof pages)[]) {
     if (GROUP_FIELDS[group].includes(key)) return pages[group];
   }

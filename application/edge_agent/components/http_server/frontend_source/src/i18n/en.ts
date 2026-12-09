@@ -757,6 +757,9 @@ export const en = {
   webreqTavilyKey: 'Tavily API Key',
   webreqHttpAllowlist: 'HTTP allowlist (domains/IP, comma-separated)',
   webreqHttpAllowlistPlaceholder: 'api.example.com,*.example.org,203.0.113.10',
+  mcpPolicyTitle: 'MCP servers and permissions',
+  mcpPolicyLabel: 'Approved MCP origins, endpoints and tools',
+  mcpPolicyHint: 'One rule per line: origin|endpoint|tool1,tool2. Use - instead of tool names for list-only access. Empty denies all remote calls. Enable MCP Client in Developer if needed. Save and restart to apply. Use the existing mcp_list_tools operation to test an approved server. Do not enter credentials, URL paths or tokens here. HTTP is for a trusted LAN; HTTPS requires a compatible server and certificate bundle.',
   webreqHttpAllowlistNote:
     'Use comma-separated domains/IPs. Wildcard * is supported, and a standalone * allows all domains/IPs.',
 

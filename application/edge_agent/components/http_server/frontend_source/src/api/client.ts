@@ -54,11 +54,12 @@ export type AppConfig = {
   enabled_lua_modules: string;
   time_timezone: string;
   led_indicator: string;
+  mcp_policy: string;
 };
 
 /** Server-side configuration groups (must stay in sync with
  * CONFIG_FIELDS in http_server_config_api.c). */
-export type ConfigGroup = 'wifi' | 'llm' | 'im' | 'search' | 'capabilities' | 'skills' | 'time' | 'memory' | 'indicator';
+export type ConfigGroup = 'wifi' | 'llm' | 'im' | 'search' | 'capabilities' | 'skills' | 'time' | 'memory' | 'indicator' | 'mcp';
 
 export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
   wifi: ['wifi_ssid', 'wifi_password', 'ap_ssid', 'ap_password', 'ap_behavior'],
@@ -108,6 +109,7 @@ export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
   ],
   time: ['time_timezone'],
   indicator: ['led_indicator'],
+  mcp: ['mcp_policy'],
 };
 
 /** Sensitive NVS fields masked on GET (must stay in sync with

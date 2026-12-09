@@ -752,6 +752,9 @@ export const ru: Dict = {
   webreqTavilyKey: 'API-ключ Tavily',
   webreqHttpAllowlist: 'Разрешённые домены и IP (через запятую)',
   webreqHttpAllowlistPlaceholder: 'api.example.com,*.example.org,203.0.113.10',
+  mcpPolicyTitle: 'Серверы и разрешения MCP',
+  mcpPolicyLabel: 'Разрешённые адреса, endpoints и инструменты MCP',
+  mcpPolicyHint: 'Одна строка на правило: origin|endpoint|tool1,tool2. Вместо имён инструментов укажите - для доступа только к списку. Пустое поле запрещает удалённые вызовы. При необходимости включите MCP Client в Developer. Сохраните и перезапустите устройство. Для проверки разрешённого сервера используйте существующую операцию mcp_list_tools. Не вводите здесь credentials, пути URL и токены. HTTP — только для доверенной LAN; HTTPS требует совместимого сервера и набора сертификатов.',
   webreqHttpAllowlistNote: 'Перечислите домены или IP через запятую. Поддерживается маска *. Отдельная * разрешает любые адреса.',
 
   sectionCapabilities: 'Группы возможностей',

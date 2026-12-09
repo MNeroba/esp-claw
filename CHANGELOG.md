@@ -1,5 +1,21 @@
 # ChangeLog
 
+## 2026-12-10
+
+### MCP client access policy
+
+* Add opt-in exact origin/endpoint/tool allowlist, list-only entries and default
+  deny. Validate before remote transport creation, reject malformed or truncated
+  inputs, preserve protocol/application errors, bound discovery, disable pooled
+  ambiguous retry and automatic HTTP redirects. Reuse existing HTTP MCP client;
+  attach the IDF certificate bundle for HTTPS builds.
+* Add bilingual Internet & Search settings backed by an additive NVS key;
+  changes require restart. Do not accept credentials in URLs or policy.
+* Host policy/parser checks passed with ASan/UBSan and real cJSON. No live
+  MCP requests; full SDK/frontend build, transport validation, dedicated
+  connection-test UI and credential management remain pending. Canonical gzip
+  unchanged until standard frontend build.
+
 ## 2026-12-09
 
 ### Offline DATA recovery planning and inventory

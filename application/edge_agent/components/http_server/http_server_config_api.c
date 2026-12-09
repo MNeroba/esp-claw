@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "http_server_priv.h"
+#include "app_capabilities.h"
 
 #include <ctype.h>
 #include <stddef.h>
@@ -78,6 +79,7 @@ static const config_field_def_t CONFIG_FIELDS[] = {
     CONFIG_FIELD("search",       search_provider),
     CONFIG_FIELD("search",       search_tavily_key),
     CONFIG_FIELD("search",       search_http_allowlist),
+    CONFIG_FIELD("mcp",          mcp_policy),
 
     CONFIG_FIELD("capabilities", enabled_cap_groups),
     CONFIG_FIELD("capabilities", llm_visible_cap_groups),
@@ -434,6 +436,12 @@ static esp_err_t config_post_handler(httpd_req_t *req)
             cJSON_Delete(root);
             free(config);
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "search_provider must be tavily or brave");
+        }
+        if (item && strcmp(field->name, "mcp_policy") == 0 &&
+                (!cJSON_IsString(item) || !app_capabilities_mcp_policy_valid(item->valuestring))) {
+            cJSON_Delete(root);
+            free(config);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid or unsupported MCP policy");
         }
         if (item && strcmp(field->name, "led_indicator") == 0) {
             app_indicator_config_t parsed;

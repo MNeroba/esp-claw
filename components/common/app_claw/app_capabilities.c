@@ -619,12 +619,27 @@ static esp_err_t app_cap_register_lua(const app_claw_config_t *config,
 }
 #endif
 
+bool app_capabilities_mcp_policy_valid(const char *policy)
+{
+#if CONFIG_APP_CLAW_CAP_MCP_CLIENT
+    return cap_mcp_policy_valid(policy);
+#else
+    return policy && !policy[0];
+#endif
+}
+
 #if CONFIG_APP_CLAW_CAP_MCP_CLIENT
 static esp_err_t app_cap_register_mcp_client(const app_claw_config_t *config,
                                              const app_claw_storage_paths_t *paths)
 {
-    (void)config;
     (void)paths;
+    /* Invalid stored policy fails closed without blocking the rest of boot. */
+    const char *policy = config->mcp_policy;
+    if (!cap_mcp_policy_valid(policy)) {
+        ESP_LOGW(TAG, "Invalid stored MCP policy; remote calls disabled");
+        policy = "";
+    }
+    ESP_RETURN_ON_ERROR(cap_mcp_client_set_policy(policy), TAG, "Failed to configure MCP access");
     return cap_mcp_client_register_group();
 }
 #endif

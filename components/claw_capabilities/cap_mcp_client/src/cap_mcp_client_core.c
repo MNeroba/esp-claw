@@ -8,15 +8,46 @@
 
 #include "esp_http_client.h"
 #include "esp_mcp_mgr.h"
+#include "sdkconfig.h"
+#if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+#include "esp_crt_bundle.h"
+#endif
+#include "cap_mcp_client.h"
 
 #include "cap_mcp_client_priv.h"
 
 #define CAP_MCP_HTTP_TIMEOUT_MS    20000
 
+/* Immutable after capability registration. The app loads this at boot. */
+static char s_policy[CAP_MCP_POLICY_LEN];
+static bool s_policy_set;
+
+esp_err_t cap_mcp_client_set_policy(const char *policy)
+{
+    if (!cap_mcp_policy_valid(policy)) return ESP_ERR_INVALID_ARG;
+    if (s_policy_set) return strcmp(s_policy, policy) == 0 ? ESP_OK : ESP_ERR_INVALID_STATE;
+    memcpy(s_policy, policy, strlen(policy) + 1);
+    s_policy_set = true;
+    return ESP_OK;
+}
+
 typedef struct {
     cJSON *result;
     esp_err_t err;
 } cap_mcp_response_ctx_t;
+
+/* Copy a JSON field only if its entire value fits. Optional fields use
+ * their explicit default when absent, not when present with a wrong type. */
+static bool read_string(const cJSON *input, const char *key, char *out, size_t capacity,
+                        const char *fallback, bool allow_empty)
+{
+    if (!out || !capacity) return false;
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(input, key);
+    const char *value = item ? cJSON_GetStringValue(item) : fallback;
+    if (!value || (!allow_empty && !*value) || strlen(value) >= capacity) return false;
+    memcpy(out, value, strlen(value) + 1);
+    return true;
+}
 
 static esp_err_t cap_mcp_parse_common_input(const char *input_json,
                                             char *server_url_buf,
@@ -29,64 +60,35 @@ static esp_err_t cap_mcp_parse_common_input(const char *input_json,
                                             size_t tool_name_buf_size,
                                             cJSON **arguments_out)
 {
-    cJSON *input = cJSON_Parse(input_json);
+    if (arguments_out) *arguments_out = NULL;
+    cJSON *input = input_json ? cJSON_ParseWithOpts(input_json, NULL, 1) : NULL;
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (!cJSON_IsObject(input)) goto cleanup;
+    if (!read_string(input, "server_url", server_url_buf, server_url_buf_size, NULL, false) ||
+        !read_string(input, "endpoint", endpoint_buf, endpoint_buf_size,
+                     MCP_MDNS_DEFAULT_ENDPOINT, false) ||
+        (cursor_buf && !read_string(input, "cursor", cursor_buf, cursor_buf_size, "", true)) ||
+        (tool_name_buf && !read_string(input, "tool_name", tool_name_buf,
+                                       tool_name_buf_size, NULL, false))) goto cleanup;
 
-    if (!input || !cJSON_IsObject(input)) {
-        cJSON_Delete(input);
-        return ESP_ERR_INVALID_ARG;
+    /* Authorization happens before allocating arguments or opening a socket. */
+    if (!cap_mcp_policy_allows(s_policy, server_url_buf, endpoint_buf, tool_name_buf)) {
+        err = ESP_ERR_NOT_ALLOWED;
+        goto cleanup;
     }
-
-    cJSON *server_url_item = cJSON_GetObjectItem(input, "server_url");
-    if (!cJSON_IsString(server_url_item) || !server_url_item->valuestring[0]) {
-        cJSON_Delete(input);
-        return ESP_ERR_INVALID_ARG;
-    }
-    strlcpy(server_url_buf, server_url_item->valuestring, server_url_buf_size);
-
-    if (endpoint_buf && endpoint_buf_size > 0) {
-        const char *endpoint = MCP_MDNS_DEFAULT_ENDPOINT;
-        cJSON *endpoint_item = cJSON_GetObjectItem(input, "endpoint");
-        if (cJSON_IsString(endpoint_item) && endpoint_item->valuestring[0]) {
-            endpoint = endpoint_item->valuestring;
-        }
-        strlcpy(endpoint_buf, endpoint, endpoint_buf_size);
-    }
-
-    if (cursor_buf && cursor_buf_size > 0) {
-        cJSON *cursor_item = cJSON_GetObjectItem(input, "cursor");
-
-        cursor_buf[0] = '\0';
-        if (cJSON_IsString(cursor_item) && cursor_item->valuestring[0]) {
-            strlcpy(cursor_buf, cursor_item->valuestring, cursor_buf_size);
-        }
-    }
-
-    if (tool_name_buf && tool_name_buf_size > 0) {
-        cJSON *tool_name_item = cJSON_GetObjectItem(input, "tool_name");
-        if (!cJSON_IsString(tool_name_item) || !tool_name_item->valuestring[0]) {
-            cJSON_Delete(input);
-            return ESP_ERR_INVALID_ARG;
-        }
-        strlcpy(tool_name_buf, tool_name_item->valuestring, tool_name_buf_size);
-    }
-
     if (arguments_out) {
-        cJSON *arguments = cJSON_GetObjectItem(input, "arguments");
-
-        if (!arguments || !cJSON_IsObject(arguments)) {
-            *arguments_out = cJSON_CreateObject();
-        } else {
-            *arguments_out = cJSON_Duplicate(arguments, 1);
-        }
-
+        cJSON *arguments = cJSON_GetObjectItemCaseSensitive(input, "arguments");
+        if (arguments && !cJSON_IsObject(arguments)) goto cleanup;
+        *arguments_out = arguments ? cJSON_DetachItemViaPointer(input, arguments) : cJSON_CreateObject();
         if (!*arguments_out) {
-            cJSON_Delete(input);
-            return ESP_ERR_NO_MEM;
+            err = ESP_ERR_NO_MEM;
+            goto cleanup;
         }
     }
-
+    err = ESP_OK;
+cleanup:
     cJSON_Delete(input);
-    return ESP_OK;
+    return err;
 }
 
 static esp_err_t cap_mcp_mgr_response_cb(int error_code,
@@ -111,8 +113,12 @@ static esp_err_t cap_mcp_mgr_response_cb(int error_code,
     }
 
     if (error_code == 0 || error_code == 1) {
-        if (resp_json && resp_json[0]) {
-            cJSON *parsed = cJSON_Parse(resp_json);
+        if (!resp_json || !resp_json[0]) {
+            ctx->err = ESP_FAIL;
+            return ctx->err;
+        }
+        {
+            cJSON *parsed = cJSON_ParseWithOpts(resp_json, NULL, 1);
 
             if (!cJSON_IsObject(parsed)) {
                 cJSON_Delete(parsed);
@@ -157,6 +163,8 @@ static esp_err_t cap_mcp_init_remote_session(esp_mcp_mgr_handle_t mgr, const cha
 
     if (err == ESP_OK) {
         err = ctx.err;
+        if (err == ESP_OK && (!ctx.result ||
+            cJSON_GetObjectItemCaseSensitive(ctx.result, "error_message"))) err = ESP_FAIL;
     }
     cJSON_Delete(ctx.result);
     return err;
@@ -171,7 +179,13 @@ static esp_err_t cap_mcp_mgr_create(const char *server_url,
         .url = server_url,
         .timeout_ms = CAP_MCP_HTTP_TIMEOUT_MS,
         .buffer_size = 4096,
-        .keep_alive_enable = true,
+        /* Do not pool MCP handles: the shared pool can retry an ambiguous
+         * POST and may retain a prior caller's transport configuration. */
+        .keep_alive_enable = false,
+        .disable_auto_redirect = true,
+#if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+        .crt_bundle_attach = esp_crt_bundle_attach,
+#endif
     };
     esp_mcp_mgr_config_t mgr_config = {
         .transport = esp_mcp_transport_http_client,
@@ -182,6 +196,9 @@ static esp_err_t cap_mcp_mgr_create(const char *server_url,
         return ESP_ERR_INVALID_ARG;
     }
     *mgr_out = 0;
+#if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+    if (strncmp(server_url, "https://", 8) == 0) return ESP_ERR_NOT_SUPPORTED;
+#endif
 
     err = esp_mcp_mgr_init(mgr_config, mgr_out);
     if (err != ESP_OK) {

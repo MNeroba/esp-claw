@@ -23,6 +23,16 @@ ESP-Claw implements [Model Context Protocol (MCP)](https://modelcontextprotocol.
 
 ## cap_mcp_client
 
+In the Edge Agent fork, configure approved MCP origins, endpoints and exact tool
+names in Settings → Internet & Search before making remote calls. An empty policy
+denies all remote calls. LAN discovery does not grant permission. For example,
+`http://server.local:18791|mcp|read_status` permits listing and the named tool;
+use a final `-` for list-only access. Save and restart. See the repository's
+development guide `docs/development/mcp-management.md` for current limits,
+transport validation and security constraints. Never include credentials in
+server URLs or the policy.
+
+
 ### Tool description
 
 | Tool ID | Description |

@@ -69,7 +69,8 @@
 - [ ] Knowledge Base: загрузка документов и извлечение текста в браузере.
 - [x] RGB Status Indicator, исходники: Settings → System, OFF по умолчанию, ручной RGB, автоматическая палитра и яркость. Один новый совместимый NVS-ключ; существующий Status sampler, общий реестр GPIO38, без дополнительной задачи. Host-проверки C и TS codec пройдены. [Описание](docs/development/status-indicator.md).
 - [ ] RGB Status Indicator: штатно пересобрать frontend и прошивку; проверить сохранение, физический LED, короткие/длинные стадии, Wi-Fi recovery, конфликт Lua, OFF и освобождение GPIO. Аппаратной проверки пока нет.
-- [ ] MCP: управление доступом существующего клиента и проверка поддерживаемых транспортов. Настройки серверов, разрешения на вызовы инструментов, безопасное хранение credentials, таймауты и тест соединения; не объявлять неподтверждённые транспорты доступными.
+- [x] MCP Management, этап 1: boot-time allowlist origin/endpoint/tool, list-only и default deny, строгий JSON, ограничение discovery, bypass HTTP reuse, запрет auto-redirect, RU/EN настройки. Host-проверки C/cJSON пройдены. [Описание](docs/development/mcp-management.md).
+- [ ] MCP Management, этап 2: полная сборка, проверка HTTP/TLS/mDNS реального SDK и сохранения прав, отдельный UI connection test; credential storage и поддерживаемая аутентификация только после проверки SDK. Не добавлять неподтверждённые транспорты.
 - [ ] Голосовые сообщения через ту же модель OpenCode Go: дождаться объявленной поддержки audio у `deepseek-v4.1-flash`, затем проверить контракт передачи файла. На 09.12.2026 каталог Go объявляет только text и image; отдельный транскрибатор не добавлять.
 - [ ] OpenCode Go Usage Manager (последний приоритет).
 

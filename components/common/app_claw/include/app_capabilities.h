@@ -42,6 +42,8 @@ typedef struct {
  *        built-in app_claw groups.
  */
 esp_err_t app_capabilities_register_external_group(const app_capability_external_group_t *group);
+/** Validate the boot-time MCP server/tool policy; empty denies all remote calls. */
+bool app_capabilities_mcp_policy_valid(const char *policy);
 esp_err_t app_capabilities_init(const app_claw_config_t *config,
                                 const app_claw_storage_paths_t *paths);
 esp_err_t app_capabilities_get_compiled_groups(const app_capability_group_info_t **groups,

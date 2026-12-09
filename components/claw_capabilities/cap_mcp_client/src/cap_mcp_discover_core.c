@@ -30,7 +30,13 @@ static esp_err_t cap_mcp_parse_discover_options(const char *input_json,
     }
 
     cJSON *timeout_item = cJSON_GetObjectItem(input, "timeout_ms");
-    if (cJSON_IsNumber(timeout_item) && timeout_item->valueint > 0) {
+    if (timeout_item) {
+        if (!cJSON_IsNumber(timeout_item) || timeout_item->valuedouble < 100 ||
+            timeout_item->valuedouble > 5000 ||
+            timeout_item->valuedouble != (double)timeout_item->valueint) {
+            cJSON_Delete(input);
+            return ESP_ERR_INVALID_ARG;
+        }
         *timeout_ms = timeout_item->valueint;
     }
 

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "esp_err.h"
+#include "cap_mcp_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +25,8 @@ extern "C" {
  * @return ESP_OK on success, or an error code from `claw_cap_register_group()`.
  */
 esp_err_t cap_mcp_client_register_group(void);
+/** Set validated policy before registration; immutable until reboot. */
+esp_err_t cap_mcp_client_set_policy(const char *policy);
 
 #ifdef __cplusplus
 }

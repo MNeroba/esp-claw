@@ -75,7 +75,11 @@ static esp_err_t cap_mcp_call_execute(const char *input_json,
 
     err = cap_mcp_call_remote_tool(input_json, &result);
     if (err != ESP_OK) {
-        snprintf(output, output_size, "Error: MCP request failed (%s)", esp_err_to_name(err));
+        if (err == ESP_ERR_NOT_ALLOWED) {
+            snprintf(output, output_size, "Error: MCP server/endpoint/tool is not approved by the administrator");
+        } else {
+            snprintf(output, output_size, "Error: MCP request failed (%s)", esp_err_to_name(err));
+        }
         return err;
     }
 
@@ -83,19 +87,17 @@ static esp_err_t cap_mcp_call_execute(const char *input_json,
     if (error_message && error_message[0]) {
         snprintf(output, output_size, "Error: %s", error_message);
         cJSON_Delete(result);
-        return ESP_OK;
+        return ESP_FAIL;
     }
 
+    is_error = cJSON_GetObjectItemCaseSensitive(result, "isError");
     cap_mcp_extract_content_text(cJSON_GetObjectItem(result, "content"), output, output_size);
-    if (output[0] == '\0') {
-        is_error = cJSON_GetObjectItem(result, "isError");
-        if (cJSON_IsBool(is_error) && cJSON_IsTrue(is_error)) {
-            snprintf(output, output_size, "Error: Tool returned application error");
-        } else {
-            snprintf(output, output_size, "(empty)");
-        }
+    if (cJSON_IsTrue(is_error)) {
+        if (!output[0]) snprintf(output, output_size, "Error: Tool returned application error");
+        cJSON_Delete(result);
+        return ESP_FAIL;
     }
-
+    if (!output[0]) snprintf(output, output_size, "(empty)");
     cJSON_Delete(result);
     return ESP_OK;
 }
@@ -116,7 +118,11 @@ static esp_err_t cap_mcp_list_execute(const char *input_json,
 
     err = cap_mcp_list_remote_tools(input_json, &result);
     if (err != ESP_OK) {
-        snprintf(output, output_size, "Error: MCP request failed (%s)", esp_err_to_name(err));
+        if (err == ESP_ERR_NOT_ALLOWED) {
+            snprintf(output, output_size, "Error: MCP server/endpoint/tool is not approved by the administrator");
+        } else {
+            snprintf(output, output_size, "Error: MCP request failed (%s)", esp_err_to_name(err));
+        }
         return err;
     }
 
@@ -124,7 +130,7 @@ static esp_err_t cap_mcp_list_execute(const char *input_json,
     if (error_message && error_message[0]) {
         snprintf(output, output_size, "Error: %s", error_message);
         cJSON_Delete(result);
-        return ESP_OK;
+        return ESP_FAIL;
     }
 
     tools_array = cJSON_GetObjectItem(result, "tools");
@@ -190,11 +196,11 @@ static esp_err_t cap_mcp_discover_execute(const char *input_json,
             const char *hostname = cJSON_GetStringValue(cJSON_GetObjectItem(device, "hostname"));
             const char *ip = cJSON_GetStringValue(cJSON_GetObjectItem(device, "ip"));
             const char *endpoint = cJSON_GetStringValue(cJSON_GetObjectItem(device, "endpoint"));
-            const char *url = cJSON_GetStringValue(cJSON_GetObjectItem(device, "url"));
+            const char *url = cJSON_GetStringValue(cJSON_GetObjectItem(device, "server_url"));
             cJSON *port = cJSON_GetObjectItem(device, "port");
             int written = snprintf(output + offset,
                                    output_size - offset,
-                                   "instance=%s\nhostname=%s\nip=%s\nport=%u\nendpoint=%s\nurl=%s\n\n",
+                                   "instance=%s\nhostname=%s\nip=%s\nport=%u\nendpoint=%s\nserver_url=%s\n\n",
                                    instance ? instance : "(unknown)",
                                    hostname ? hostname : "(unknown)",
                                    ip ? ip : "(unresolved)",
@@ -226,7 +232,7 @@ static const claw_cap_descriptor_t s_mcp_client_descriptors[] = {
         .id = "mcp_list_tools",
         .name = "mcp_list_tools",
         .family = "mcp",
-        .description = "List tools from a remote MCP server.",
+        .description = "List tools on an administrator-approved MCP origin and endpoint.",
         .kind = CLAW_CAP_KIND_CALLABLE,
         .cap_flags = CLAW_CAP_FLAG_CALLABLE_BY_LLM,
         .input_schema_json =
@@ -237,7 +243,7 @@ static const claw_cap_descriptor_t s_mcp_client_descriptors[] = {
         .id = "mcp_call_tool",
         .name = "mcp_call_tool",
         .family = "mcp",
-        .description = "Call a tool on a remote MCP server.",
+        .description = "Call an explicitly administrator-approved tool on an approved MCP origin and endpoint.",
         .kind = CLAW_CAP_KIND_CALLABLE,
         .cap_flags = CLAW_CAP_FLAG_CALLABLE_BY_LLM,
         .input_schema_json =
