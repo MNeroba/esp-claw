@@ -2,6 +2,36 @@
 
 ## 2026-12-09
 
+### Board-only N16R8 profile and transient memory safety
+
+* Make the N16R8 defaults exclude raw Lua peripheral drivers and external
+  sensor/audio/camera/IR/LCD/LVGL bindings. Keep the native WS2812 path, the
+  existing button binding, BLE/Wi-Fi, software modules, Image/JPEG and incoming
+  LLM image analysis. Other boards and saved NVS selections are unchanged;
+  unavailable saved Lua IDs follow the existing warning/ignore behavior.
+* Transfer children of locally parsed context arrays and tool schemas instead
+  of duplicating them. Shrink significant HTTP response-buffer slack before JSON
+  parsing, preserving a complete reply if shrinking fails and retaining PSRAM
+  allocation capabilities. Request, response, history and image limits stay intact.
+* Size Telegram Markdown exports to the actual loaded page, keeping the 240 KiB
+  ceiling, formatting and truncation behavior. Release 12,544 bytes of temporary
+  `/help` buffers before delivery. Production RU/EN output matches the baseline.
+* Return history read, allocation, parsing and validation errors without
+  reinitializing existing files. Reject one-sided, overlapping and out-of-order
+  history/index pairs; create new pairs exclusively only when both are absent.
+* Allocate one physical-compaction scratch buffer before mutation and preflight
+  moved records. Existing in-place compaction remains non-transactional; the
+  extra preflight reads at most 150 KiB and needs device latency validation.
+* Add host regressions with allocation/I/O fault injection, real cJSON,
+  ASan/UBSan and allocation accounting. History tests cover 92 allocation-failure
+  positions and 338 byte-identity checks. Hardware validation remains pending;
+  see the runtime memory development notes for build results and limits.
+* The full ESP-IDF 5.5.3 N16R8 build passes: application 2,740,064 bytes
+  (-123,760 versus a fresh baseline), one fewer XIP page and 101,828 bytes
+  more combined geometric PSRAM budget before allocator/runtime overhead.
+  Frontend typecheck/build and documentation checks pass; Web UI gzip remains
+  byte-identical at 217,270 bytes.
+
 ### XIP footprint and no-display bindings
 
 * Replace private Telegram localization keys with enum IDs and a bounds-checked

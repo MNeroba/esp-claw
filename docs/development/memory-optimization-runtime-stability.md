@@ -785,3 +785,222 @@ Hardware follow-up remains in `TODO.md`: minimum/free/largest PSRAM and internal
 heap, image/context peaks, cancellation, Wi-Fi recovery, stack watermarks and
 latencies. No device or user DATA/NVS/SYSTEM partition was written. `-Os` remains
 a separate experiment requiring comparison on the board.
+
+## 11. Board-only profile and temporary allocation safety (baseline `7ae79bc`, 2026-12-09)
+
+This package uses the user's N16R8 configuration without external devices. It
+keeps ESP-IDF 5.5.3, the 240 MHz CPU, 80 MHz Octal PSRAM, `-Og`, instruction and
+rodata XIP, and 64 KiB MMU pages. It adds no runtime task, poll, protocol, model,
+NVS schema or frontend dependency. The board was unavailable; compiled layout
+and host behavior are distinguished from device measurements below.
+
+### Board-specific module selection
+
+The changes live in `boards/community/esp32_s3_n16r8/sdkconfig.defaults.board`,
+using the existing conditional dependency and registration mechanisms. All nine
+raw Lua peripheral drivers are disabled: ADC, GPIO, I2C, LEDC, MCPWM, PCNT, RMT,
+Touch and UART. The profile also explicitly disables external audio, camera,
+sensors, IR, encoder, LCD, LVGL and local-camera Vision modules. Of the 21
+explicitly disabled settings, ten were enabled in the baseline build: the nine
+drivers and LVGL. The other eleven were already off.
+
+The final component graph contains these 15 runtime modules, plus the build-only
+Lua resource builder:
+
+`ble`, `board_manager`, `button`, `capability`, `delay`, `display`,
+`event_publisher`, `http_server`, `image`, `json`, `led_strip`, `mqtt`, `storage`,
+`system`, `thread`.
+
+The configured WS2812 on GPIO38 retains its native RMT/GPIO path. The existing
+button binding remains available, without inventing a BOOT pin or a board device.
+Wi-Fi, BLE, the serial console, Image/JPEG and incoming Telegram/Web Chat LLM
+image analysis remain. `display.color` and the real font reader remain; there
+is no LCD rendering path. Other board profiles and generic module sources are
+unchanged.
+
+Only those ten enabled Lua choices and four dependent configuration values
+differ from the baseline: the touch threshold, I2C wait/dynamic configuration
+and LVGL asset SW-JPEG option disappear with their components. This does not
+remove the separate JPEG implementation used by Image/LLM media handling.
+Compiler, XIP, task-stack, network/TLS and memory-limit settings are preserved.
+
+An existing local `sdkconfig` can override board defaults, so existing build
+configurations need an explicit review or a clean configuration in another
+checkout. Runtime NVS is not reset. Unknown saved module IDs follow the existing
+warning-and-ignore path; a list containing only unavailable IDs does not fall
+back to enabling everything. A newly built SYSTEM image includes resources from
+its selected component graph. An app-only update leaves installed SYSTEM files
+in place; user DATA files are not changed by this patch.
+
+The dependency graph removes those ten Lua components, `espressif/i2c_bus` and
+`espressif/esp_lv_eaf_player`, adding none. All 84 remaining lock entries have
+the same version and component hash as the baseline, including 27 managed/IDF
+entries with concrete versions.
+
+Actual SYSTEM staging contains 15 module documents instead of 25, 36 Lua tests
+instead of 59, and four library files instead of eight. In total 39 files for
+the excluded drivers/LVGL, SSD1306/Si12T helpers and the touch Skill disappear.
+Of the 106 remaining files, 105 are byte-identical; only the generated module
+catalog Skill changes. File payload falls from 1,736,074 to 1,596,603 bytes
+(-139,471), while the fixed SYSTEM image stays at 2,662,400 bytes. This is not
+additional PSRAM or partition capacity. New host test assets are not included.
+
+### Temporary JSON and HTTP response lifetimes
+
+Context array helpers transfer children out of their own parsed arrays instead
+of deep-copying them. Provider JSON strings, request-start caches and runtime
+messages retain their existing ownership. Wrapped capability tools similarly
+transfer `input_schema` from the local raw-tools tree; registered descriptors
+are not modified. Object construction and cleanup now check ownership transfers
+and allocation results, including the registry lock. The old `{}` fallback for
+a failed schema parse is preserved, including its limitations when parsing fails
+because of a transient allocation error.
+
+After the complete HTTP response is received, the transport attempts to reduce
+its growth buffer to `length + 1` only when at least 4 KiB can be released. Large
+buffers retain explicit `MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT`. A failed shrink
+keeps the original response and does not turn a successful request into an error.
+The 512 KiB response and 4 MiB request limits are unchanged. No explicit second
+payload allocation/copy is introduced; allocator behavior and timing on ESP32
+still need device validation.
+
+For a synthetic 300 KiB response, requested buffer capacity falls from 524,288
+to 307,201 bytes before the parser allocates its JSON tree: **217,087 bytes less
+live capacity in that phase**. This is a host allocation result for that input,
+not an additive increase to the static PSRAM budget or a universal peak saving.
+
+### Telegram export and help
+
+Markdown export counts the already-loaded page's bytes and allocates its actual
+required capacity, saturating at the existing 240 KiB ceiling. Message selection,
+format, Unicode bytes, file naming and truncation remain the same. The sizing
+pass allocates no second page/tree. The short two-message fixture requests 123
+bytes in EN and 180 bytes in RU instead of 245,760 bytes in either locale.
+
+`/help` releases its 6,144-byte command text and 6,400-byte document before
+delivery, once both have been copied into the final message. This removes
+**12,544 bytes** from that phase without changing the final output buffer or
+RU/EN content. These per-operation savings overlap with other allocations and
+must not be added together as a guaranteed whole-device heap improvement.
+
+### History preservation and compaction
+
+History read, allocation, JSON parsing and index validation failures no longer
+trigger destructive reinitialization. A missing member of an existing `.log` /
+`.idx` pair is an error. Only a confirmed absence of both files permits creation,
+and `O_CREAT | O_EXCL` prevents a file appearing between checks from being
+truncated. Creation rollback only removes files created by that attempt.
+Existing files are opened without create/truncate semantics. Index validation
+rejects overlapping or out-of-order entries while allowing gaps.
+
+Physical compaction reserves a single buffer for the largest moved record before
+changing either file. It checks all moved records for read/framing failures
+before the first write, then reuses that buffer instead of allocating one for
+every moved record. The preflight adds at most **150 KiB of reads per physical
+compaction**; larger planned retained data is rejected before that stage. This
+is a deliberate safety cost outside ordinary context assembly, not a claim of
+zero additional I/O or measured latency neutrality.
+
+Compaction remains in place and is **not transactional**. A later write/read
+failure or power loss after mutation starts can still leave an inconsistent
+pair. This patch does not implement a new storage format or atomic recovery.
+Context notices reuse the parsed message tree and check inserted notice nodes;
+messages are no longer silently omitted because an intermediate deep copy failed.
+
+### Firmware comparison
+
+Both sides were rebuilt from clean N16R8 configuration with the same restored
+SDK/toolchain and dependency inputs. The baseline is
+`7ae79bcaff0826cfe4f2677993ddb9bb524cd48e`. This fresh baseline has 16 bytes more
+rodata than the historical artifact in section 10; the table uses the fresh
+pair throughout instead of combining measurements from different builds.
+
+| Measurement | Fresh `7ae79bc` | Updated | Change |
+| --- | ---: | ---: | ---: |
+| Application binary | 2,863,824 B | 2,740,064 B | -123,760 B (-4.32%) |
+| Embedded Web UI gzip | 217,270 B | 217,270 B | Unchanged |
+| `.flash.text` | 1,937,842 B | 1,853,370 B | -84,472 B |
+| `.flash.rodata` | 780,824 B | 744,532 B | -36,292 B |
+| Instruction / rodata MMU pages | 30 / 12 | 29 / 12 | -1 / 0 |
+| Whole-page XIP reservation | 2,752,512 B | 2,686,976 B | -65,536 B |
+| External BSS | 24,712 B | 24,712 B | Unchanged |
+| Main geometric PSRAM region | 5,611,384 B | 5,676,920 B | +65,536 B |
+| Reclaimable rodata tail pool | 5,320 B | 41,612 B | +36,292 B |
+| Combined geometric PSRAM budget | 5,616,704 B | 5,718,532 B | +101,828 B (99.44 KiB) |
+| Internal `.dram0.data` | 27,500 B | 27,268 B | -232 B |
+| Internal `.dram0.bss` | 45,368 B | 44,896 B | -472 B |
+| Sum of `.iram0.*` sections | 117,504 B | 114,688 B | -2,816 B |
+
+The PSRAM change is `65536 + 36292 = 101828 B`: one freed instruction page
+and a larger returned rodata gap. The main region grows by 64 KiB; the gap is a
+separate pool. These are geometric budgets before allocator overhead and runtime
+allocations, not measured free/minimum heap or the largest free allocation.
+The application partition has 48% free space. SYSTEM/DATA partition sizes and
+the physical 8 MiB PSRAM capacity are unchanged.
+
+The two ELF/map pairs were checked by `tools/xip_footprint.py` with explicit
+`--psram-bytes 8388608`. Toolchain: ESP-IDF 5.5.3 with the project's existing
+patches, Xtensa GCC `esp-14.2.0_20251107`, CMake 3.30.2 and Ninja 1.13.2.
+Artifact SHA-256 values identify the builds used above:
+
+| Artifact | Baseline SHA-256 | Updated SHA-256 |
+| --- | --- | --- |
+| Application ELF | `5cd2a6a4a849cbfa85057ca92aecb7ec70d2362c433b10c2e084b5989ed2413e` | `241e4f4318415b2d3fa9ec0d6a3b576163b8f70d919b10a9804718abb6728d90` |
+| Application binary | `ae56290500ce1e0ecb537e64c7c7ffbd23cc4a587664369b69cceb9edbdd8d3e` | `ee77dab2b4cfc1344bb3ff7a06eadaaaac079b767fd96b127182a5761ba3a4c1` |
+
+### Validation and remaining device checks
+
+The new host suites compile production functions with the actual managed cJSON
+`1.7.19~2`. The Telegram fixture freezes the corresponding functions from
+`7ae79bc`; production i18n is used on both sides. Main commands from the repo
+root, with a host C compiler available:
+
+```bash
+python3 tools/tests/session_memory_safety/run_tests.py \
+  --cjson-dir application/edge_agent/managed_components/espressif__cjson/cJSON --sanitize
+python3 tools/tests/llm_memory_lifetime/run_tests.py \
+  --cjson-dir application/edge_agent/managed_components/espressif__cjson/cJSON --sanitize
+python3 components/claw_capabilities/cap_im_platform/test_host/run_context_memory_tests.py \
+  --cjson-dir application/edge_agent/managed_components/espressif__cjson/cJSON
+```
+
+- History suite: 39 production functions, 92 allocation-failure positions and
+  338 byte-identity assertions. Covers missing/one-sided/invalid files, index
+  overlap/order with valid JSON records, creation races, pre-write I/O failures,
+  context notices and balanced tracked allocations. All files are temporary
+  synthetic fixtures; no user history is used.
+- LLM suite: array order/source-cache preservation, raw/wrapped tool construction
+  with 42/70 allocation-failure positions, schema ownership, response limits,
+  shrink capability/threshold/failure paths and real HTTP handoff. The existing
+  endpoint/backends harness also passes all three protocols, credential refresh,
+  bounded redirects/retries, cancellation, deadlines and media ownership cases.
+- Telegram suite: byte-identical RU/EN output, missing/empty/invalid content,
+  UTF-8, exact ceiling and truncation, saturating arithmetic, allocation failures,
+  send/close failures and early `/help` release. Allocation accounting is balanced.
+- Actual production Lua registration/catalog tables compile with the profile
+  and agree on 15 modules. Existing selection parsing passes empty/default,
+  `__none__`, mixed available/unavailable and unavailable-only cases.
+- Independent decoding of both registration and Developer catalog tables in
+  the final ELF confirms those same 15 entries. Symbol comparison preserves
+  all 59 `lua_image_*`, 96 `jpeg_*`, 179 `lua_ble_*`, 20 `led_strip_*`, 11
+  `iot_button_*` and nine `lua_display_*` functions, plus native GPIO/RMT,
+  Wi-Fi and all three existing media-inference backends. Static presence is
+  not a substitute for exercising them on the board.
+- ESP-IDF board generation, full firmware build and partition-size checks pass.
+  Frontend `pnpm typecheck` and `pnpm build` pass; the exact 217,270-byte gzip
+  with SHA-256 `6fd815034e807d6381c0576718e4b812f9ef2c861ecb934b7ecf203527819abc`
+  occurs unchanged inside both application binaries.
+- Documentation alignment and the production site build pass. The checker uses
+  `node --import tsx` because of the executor's CLI IPC restriction. English-only
+  documentation follows this fork's existing locale selection.
+- ASan/UBSan are enabled for the host suites. LeakSanitizer cannot run under
+  this executor's ptrace restrictions, so invocations explicitly set
+  `ASAN_OPTIONS=detect_leaks=0`; runners retain their normal defaults, and the
+  allocation ledgers still check ownership balance.
+
+Hardware follow-up remains unchecked in `TODO.md`: native LED/BLE, image flows,
+multiple tool rounds, history/export errors, free/minimum/largest heap, stack
+watermarks and compaction latency. No board, provider API, Telegram delivery or
+user DATA/NVS/SYSTEM partition was accessed. Captive-DNS lifecycle, shared HTTP
+buffers, parser string borrowing, lower stack sizes and `-Os` remain separate
+changes requiring evidence beyond this package.

@@ -124,6 +124,36 @@ same-chat/forwarded/caption replies, UTF-8 quote boundaries and an untruncated
 and sequential allocation failures are covered. An allocation ledger checks
 cleanup even when the host prevents LeakSanitizer from running.
 
-All five runners use ASan/UBSan and warnings as errors. They exercise deterministic
+## Context export and help buffer lifetimes
+
+Run from the repository root after resolving the firmware's managed dependencies:
+
+```bash
+python3 components/claw_capabilities/cap_im_platform/test_host/run_context_memory_tests.py \
+  --cjson-dir application/edge_agent/managed_components/espressif__cjson/cJSON
+```
+
+This extracts the current Markdown export and help handlers without rewriting
+their bodies, then compares them with the original functions frozen from
+`7ae79bcaff0826cfe4f2677993ddb9bb524cd48e`. The fixture is checked by SHA-256;
+expected output is not rebuilt from the current handlers. Both paths use the
+real production RU/EN localization module and cJSON, with scripted history and
+delivery boundaries. No session files or Telegram requests are used.
+
+The checks cover empty/missing message arrays, absent/non-string content,
+mixed roles, empty strings, RU/EN text, UTF-8, alias sanitization, exact-fit
+and overflowing 240 KiB documents, unchanged truncation, saturating byte counts,
+page errors, absent pages, text allocation failure, send/close failures,
+help category filters, unavailable commands and every help allocation failure.
+
+An allocation ledger tracks both real cJSON allocations and handler buffers,
+and requires balanced cleanup on every path. Small exports allocate exactly
+their output length plus one byte; the two-message fixtures need 123 bytes in
+EN or 180 bytes in RU instead of 245,760. Help preserves the exact output and
+allocation sizes but releases 12,544 temporary bytes before the reply call.
+The ledger remains active when the host requires `ASAN_OPTIONS=detect_leaks=0`;
+the runner itself retains normal sanitizer defaults.
+
+All six runners use ASan/UBSan and warnings as errors. They exercise deterministic
 host scenarios, not real FreeRTOS scheduling, Telegram delivery, Wi-Fi or hardware
 heap/stack measurements.

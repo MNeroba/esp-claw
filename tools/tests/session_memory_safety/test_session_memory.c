@@ -1,0 +1,502 @@
+/* Host-only fault injection around actual production session functions. */
+#include <assert.h>
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "cJSON.h"
+
+typedef int esp_err_t;
+enum { ESP_OK = 0, ESP_FAIL = -1, ESP_ERR_INVALID_ARG = 1,
+       ESP_ERR_INVALID_STATE, ESP_ERR_INVALID_SIZE, ESP_ERR_NOT_FOUND,
+       ESP_ERR_NO_MEM, ESP_ERR_INVALID_RESPONSE };
+#include "production_types.inc"
+
+typedef struct { int unused; } claw_core_request_t;
+static struct {
+    bool initialized;
+    bool history_lock;
+    char session_root_dir[192];
+    size_t max_message_chars;
+    claw_memory_backend_format_t backend_format;
+} s_memory;
+static const char *TAG = "session_host";
+#define ESP_LOGE(tag, ...) ((void)(tag))
+#define ESP_LOGW(tag, ...) ((void)(tag))
+#define portMAX_DELAY 0
+#define xSemaphoreTakeRecursive(lock, timeout) ((void)(lock), (void)(timeout))
+#define xSemaphoreGiveRecursive(lock) ((void)(lock))
+
+static size_t alloc_attempts, fail_alloc_at, live_allocations, largest_allocation;
+static void *fault_malloc(size_t size)
+{
+    alloc_attempts++;
+    if (fail_alloc_at && alloc_attempts == fail_alloc_at) return NULL;
+    void *result = malloc(size);
+    if (result) live_allocations++;
+    if (size > largest_allocation) largest_allocation = size;
+    return result;
+}
+static void *fault_calloc(size_t count, size_t size)
+{
+    assert(!size || count <= SIZE_MAX / size);
+    void *result = fault_malloc(count * size);
+    if (result) memset(result, 0, count * size);
+    return result;
+}
+static void fault_free(void *pointer)
+{
+    if (pointer) {
+        assert(live_allocations > 0);
+        live_allocations--;
+        free(pointer);
+    }
+}
+
+enum io_kind { IO_NONE, IO_STAT, IO_FSTAT, IO_FOPEN, IO_OPEN, IO_FDOPEN,
+               IO_FREAD, IO_FSEEK, IO_FCLOSE, IO_FWRITE, IO_COUNT };
+static size_t io_calls[IO_COUNT], before_first_write[IO_COUNT];
+static enum io_kind fail_io_kind;
+static size_t fail_io_at;
+static bool first_write_seen, race_create_index;
+static int stat_error = EIO;
+static bool io_fail(enum io_kind kind)
+{
+    io_calls[kind]++;
+    if (kind == fail_io_kind && io_calls[kind] == fail_io_at) {
+        errno = kind == IO_STAT ? stat_error : EIO;
+        return true;
+    }
+    return false;
+}
+static int fault_stat(const char *path, struct stat *info)
+{
+    return io_fail(IO_STAT) ? -1 : stat(path, info);
+}
+static int fault_fstat(int fd, struct stat *info)
+{
+    return io_fail(IO_FSTAT) ? -1 : fstat(fd, info);
+}
+static FILE *fault_fopen(const char *path, const char *mode)
+{
+    return io_fail(IO_FOPEN) ? NULL : fopen(path, mode);
+}
+static int fault_open(const char *path, int flags, ...)
+{
+    va_list ap;
+    va_start(ap, flags);
+    int mode = va_arg(ap, int);
+    va_end(ap);
+    if (io_fail(IO_OPEN)) return -1;
+    if (race_create_index && io_calls[IO_OPEN] == 2) {
+        FILE *file = fopen(path, "wb");
+        assert(file);
+        assert(fwrite("external-index", 1, 14, file) == 14);
+        assert(fclose(file) == 0);
+    }
+    return open(path, flags, mode);
+}
+static FILE *fault_fdopen(int fd, const char *mode)
+{
+    return io_fail(IO_FDOPEN) ? NULL : fdopen(fd, mode);
+}
+static size_t fault_fread(void *data, size_t size, size_t count, FILE *file)
+{
+    return io_fail(IO_FREAD) ? 0 : fread(data, size, count, file);
+}
+static int fault_fseek(FILE *file, long offset, int whence)
+{
+    return io_fail(IO_FSEEK) ? -1 : fseek(file, offset, whence);
+}
+static int fault_fclose(FILE *file)
+{
+    bool fail = io_fail(IO_FCLOSE);
+    int result = fclose(file);
+    return fail ? EOF : result;
+}
+static size_t fault_fwrite(const void *data, size_t size, size_t count, FILE *file)
+{
+    if (!first_write_seen) {
+        memcpy(before_first_write, io_calls, sizeof(io_calls));
+        first_write_seen = true;
+    }
+    return io_fail(IO_FWRITE) ? 0 : fwrite(data, size, count, file);
+}
+
+/* Platform/metadata boundaries only. Storage parsing, validation, creation,
+ * append, physical compaction and context assembly below are production code. */
+static esp_err_t ensure_parent_dir(const char *path) { (void)path; return ESP_OK; }
+static esp_err_t session_history_mark_blocked(const char *path) { (void)path; return ESP_OK; }
+static void session_history_publish_size_warning(const claw_core_request_t *request,
+                                                 const char *session_id)
+{ (void)request; (void)session_id; }
+static size_t compact_skip;
+static const char *compact_summary = "";
+static esp_err_t claw_memory_get_compaction(const char *session_id, size_t *skip,
+                                            char *summary, size_t size)
+{
+    (void)session_id;
+    *skip = compact_skip;
+    snprintf(summary, size, "%s", compact_summary);
+    return ESP_OK;
+}
+
+#define malloc fault_malloc
+#define calloc fault_calloc
+#define free fault_free
+#define stat(path, info) fault_stat(path, info)
+#define fstat fault_fstat
+#define fopen fault_fopen
+#define open fault_open
+#define fdopen fault_fdopen
+#define fread fault_fread
+#define fseek fault_fseek
+#define fclose fault_fclose
+#define fwrite fault_fwrite
+#include "production_functions.inc"
+#undef malloc
+#undef calloc
+#undef free
+#undef stat
+#undef fstat
+#undef fopen
+#undef open
+#undef fdopen
+#undef fread
+#undef fseek
+#undef fclose
+#undef fwrite
+
+static char data_path[512], index_path[520];
+static size_t assertions;
+static void reset_faults(void)
+{
+    assert(live_allocations == 0);
+    alloc_attempts = fail_alloc_at = largest_allocation = 0;
+    memset(io_calls, 0, sizeof(io_calls));
+    memset(before_first_write, 0, sizeof(before_first_write));
+    fail_io_kind = IO_NONE;
+    fail_io_at = 0;
+    first_write_seen = race_create_index = false;
+    stat_error = EIO;
+}
+
+typedef struct { unsigned char *bytes; size_t length; bool exists; } snapshot_t;
+static snapshot_t snapshot(const char *path)
+{
+    snapshot_t result = {0};
+    FILE *file = fopen(path, "rb");
+    if (!file) { assert(errno == ENOENT); return result; }
+    result.exists = true;
+    assert(fseek(file, 0, SEEK_END) == 0);
+    long length = ftell(file);
+    assert(length >= 0);
+    result.length = (size_t)length;
+    result.bytes = malloc(result.length ? result.length : 1);
+    assert(result.bytes);
+    rewind(file);
+    assert(fread(result.bytes, 1, result.length, file) == result.length);
+    assert(fclose(file) == 0);
+    return result;
+}
+static void unchanged(const char *path, const snapshot_t *before)
+{
+    snapshot_t after = snapshot(path);
+    assert(after.exists == before->exists);
+    assert(after.length == before->length);
+    if (after.length) assert(memcmp(after.bytes, before->bytes, after.length) == 0);
+    free(after.bytes);
+    assertions++;
+}
+static void fixture_clear(void)
+{
+    assert(unlink(data_path) == 0 || errno == ENOENT);
+    assert(unlink(index_path) == 0 || errno == ENOENT);
+}
+static void fixture_record(FILE *data, FILE *index, uint8_t type,
+                            const char *role, const char *content, size_t padding)
+{
+    long start = ftell(data);
+    assert(start >= 0);
+    assert(fprintf(data, "{\"role\":\"%s\",\"content\":\"%s", role, content) > 0);
+    for (size_t i = 0; i < padding; i++) assert(fputc('x', data) != EOF);
+    assert(fputs("\"}\n", data) >= 0);
+    long end = ftell(data);
+    claw_memory_session_index_entry_t entry = {
+        .offset = (uint32_t)start, .length = (uint32_t)(end - start),
+        .record_type = type, .backend_format = CLAW_MEMORY_BACKEND_FORMAT_OPENAI,
+    };
+    assert(fwrite(&entry, sizeof(entry), 1, index) == 1);
+}
+enum fixture_kind { FIX_SMALL, FIX_COMPACT, FIX_RECENT };
+static void fixture(enum fixture_kind kind)
+{
+    fixture_clear();
+    compact_skip = 0;
+    compact_summary = "";
+    FILE *data = fopen(data_path, "wb"), *index = fopen(index_path, "wb");
+    assert(data && index);
+    claw_memory_session_index_header_t header = {
+        .magic = CLAW_MEMORY_SESSION_IDX_MAGIC, .version = CLAW_MEMORY_SESSION_IDX_VERSION,
+        .entry_size = sizeof(claw_memory_session_index_entry_t),
+    };
+    assert(fwrite(&header, sizeof(header), 1, index) == 1);
+    if (kind == FIX_RECENT) {
+        for (int i = 0; i < 3; i++) {
+            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "RU: Привет ", 9000);
+            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, "assistant", "EN: reply ", 9000);
+        }
+        compact_skip = 2;
+        compact_summary = "Decisions / решения";
+    } else {
+        fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "first user", 0);
+        if (kind == FIX_COMPACT) {
+            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL,
+                           "assistant", "OLD_TOOL", 160 * 1024);
+            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT, "tool", "old result", 0);
+        }
+        fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, "assistant", "first final", 0);
+        if (kind == FIX_COMPACT) {
+            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "second user", 0);
+            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL, "assistant", "LATEST_TOOL", 0);
+            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT, "tool", "latest result", 0);
+            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, "assistant", "second final", 0);
+        }
+    }
+    assert(fclose(data) == 0);
+    assert(fclose(index) == 0);
+}
+
+enum operation { OP_READ, OP_APPEND_OPEN, OP_APPEND_NORMALIZED, OP_COMPACT, OP_RECENT };
+static enum fixture_kind operation_fixture(enum operation operation)
+{
+    return operation == OP_COMPACT ? FIX_COMPACT : operation == OP_RECENT ? FIX_RECENT : FIX_SMALL;
+}
+static esp_err_t execute(enum operation operation)
+{
+    char *json = NULL;
+    FILE *data = NULL, *index = NULL;
+    esp_err_t err;
+    if (operation == OP_READ || operation == OP_RECENT) {
+        err = operation == OP_READ ? session_load_json_unlocked("case", &json) :
+              claw_memory_history_recent_json("case", 2, &json);
+        assert(err == ESP_OK ? json != NULL : json == NULL);
+        fault_free(json);
+        return err;
+    }
+    if (operation == OP_COMPACT) {
+        return session_history_compact_if_needed("case", NULL, data_path, index_path);
+    }
+    err = session_history_open_pair_for_append(data_path, index_path, &data, &index);
+    if (err == ESP_OK && operation == OP_APPEND_NORMALIZED) {
+        err = session_history_append_indexed_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER,
+                                                     NULL, "user", "Added Привет\n");
+    }
+    if (data && session_history_close_file(data) != ESP_OK) err = ESP_FAIL;
+    if (index && session_history_close_file(index) != ESP_OK) err = ESP_FAIL;
+    return err;
+}
+
+static void allocation_failures(enum operation operation)
+{
+    reset_faults();
+    fixture(operation_fixture(operation));
+    assert(execute(operation) == ESP_OK);
+    size_t count = alloc_attempts;
+    if (operation == OP_COMPACT) assert(largest_allocation < 2048);
+    assert(live_allocations == 0 && count > 0);
+    for (size_t failure = 1; failure <= count; failure++) {
+        reset_faults();
+        fixture(operation_fixture(operation));
+        snapshot_t data = snapshot(data_path), index = snapshot(index_path);
+        fail_alloc_at = failure;
+        assert(execute(operation) != ESP_OK);
+        assert(live_allocations == 0);
+        unchanged(data_path, &data); unchanged(index_path, &index);
+        free(data.bytes); free(index.bytes);
+    }
+    printf("allocation failures operation=%d positions=%zu: PASS\n", operation, count);
+}
+
+static void io_failures(enum operation operation)
+{
+    reset_faults();
+    fixture(operation_fixture(operation));
+    assert(execute(operation) == ESP_OK);
+    size_t counts[IO_COUNT];
+    memcpy(counts, operation == OP_COMPACT ? before_first_write : io_calls, sizeof(counts));
+    for (enum io_kind kind = IO_STAT; kind < IO_COUNT; kind++) {
+        /* Compaction: only failures before its first persistent write. */
+        for (size_t failure = 1; failure <= counts[kind]; failure++) {
+            reset_faults();
+            fixture(operation_fixture(operation));
+            snapshot_t data = snapshot(data_path), index = snapshot(index_path);
+            fail_io_kind = kind; fail_io_at = failure;
+            assert(execute(operation) != ESP_OK);
+            assert(live_allocations == 0);
+            unchanged(data_path, &data); unchanged(index_path, &index);
+            free(data.bytes); free(index.bytes);
+        }
+    }
+    printf("pre-mutation I/O failures operation=%d: PASS\n", operation);
+}
+
+static void corrupt_or_missing(void)
+{
+    for (int defect = 0; defect < 8; defect++) {
+        for (enum operation operation = OP_READ; operation <= OP_COMPACT; operation++) {
+            reset_faults();
+            fixture(operation_fixture(operation));
+            if (defect == 0) {
+                FILE *file = fopen(index_path, "r+b"); assert(file);
+                assert(fputc('!', file) != EOF); assert(fclose(file) == 0);
+            } else if (defect == 1) {
+                assert(unlink(index_path) == 0);
+            } else if (defect == 2) {
+                assert(unlink(data_path) == 0);
+            } else if (defect == 3) {
+                FILE *file = fopen(index_path, "ab"); assert(file);
+                assert(fputc('!', file) != EOF); assert(fclose(file) == 0);
+            } else if (defect == 4) {
+                FILE *file = fopen(data_path, "r+b"); assert(file);
+                assert(ftruncate(fileno(file), 1) == 0); assert(fclose(file) == 0);
+            } else if (defect == 5) {
+                /* Malformed JSON is a read error, not permission to repair. */
+                if (operation != OP_READ) continue;
+                FILE *file = fopen(data_path, "r+b"); assert(file);
+                assert(fputc('!', file) != EOF); assert(fclose(file) == 0);
+            } else {
+                /* Both entries still point to complete, valid JSON records.
+                 * Aliasing/reordering them must fail the compaction invariant. */
+                FILE *file = fopen(index_path, "r+b"); assert(file);
+                claw_memory_session_index_entry_t entries[2];
+                assert(fseek(file, (long)sizeof(claw_memory_session_index_header_t), SEEK_SET) == 0);
+                assert(fread(entries, sizeof(entries), 1, file) == 1);
+                if (defect == 6) entries[1] = entries[0];
+                else {
+                    claw_memory_session_index_entry_t first = entries[0];
+                    entries[0] = entries[1]; entries[1] = first;
+                }
+                assert(fseek(file, (long)sizeof(claw_memory_session_index_header_t), SEEK_SET) == 0);
+                assert(fwrite(entries, sizeof(entries), 1, file) == 1);
+                assert(fclose(file) == 0);
+            }
+            snapshot_t data = snapshot(data_path), index = snapshot(index_path);
+            esp_err_t err = execute(operation);
+            /* A tiny file never enters compaction; it still must not change. */
+            if (!(operation == OP_COMPACT && defect == 4)) assert(err != ESP_OK);
+            assert(live_allocations == 0);
+            unchanged(data_path, &data); unchanged(index_path, &index);
+            free(data.bytes); free(index.bytes);
+        }
+    }
+    puts("corrupt, overlapping, reordered, incomplete, missing and malformed histories: PASS");
+}
+
+static void initial_creation(void)
+{
+    reset_faults(); fixture_clear();
+    assert(execute(OP_APPEND_OPEN) == ESP_OK);
+    snapshot_t data = snapshot(data_path), index = snapshot(index_path);
+    assert(data.length == 0 && index.length == sizeof(claw_memory_session_index_header_t));
+    free(data.bytes); free(index.bytes);
+    const enum io_kind cases[] = { IO_STAT, IO_OPEN, IO_FDOPEN, IO_FWRITE, IO_FCLOSE };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        reset_faults(); fixture_clear();
+        fail_io_kind = cases[i]; fail_io_at = 1;
+        assert(execute(OP_APPEND_OPEN) != ESP_OK);
+        assert(access(data_path, F_OK) == -1 && errno == ENOENT);
+        assert(access(index_path, F_OK) == -1 && errno == ENOENT);
+    }
+    reset_faults(); fixture_clear();
+    fail_io_kind = IO_OPEN; fail_io_at = 2;
+    assert(execute(OP_APPEND_OPEN) != ESP_OK);
+    assert(access(data_path, F_OK) == -1 && access(index_path, F_OK) == -1);
+    reset_faults(); fixture_clear(); race_create_index = true;
+    assert(execute(OP_APPEND_OPEN) != ESP_OK);
+    assert(access(data_path, F_OK) == -1);
+    index = snapshot(index_path);
+    assert(index.length == 14 && memcmp(index.bytes, "external-index", 14) == 0);
+    free(index.bytes);
+    reset_faults(); fixture_clear();
+    assert(mkdir(data_path, 0700) == 0);
+    assert(execute(OP_APPEND_OPEN) == ESP_ERR_INVALID_STATE);
+    struct stat info;
+    assert(stat(data_path, &info) == 0 && S_ISDIR(info.st_mode));
+    assert(rmdir(data_path) == 0);
+    assert(live_allocations == 0);
+    puts("exclusive creation, rollback, stat failures and competing creator: PASS");
+}
+
+static void successful_semantics(void)
+{
+    reset_faults(); fixture(FIX_COMPACT);
+    assert(execute(OP_COMPACT) == ESP_OK);
+    char *json = NULL;
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(!strstr(json, "OLD_TOOL") && strstr(json, "LATEST_TOOL"));
+    cJSON *array = cJSON_Parse(json);
+    assert(cJSON_GetArraySize(array) == 6);
+    cJSON_Delete(array); fault_free(json);
+    reset_faults(); fixture(FIX_RECENT);
+    snapshot_t data = snapshot(data_path), index = snapshot(index_path);
+    assert(claw_memory_history_recent_json("case", 2, &json) == ESP_OK);
+    array = cJSON_Parse(json);
+    assert(cJSON_GetArraySize(array) == 4);
+    const char *first = cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(array, 0), "content"));
+    const char *second = cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(array, 1), "content"));
+    assert(strstr(first, "[Compacted earlier conversation]") && strstr(first, compact_summary));
+    assert(strstr(second, "[Older conversation omitted:"));
+    assert(strstr(cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(array, 2), "content")), "Привет"));
+    cJSON_Delete(array); fault_free(json);
+    unchanged(data_path, &data); unchanged(index_path, &index);
+    free(data.bytes); free(index.bytes);
+
+    array = cJSON_Parse("[{\"role\":\"user\",\"content\":\"unchanged\"}]");
+    cJSON *original = array->child;
+    assert(session_history_insert_context_note(array, 0, "first notice") == ESP_OK);
+    assert(session_history_insert_context_note(array, 1, "second notice") == ESP_OK);
+    assert(cJSON_GetArrayItem(array, 2) == original);
+    cJSON_Delete(array);
+    assert(live_allocations == 0);
+    puts("normal compaction selection and complete context-notice ownership: PASS");
+}
+
+int main(void)
+{
+    char directory[] = "/tmp/esp-claw-session-safety-XXXXXX";
+    assert(mkdtemp(directory));
+    snprintf(s_memory.session_root_dir, sizeof(s_memory.session_root_dir), "%s", directory);
+    s_memory.initialized = s_memory.history_lock = true;
+    s_memory.max_message_chars = CLAW_MEMORY_DEFAULT_MAX_MESSAGE_CHARS;
+    s_memory.backend_format = CLAW_MEMORY_BACKEND_FORMAT_OPENAI;
+    cJSON_Hooks hooks = { .malloc_fn = fault_malloc, .free_fn = fault_free };
+    cJSON_InitHooks(&hooks);
+    char *path = claw_memory_session_path_dup("case");
+    assert(path);
+    snprintf(data_path, sizeof(data_path), "%s", path);
+    snprintf(index_path, sizeof(index_path), "%s.idx", path);
+    fault_free(path);
+
+    for (enum operation operation = OP_READ; operation <= OP_RECENT; operation++) {
+        allocation_failures(operation);
+    }
+    io_failures(OP_READ);
+    io_failures(OP_APPEND_OPEN);
+    io_failures(OP_COMPACT);
+    corrupt_or_missing();
+    initial_creation();
+    successful_semantics();
+    reset_faults(); fixture_clear();
+    assert(rmdir(directory) == 0);
+    printf("Session memory safety: PASS; %zu byte-identity assertions; no live tracked allocations.\n", assertions);
+    return 0;
+}

@@ -34,6 +34,7 @@ void claw_llm_diag_checkpoint(uint32_t stage, uint32_t detail)
 }
 
 #define CLAW_LLM_HTTP_RB_INITIAL_CAP 4096
+#define CLAW_LLM_HTTP_RB_SHRINK_MIN_SAVINGS (4U * 1024U)
 #define CLAW_LLM_HTTP_MAX_RESPONSE_BYTES (512U * 1024U)
 #define CLAW_LLM_HTTP_MAX_REQUEST_BYTES (4U * 1024U * 1024U)
 #define CLAW_LLM_HTTP_PSRAM_THRESHOLD 16384U
@@ -263,6 +264,24 @@ static esp_err_t response_buffer_append(response_buffer_t *buffer, const char *d
     buffer->len += len;
     buffer->data[buffer->len] = '\0';
     return ESP_OK;
+}
+
+/* Receiving is complete. Release significant growth slack before the parser
+ * allocates its JSON tree; failed shrinking must never discard a valid reply.
+ * Buffers above the transition threshold were allocated in PSRAM by grow(). */
+static void response_buffer_trim(response_buffer_t *buffer)
+{
+    if (!buffer || !buffer->data || buffer->len >= buffer->cap) return;
+    size_t needed = buffer->len + 1;
+    if (buffer->cap - needed < CLAW_LLM_HTTP_RB_SHRINK_MIN_SAVINGS) return;
+
+    char *trimmed = buffer->cap > CLAW_LLM_HTTP_PSRAM_THRESHOLD
+        ? heap_caps_realloc(buffer->data, needed, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+        : realloc(buffer->data, needed);
+    if (trimmed) {
+        buffer->data = trimmed;
+        buffer->cap = needed;
+    }
 }
 
 static void response_buffer_free(response_buffer_t *buffer)
@@ -530,6 +549,7 @@ esp_err_t claw_llm_http_post_json(const claw_llm_http_json_request_t *request,
     status_code = esp_http_client_get_status_code(client);
     out_response->status_code = status_code;
     ESP_LOGD(TAG, "HTTP status=%d", status_code);
+    response_buffer_trim(&receive.buffer);
     if (status_code != 200) {
         err = ESP_FAIL;
         *out_error_message = parse_error_message_body(receive.buffer.data, status_code);

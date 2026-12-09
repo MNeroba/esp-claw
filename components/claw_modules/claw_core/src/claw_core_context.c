@@ -64,14 +64,14 @@ static esp_err_t append_message_array_json(cJSON *messages, const char *json_tex
         return ESP_FAIL;
     }
 
-    cJSON_ArrayForEach(item, parsed) {
-        cJSON *dup = cJSON_Duplicate(item, true);
-
-        if (!dup) {
+    /* This parsed array is local: transfer its children instead of building a
+     * second copy. The provider's JSON string and request caches stay intact. */
+    while ((item = cJSON_DetachItemFromArray(parsed, 0)) != NULL) {
+        if (!cJSON_AddItemToArray(messages, item)) {
+            cJSON_Delete(item);
             cJSON_Delete(parsed);
             return ESP_ERR_NO_MEM;
         }
-        cJSON_AddItemToArray(messages, dup);
     }
 
     cJSON_Delete(parsed);
@@ -113,14 +113,12 @@ static esp_err_t append_tool_array_json(cJSON *tools, const char *json_text)
         return ESP_FAIL;
     }
 
-    cJSON_ArrayForEach(item, parsed) {
-        cJSON *dup = cJSON_Duplicate(item, true);
-
-        if (!dup) {
+    while ((item = cJSON_DetachItemFromArray(parsed, 0)) != NULL) {
+        if (!cJSON_AddItemToArray(tools, item)) {
+            cJSON_Delete(item);
             cJSON_Delete(parsed);
             return ESP_ERR_NO_MEM;
         }
-        cJSON_AddItemToArray(tools, dup);
     }
 
     cJSON_Delete(parsed);

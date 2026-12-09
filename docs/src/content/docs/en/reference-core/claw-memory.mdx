@@ -23,6 +23,16 @@ Common fields in `claw_memory_config_t`:
 
 Session history is stored as an append-only data file plus a matching `.idx` file. It loads the complete indexed session and compacts old tool details only when the data file exceeds the session size limit after a finalized assistant turn.
 
+Existing history is preserved when allocation, reading, parsing or index validation
+fails. A missing member of the data/index pair is also an error; it does not cause
+the remaining file to be cleared. A new empty pair is created only when both
+files are absent. Overlapping or out-of-order index entries are rejected.
+
+Before physical compaction changes either file, it reserves one reusable record
+buffer and checks the records that will move. Compaction retains its existing
+in-place format: this does not provide transactional recovery from power loss or
+an I/O failure after writing has started.
+
 ## Wiring into claw_core
 
 `claw_memory` connects via multiple Context Providers and Callback:

@@ -312,14 +312,13 @@ static const claw_cap_session_visibility_t *claw_cap_get_session_visibility_lock
     return &s_runtime.session_visibilities[index];
 }
 
-static void claw_cap_add_capped_description(cJSON *obj, const char *desc, const char *cap_name)
+static cJSON *claw_cap_add_capped_description(cJSON *obj, const char *desc, const char *cap_name)
 {
     const char *src = desc ? desc : "";
     size_t len = strlen(src);
 
     if (len <= CLAW_CAP_TOOL_DESCRIPTION_MAX) {
-        cJSON_AddStringToObject(obj, "description", src);
-        return;
+        return cJSON_AddStringToObject(obj, "description", src);
     }
 
     ESP_LOGW(TAG, "cap '%s' description %u bytes exceeds %u, truncating",
@@ -338,7 +337,7 @@ static void claw_cap_add_capped_description(cJSON *obj, const char *desc, const 
     if (out > 0 && ((unsigned char)buf[out - 1] & 0xC0) == 0xC0) {
         buf[--out] = '\0';
     }
-    cJSON_AddStringToObject(obj, "description", buf);
+    return cJSON_AddStringToObject(obj, "description", buf);
 }
 
 char *claw_cap_build_llm_tools_json(const claw_cap_call_context_t *ctx,
@@ -348,6 +347,12 @@ char *claw_cap_build_llm_tools_json(const claw_cap_call_context_t *ctx,
     cJSON *raw_tools = NULL;
     cJSON *wrapped_tools = NULL;
     cJSON *raw_tool = NULL;
+    cJSON *item = NULL;
+    cJSON *schema = NULL;
+    cJSON *tool = NULL;
+    cJSON *function = NULL;
+    cJSON *parameters = NULL;
+    bool locked = false;
 
     if (!s_runtime.initialized) {
         return NULL;
@@ -359,24 +364,21 @@ char *claw_cap_build_llm_tools_json(const claw_cap_call_context_t *ctx,
     }
 
     claw_cap_lock();
+    locked = true;
     for (size_t i = 0; i < s_runtime.descriptor_capacity; i++) {
         claw_cap_descriptor_slot_t *slot = &s_runtime.descriptor_slots[i];
-        cJSON *item = NULL;
-        cJSON *schema = NULL;
 
         if (claw_cap_authorize_llm_tool_locked(slot, ctx) != CLAW_CAP_AUTH_OK) {
             continue;
         }
 
         item = cJSON_CreateObject();
-        if (!item) {
-            claw_cap_unlock();
-            cJSON_Delete(raw_tools);
-            return NULL;
+        if (!item ||
+                !cJSON_AddStringToObject(item, "name", slot->descriptor.name) ||
+                !claw_cap_add_capped_description(item, slot->descriptor.description,
+                                                 slot->descriptor.name)) {
+            goto cleanup;
         }
-
-        cJSON_AddStringToObject(item, "name", slot->descriptor.name);
-        claw_cap_add_capped_description(item, slot->descriptor.description, slot->descriptor.name);
         schema = cJSON_Parse(slot->descriptor.input_schema_json ?
                              slot->descriptor.input_schema_json : "{\"type\":\"object\",\"properties\":{}}");
         if (!schema) {
@@ -389,57 +391,70 @@ char *claw_cap_build_llm_tools_json(const claw_cap_call_context_t *ctx,
                          slot->descriptor.name);
             }
         }
-        cJSON_AddItemToObject(item, "input_schema", schema);
-        cJSON_AddItemToArray(raw_tools, item);
+        if (!schema || !cJSON_AddItemToObject(item, "input_schema", schema)) {
+            goto cleanup;
+        }
+        schema = NULL;
+        if (!cJSON_AddItemToArray(raw_tools, item)) {
+            goto cleanup;
+        }
+        item = NULL;
     }
     claw_cap_unlock();
+    locked = false;
 
     if (!wrap_for_responses_api) {
         raw_tools_json = cJSON_PrintUnformatted(raw_tools);
-        cJSON_Delete(raw_tools);
-        return raw_tools_json;
+        goto cleanup;
     }
 
     wrapped_tools = cJSON_CreateArray();
     if (!wrapped_tools) {
-        cJSON_Delete(raw_tools);
-        return NULL;
+        goto cleanup;
     }
 
     cJSON_ArrayForEach(raw_tool, raw_tools) {
-        cJSON *tool = cJSON_CreateObject();
-        cJSON *function = cJSON_CreateObject();
         cJSON *name = cJSON_GetObjectItem(raw_tool, "name");
         cJSON *description = cJSON_GetObjectItem(raw_tool, "description");
-        cJSON *input_schema = cJSON_GetObjectItem(raw_tool, "input_schema");
-        cJSON *parameters = NULL;
 
-        if (!tool || !function || !cJSON_IsString(name)) {
-            cJSON_Delete(tool);
-            cJSON_Delete(function);
-            cJSON_Delete(wrapped_tools);
-            cJSON_Delete(raw_tools);
-            return NULL;
+        tool = cJSON_CreateObject();
+        function = cJSON_CreateObject();
+        if (!tool || !function || !cJSON_IsString(name) ||
+                !cJSON_AddStringToObject(tool, "type", "function") ||
+                !cJSON_AddStringToObject(function, "name", name->valuestring) ||
+                !cJSON_AddStringToObject(function, "description",
+                                         cJSON_IsString(description) ? description->valuestring : "")) {
+            goto cleanup;
         }
-
-        cJSON_AddStringToObject(tool, "type", "function");
-        cJSON_AddStringToObject(function, "name", name->valuestring);
-        cJSON_AddStringToObject(function, "description",
-                                cJSON_IsString(description) ? description->valuestring : "");
-        parameters = input_schema ? cJSON_Duplicate(input_schema, true) : cJSON_CreateObject();
+        /* raw_tools is a local temporary tree. Transfer its schema to the
+         * protocol wrapper; descriptors and their source JSON stay unchanged. */
+        parameters = cJSON_DetachItemFromObjectCaseSensitive(raw_tool, "input_schema");
         if (!parameters) {
-            cJSON_Delete(tool);
-            cJSON_Delete(function);
-            cJSON_Delete(wrapped_tools);
-            cJSON_Delete(raw_tools);
-            return NULL;
+            parameters = cJSON_CreateObject();
         }
-        cJSON_AddItemToObject(function, "parameters", parameters);
-        cJSON_AddItemToObject(tool, "function", function);
-        cJSON_AddItemToArray(wrapped_tools, tool);
+        if (!parameters || !cJSON_AddItemToObject(function, "parameters", parameters)) {
+            goto cleanup;
+        }
+        parameters = NULL;
+        if (!cJSON_AddItemToObject(tool, "function", function)) {
+            goto cleanup;
+        }
+        function = NULL;
+        if (!cJSON_AddItemToArray(wrapped_tools, tool)) {
+            goto cleanup;
+        }
+        tool = NULL;
     }
 
     raw_tools_json = cJSON_PrintUnformatted(wrapped_tools);
+
+cleanup:
+    if (locked) claw_cap_unlock();
+    cJSON_Delete(parameters);
+    cJSON_Delete(function);
+    cJSON_Delete(tool);
+    cJSON_Delete(schema);
+    cJSON_Delete(item);
     cJSON_Delete(wrapped_tools);
     cJSON_Delete(raw_tools);
     return raw_tools_json;

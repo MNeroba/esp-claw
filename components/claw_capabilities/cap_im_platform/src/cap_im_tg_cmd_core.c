@@ -192,10 +192,10 @@ esp_err_t cap_im_tg_cmd_help(const cap_im_tg_cmd_ctx_t *ctx)
              cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HELP_TITLE),
              text,
              document);
-    err = cap_im_tg_reply(ctx, full);
-    free(full);
     free(document);
     free(text);
+    err = cap_im_tg_reply(ctx, full);
+    free(full);
     return err;
 }
 

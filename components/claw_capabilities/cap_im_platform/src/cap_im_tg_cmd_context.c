@@ -93,6 +93,11 @@ static esp_err_t cap_im_tg_export_json(const cap_im_tg_cmd_ctx_t *ctx,
     return cap_im_tg_ui_close(ctx, NULL);
 }
 
+static size_t cap_im_tg_export_add_size(size_t current, size_t extra)
+{
+    return extra >= CAP_IM_TG_EXPORT_MAX - current ? CAP_IM_TG_EXPORT_MAX : current + extra;
+}
+
 static esp_err_t cap_im_tg_export_markdown(const cap_im_tg_cmd_ctx_t *ctx,
                                            const char *session_id,
                                            const char *alias)
@@ -114,12 +119,6 @@ static esp_err_t cap_im_tg_export_markdown(const cap_im_tg_cmd_ctx_t *ctx,
         cJSON_Delete(page);
         return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_EMPTY));
     }
-    char *text = calloc(1, CAP_IM_TG_EXPORT_MAX);
-
-    if (!text) {
-        cJSON_Delete(page);
-        return ESP_ERR_NO_MEM;
-    }
     char header[512];
     char stamp[32];
 
@@ -135,9 +134,35 @@ static esp_err_t cap_im_tg_export_markdown(const cap_im_tg_cmd_ctx_t *ctx,
              cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_DOC_TITLE),
              line_session, line_date, line_count);
     size_t used = strlen(header);
-
-    memcpy(text, header, used);
     cJSON *item = NULL;
+    size_t capacity = used + 1;
+
+    /* Count bytes in the already-loaded page. Keep the existing hard limit and
+     * truncation behavior, but do not reserve 240 KiB for a small document. */
+    cJSON_ArrayForEach(item, messages) {
+        const char *role = cJSON_GetStringValue(cJSON_GetObjectItem(item, "role"));
+        const char *content = cJSON_GetStringValue(cJSON_GetObjectItem(item, "text"));
+        const char *title = cap_im_tg_tr(ctx->lang,
+                                         (role && strcmp(role, "user") == 0) ?
+                                         CAP_IM_TG_STR_EXPORT_ROLE_USER : CAP_IM_TG_STR_EXPORT_ROLE_AGENT);
+
+        if (!content) {
+            continue;
+        }
+        capacity = cap_im_tg_export_add_size(capacity, sizeof("\n## \n\n\n") - 1);
+        capacity = cap_im_tg_export_add_size(capacity, strlen(title));
+        capacity = cap_im_tg_export_add_size(capacity, strlen(content));
+        if (capacity == CAP_IM_TG_EXPORT_MAX) {
+            break;
+        }
+    }
+    char *text = malloc(capacity);
+
+    if (!text) {
+        cJSON_Delete(page);
+        return ESP_ERR_NO_MEM;
+    }
+    memcpy(text, header, used + 1);
 
     cJSON_ArrayForEach(item, messages) {
         const char *role = cJSON_GetStringValue(cJSON_GetObjectItem(item, "role"));
@@ -150,9 +175,9 @@ static esp_err_t cap_im_tg_export_markdown(const cap_im_tg_cmd_ctx_t *ctx,
         if (!content) {
             continue;
         }
-        written = snprintf(text + used, CAP_IM_TG_EXPORT_MAX - used,
+        written = snprintf(text + used, capacity - used,
                            "\n## %s\n\n%s\n", title, content);
-        if (written <= 0 || (size_t)written >= CAP_IM_TG_EXPORT_MAX - used) {
+        if (written <= 0 || (size_t)written >= capacity - used) {
             break;
         }
         used += (size_t)written;

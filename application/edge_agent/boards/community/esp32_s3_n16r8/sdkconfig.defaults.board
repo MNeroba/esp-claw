@@ -9,5 +9,51 @@ CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 # Telegram is the only enabled external messaging platform.
 CONFIG_APP_CLAW_CAP_IM_TG=y
-CONFIG_APP_CLAW_LUA_MODULE_BLE=y
+
+# Board-only profile: no external buses, sensors, display, camera or audio.
+# These are board defaults, not global module removals. Existing sdkconfig
+# selections must be reviewed when moving an already-configured build here.
+# The board's native RMT/GPIO drivers remain available to its WS2812 on GPIO38;
+# disabling their Lua wrappers does not disable the ESP-IDF peripherals.
+# CONFIG_APP_CLAW_LUA_DRIVER_ADC is not set
+# CONFIG_APP_CLAW_LUA_DRIVER_GPIO is not set
+# CONFIG_APP_CLAW_LUA_DRIVER_I2C is not set
+# CONFIG_APP_CLAW_LUA_DRIVER_MCPWM is not set
+# CONFIG_APP_CLAW_LUA_DRIVER_PCNT is not set
+# CONFIG_APP_CLAW_LUA_DRIVER_RMT is not set
+# CONFIG_APP_CLAW_LUA_DRIVER_TOUCH is not set
+# CONFIG_APP_CLAW_LUA_DRIVER_UART is not set
+# CONFIG_APP_CLAW_LUA_DRIVER_LEDC is not set
+# CONFIG_APP_CLAW_LUA_MODULE_AUDIO is not set
+# CONFIG_APP_CLAW_LUA_MODULE_CAMERA is not set
+# CONFIG_APP_CLAW_LUA_MODULE_ENVIRONMENTAL_SENSOR is not set
+# CONFIG_APP_CLAW_LUA_MODULE_FUEL_GAUGE is not set
+# CONFIG_APP_CLAW_LUA_MODULE_IMU is not set
+# CONFIG_APP_CLAW_LUA_MODULE_IR is not set
+# CONFIG_APP_CLAW_LUA_MODULE_KNOB is not set
 # CONFIG_APP_CLAW_LUA_MODULE_LCD is not set
+# CONFIG_APP_CLAW_LUA_MODULE_LVGL is not set
+# CONFIG_APP_CLAW_LUA_MODULE_MAGNETOMETER is not set
+# CONFIG_APP_CLAW_LUA_MODULE_SCI is not set
+# CONFIG_APP_CLAW_LUA_MODULE_VISION is not set
+
+# Keep the on-board LED and the existing button binding. No button pin is
+# inferred or initialized by this profile; a BOOT button may be present.
+CONFIG_APP_CLAW_LUA_MODULE_LED_STRIP=y
+CONFIG_APP_CLAW_LUA_MODULE_BUTTON=y
+
+# Software/network modules and incoming-image processing remain available.
+# display keeps its real color/font helpers even though no LCD is configured.
+CONFIG_APP_CLAW_LUA_MODULE_BLE=y
+CONFIG_APP_CLAW_LUA_MODULE_BOARD_MANAGER=y
+CONFIG_APP_CLAW_LUA_MODULE_CAPABILITY=y
+CONFIG_APP_CLAW_LUA_MODULE_DELAY=y
+CONFIG_APP_CLAW_LUA_MODULE_DISPLAY=y
+CONFIG_APP_CLAW_LUA_MODULE_EVENT_PUBLISHER=y
+CONFIG_APP_CLAW_LUA_MODULE_HTTP_SERVER=y
+CONFIG_APP_CLAW_LUA_MODULE_IMAGE=y
+CONFIG_APP_CLAW_LUA_MODULE_JSON=y
+CONFIG_APP_CLAW_LUA_MODULE_MQTT=y
+CONFIG_APP_CLAW_LUA_MODULE_THREAD=y
+CONFIG_APP_CLAW_LUA_MODULE_STORAGE=y
+CONFIG_APP_CLAW_LUA_MODULE_SYSTEM=y

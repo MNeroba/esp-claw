@@ -66,7 +66,11 @@ Pure Lua modules may provide only managed resources such as `lib/`, `test/`, and
 </Aside>
 
 <Aside type="note" title="Boards without a built-in display">
-    Enabled `display` and `lvgl` modules can still be loaded on boards without an LCD, including ESP32-S3 N16R8. `display.color(...)` and `display.load_font(...)` remain available; close loaded fonts when finished. `display.open(...)` and `lvgl.init(...)` reject otherwise valid calls with `ESP_ERR_NOT_SUPPORTED`. Screen and widget operations require an initialized display. The `image` module and image analysis do not require a display.
+    When enabled in the build, `display` and `lvgl` modules can still be loaded on boards without an LCD. `display.color(...)` and `display.load_font(...)` remain available; close loaded fonts when finished. `display.open(...)` and `lvgl.init(...)` reject otherwise valid calls with `ESP_ERR_NOT_SUPPORTED`. Screen and widget operations require an initialized display. The `image` module and image analysis do not require a display.
+</Aside>
+
+<Aside type="note" title="ESP32-S3 N16R8 board-only profile">
+    This profile excludes raw peripheral Lua drivers and external sensor, audio, camera, IR, encoder, `lcd` and `lvgl` modules by default. It keeps the configured WS2812 LED on GPIO38, the existing button binding without assuming a button pin, BLE, software/network modules, `image`/JPEG and the `display` color/font helpers. Incoming Telegram/Web Chat image analysis remains available. These are build defaults; an existing `sdkconfig` may override them. Developer lists the compiled modules, while unavailable saved module IDs are ignored without rewriting NVS. A new SYSTEM image contains documentation and Skills for its included components; an app-only update leaves previously installed SYSTEM documentation unchanged.
 </Aside>
 
 ## Hardware ownership and exit cleanup
