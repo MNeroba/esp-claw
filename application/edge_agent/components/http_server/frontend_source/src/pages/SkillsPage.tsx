@@ -3,8 +3,6 @@ import { t, tf } from '../i18n';
 import type { AppConfig, LuaModuleItem } from '../api/client';
 import { appCapabilities, appConfig, appLuaModules } from '../state/config';
 import { createConfigTab } from '../state/configTab';
-import { TabShell } from '../components/layout/TabShell';
-import { PageHeader } from '../components/ui/PageHeader';
 import { SavePanel } from '../components/ui/SavePanel';
 import { Button } from '../components/ui/Button';
 import { Switch } from '../components/ui/Switch';
@@ -100,8 +98,7 @@ export const SkillsPage: Component<{ onRestartRequest: () => void }> = (props) =
   };
 
   const handleSave = async () => {
-    await tab.save();
-    setConfirmOpen(true);
+    if (await tab.save()) setConfirmOpen(tab.restartRequired());
   };
 
   const summary = () =>
@@ -111,11 +108,7 @@ export const SkillsPage: Component<{ onRestartRequest: () => void }> = (props) =
     });
 
   return (
-    <TabShell>
-      <PageHeader
-        title={t('sectionLuaModules') as string}
-        description={t('luaModulesDescription') as string}
-      />
+    <>
       <div class="px-5 py-4 flex flex-col gap-3 border-b border-[var(--color-border-subtle)]">
         <Show when={!isCapLuaEnabled()}>
           <Banner kind="info" message={t('luaModulesCapabilityRequired') as string} />
@@ -165,6 +158,8 @@ export const SkillsPage: Component<{ onRestartRequest: () => void }> = (props) =
                 </td>
                 <td class="px-4 py-2.5 text-center">
                   <Switch
+                    label={(item.display_name || item.module_id) + ' · ' + t('capabilityEnabled')}
+                    labelClass="sr-only"
                     checked={enabledSet().has(item.module_id)}
                     disabled={!isCapLuaEnabled()}
                     onChange={(checked) => toggle(item.module_id, checked)}
@@ -179,9 +174,10 @@ export const SkillsPage: Component<{ onRestartRequest: () => void }> = (props) =
       <SavePanel
         dirty={tab.dirty()}
         saving={tab.saving()}
+        loading={tab.loading()}
         onSave={() => handleSave().catch(() => undefined)}
         onDiscard={tab.discard}
-        note={t('restartHint') as string}
+        restartRequired={tab.restartRequired()}
       />
       <RestartConfirmModal
         open={confirmOpen()}
@@ -192,6 +188,6 @@ export const SkillsPage: Component<{ onRestartRequest: () => void }> = (props) =
         }}
         subtitle={t('restartHint') as string}
       />
-    </TabShell>
+    </>
   );
 };

@@ -351,6 +351,7 @@ export type LlmStatus = {
 };
 
 export type AgentStatus = {
+  model?: string | null;
   state?: string | null;
   active_sessions?: number | null;
   messages_processed?: number | null;

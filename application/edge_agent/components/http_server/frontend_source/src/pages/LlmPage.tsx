@@ -164,6 +164,8 @@ export const LlmPage: Component = () => {
       llm_supports_tools: String(form.llm_supports_tools),
       llm_supports_vision: String(form.llm_supports_vision),
       llm_image_remote_url_only: String(form.llm_image_remote_url_only),
+      image_quality: form.image_quality,
+      image_auto_optimize: String(form.image_auto_optimize),
     }),
   });
   const [validationError, setValidationError] = createSignal<string | null>(null);
@@ -238,7 +240,13 @@ export const LlmPage: Component = () => {
   });
 
   const selectedModel = () => modelCatalog().find((model) => model.id === tab.form.llm_model);
-  const reasoningEfforts = () => selectedModel()?.reasoningEfforts ?? [];
+  const availableEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const reasoningEfforts = () => {
+    const model = selectedModel();
+    if (model?.supportsReasoning === false) return [];
+    const levels = model?.reasoningEfforts?.filter((level) => availableEfforts.includes(level));
+    return levels?.length ? levels : availableEfforts;
+  };
   const timeoutSeconds = () => {
     const ms = Number(tab.form.llm_timeout_ms);
     return Number.isFinite(ms) && ms > 0 ? String(Math.round(ms / 1000)) : '';
@@ -257,11 +265,12 @@ export const LlmPage: Component = () => {
     tab.setForm('llm_model', model.id);
     if (model.supportsTools !== undefined) tab.setForm('llm_supports_tools', model.supportsTools);
     if (model.supportsVision !== undefined) tab.setForm('llm_supports_vision', model.supportsVision);
-    if (model.reasoningEfforts !== undefined) {
+    if (model.supportsReasoning === false) {
+      tab.setForm('llm_reasoning_effort', '');
+    } else if (model.reasoningEfforts !== undefined) {
       const currentEffort = tab.form.llm_reasoning_effort;
-      tab.setForm('llm_reasoning_effort', model.reasoningEfforts.includes(currentEffort)
-        ? currentEffort
-        : model.reasoningEfforts[0] ?? '');
+      const levels = model.reasoningEfforts.filter((level) => availableEfforts.includes(level));
+      tab.setForm('llm_reasoning_effort', levels.includes(currentEffort) ? currentEffort : levels[0] ?? '');
     } else if (model.supportsReasoning !== undefined) {
       tab.setForm('llm_reasoning_effort', '');
     }
@@ -330,9 +339,8 @@ export const LlmPage: Component = () => {
     return activeState || (agent?.queue_size ?? 0) > 0;
   };
 
-  const activeModel = () => appStatus()?.llm?.model || '';
+  const activeModel = () => appStatus()?.agent?.model || '';
   const savedModel = () => appConfig().llm_model || '';
-  const restartPending = () => !!activeModel() && !!savedModel() && activeModel() !== savedModel();
   const configuredTools = () => tab.form.llm_supports_tools;
   const configuredVision = () => tab.form.llm_supports_vision;
   const verifiedTools = () => appStatus()?.llm?.capabilities?.verified?.tools;
@@ -340,11 +348,17 @@ export const LlmPage: Component = () => {
   const hasVerifiedCapabilities = () =>
     verifiedTools() !== null && verifiedTools() !== undefined ||
     verifiedVision() !== null && verifiedVision() !== undefined;
+  const verifiedLabel = (value: boolean | null | undefined) =>
+    value == null ? t('llmCapabilityNotVerified') : t(value ? 'llmCapabilityYes' : 'llmCapabilityNo');
   const verifiedAt = () => appStatus()?.llm?.capabilities?.verified_at_unix_seconds;
 
   const handleSave = async () => {
     if (globalAgentBusy()) {
       pushToast(t('chatModelBusy') as string, 'error', 5000);
+      return;
+    }
+    if (!Object.keys(tab.pendingPatch()).some((field) => field.startsWith('llm_'))) {
+      await tab.save();
       return;
     }
     const requiredFields: Array<[keyof LlmForm, string]> = [
@@ -353,7 +367,6 @@ export const LlmPage: Component = () => {
       ['llm_backend_type', t('llmBackend') as string],
       ['llm_default_image_max_bytes', t('llmDefaultImageMaxBytes') as string],
       ['llm_max_tokens_field', t('llmMaxTokensField') as string],
-      ['llm_reasoning_effort', t('llmReasoningEffort') as string],
     ];
     if (!tab.form.llm_endpoint_provider || tab.form.llm_endpoint_provider === 'static') {
       requiredFields.push(['llm_base_url', t('llmBaseUrl') as string]);
@@ -394,7 +407,7 @@ export const LlmPage: Component = () => {
 
   return (
     <TabShell>
-      <PageHeader title={t('navLlm') as string} description={t('sectionLlm') as string} />
+      <PageHeader title={t('navLlm') as string} />
       <Show when={tab.loading()}>
         <div class="px-5 pt-4">
           <Banner kind="info" message={t('statusLoading') as string} />
@@ -406,8 +419,8 @@ export const LlmPage: Component = () => {
         </div>
       </Show>
       {/* Wait for the loaded baseline before accepting edits. */}
-      <fieldset class="min-w-0 border-0 p-0 m-0 mt-2 divide-y divide-[var(--color-border-subtle)]" disabled={tab.loading()} aria-busy={tab.loading()}>
-        <StaticConfigBlock title={t('sectionLlm') as string}>
+      <fieldset class="min-w-0 border-0 p-0 m-0 mt-2 divide-y divide-[var(--color-border-subtle)]" disabled={tab.loading() || tab.saving()} aria-busy={tab.loading()}>
+        <StaticConfigBlock title={t('llmProviderModel')}>
           <div class="flex flex-col gap-3 pt-2">
             <div class="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-white/[0.02] px-3 py-2 text-[0.72rem]">
               <span class="text-[var(--color-text-muted)]">
@@ -418,40 +431,28 @@ export const LlmPage: Component = () => {
                 {t('llmSavedConfig') as string}{' '}
                 <code class="font-mono text-[var(--color-text-secondary)]">{savedModel() || '—'}</code>
               </span>
-              <Show when={tab.dirty()}>
-                <span class="text-[var(--color-orange)]">● {t('unsavedIndicator')}</span>
-              </Show>
-              <Show when={restartPending()}>
-                <span class="text-[var(--color-orange)]">{t('llmRestartPending') as string}</span>
-              </Show>
             </div>
-            <div class="flex flex-col gap-2">
-              <div class="text-[0.8rem] text-[var(--color-text-secondary)] font-medium">
-                {t('llmProvider') as string}
-              </div>
-              <select
-                class="w-full max-w-md rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-input)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none focus:border-[var(--color-border-accent)]"
-                value={currentPreset() ?? 'custom'}
-                onChange={(event) => {
-                  const key = event.currentTarget.value as PresetKey | 'custom';
-                  if (key === 'custom') {
-                    setProviderCustom(true);
-                    setSelectedPreset(null);
-                    setAdvancedOpen(true);
-                    return;
-                  }
-                  applyPreset(key);
-                }}
-              >
-                <option value="custom">{t('llmProviderCustom') as string}</option>
-                <For each={PRESET_BUTTONS}>
-                  {(key) => <option value={key}>{presetLabel(key)}</option>}
-                </For>
-              </select>
-              <p class="m-0 text-[0.72rem] text-[var(--color-text-muted)]">
-                {t('llmProviderHint') as string}
-              </p>
-            </div>
+            <SelectInput
+              label={t('llmProvider')}
+              hint={t('llmProviderHint')}
+              inputClass="max-w-md"
+              value={currentPreset() ?? 'custom'}
+              onChange={(event) => {
+                const key = event.currentTarget.value as PresetKey | 'custom';
+                if (key === 'custom') {
+                  setProviderCustom(true);
+                  setSelectedPreset(null);
+                  setAdvancedOpen(true);
+                  return;
+                }
+                applyPreset(key);
+              }}
+            >
+              <option value="custom">{t('llmProviderCustom')}</option>
+              <For each={PRESET_BUTTONS}>
+                {(key) => <option value={key}>{presetLabel(key)}</option>}
+              </For>
+            </SelectInput>
             <div class="grid gap-3 sm:grid-cols-2">
               <TextInput
                 type="password"
@@ -483,7 +484,7 @@ export const LlmPage: Component = () => {
                     </Show>
                   </>
                 }
-                hint={modelCatalogHint()}
+                hint={modelCatalogProvider() ? modelCatalogHint() : undefined}
                 value={tab.form.llm_model}
                 list="llm-model-options"
                 onInput={(event) => tab.setForm('llm_model', event.currentTarget.value)}
@@ -517,81 +518,85 @@ export const LlmPage: Component = () => {
                   </Show>
                 </div>
               </Show>
-              <TextInput
-                label={t('llmMaxOutputTokens')}
-                hint={t('llmMaxOutputTokensHint') as string}
-                placeholder={t('llmMaxTokensPlaceholder') as string}
-                value={tab.form.llm_max_tokens}
-                onInput={(event) => tab.setForm('llm_max_tokens', event.currentTarget.value)}
-              />
-              <label class="flex flex-col gap-1.5 text-[0.8rem] text-[var(--color-text-secondary)]">
-                {t('llmReasoningEffort') as string}
-                <select
-                  class="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-input)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none focus:border-[var(--color-border-accent)]"
-                  value={tab.form.llm_reasoning_effort}
-                  onChange={(event) => tab.setForm('llm_reasoning_effort', event.currentTarget.value)}
-                >
-                  <option value="">{t('llmReasoningEffortAuto') as string}</option>
-                  <For each={reasoningEfforts()}>{(effort) => <option value={effort}>{effort}</option>}</For>
-                  <Show when={reasoningEfforts().length === 0}>
-                    <option value="low">low</option>
-                    <option value="medium">medium</option>
-                    <option value="high">high</option>
-                  </Show>
-                </select>
-              </label>
-              <TextInput
-                type="number"
-                min="1"
-                step="1"
-                label={t('llmTimeoutSeconds')}
-                hint={t('llmTimeoutSecondsHint') as string}
-                placeholder={t('llmTimeoutSecondsPlaceholder') as string}
-                value={timeoutSeconds()}
-                onInput={(event) => setTimeoutSeconds(event.currentTarget.value)}
-              />
             </div>
-            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] px-3 py-2 text-[0.72rem] text-[var(--color-text-muted)]">
-              <span class="font-medium text-[var(--color-text-secondary)]">{t('llmCapabilitiesConfigured') as string}</span>
-              <span>{t('llmCapabilityTools') as string}: <b class={configuredTools() ? 'text-[var(--color-green)]' : ''}>{configuredTools() ? (t('llmCapabilityYes') as string) : (t('llmCapabilityNo') as string)}</b></span>
-              <span>{t('llmCapabilityVision') as string}: <b class={configuredVision() ? 'text-[var(--color-green)]' : ''}>{configuredVision() ? (t('llmCapabilityYes') as string) : (t('llmCapabilityNo') as string)}</b></span>
-              <span class="h-3 w-px bg-[var(--color-border-subtle)]" />
-              <span class="font-medium text-[var(--color-text-secondary)]">{t('llmCapabilitiesVerified') as string}</span>
-              <Show
-                when={hasVerifiedCapabilities()}
-                fallback={<span>{t('llmCapabilityNotVerified') as string}</span>}
-              >
-                <span>{t('llmCapabilityTools') as string}: <b class={verifiedTools() ? 'text-[var(--color-green)]' : ''}>{verifiedTools() ? (t('llmCapabilityYes') as string) : (t('llmCapabilityNo') as string)}</b></span>
-                <span>{t('llmCapabilityVision') as string}: <b class={verifiedVision() ? 'text-[var(--color-green)]' : ''}>{verifiedVision() ? (t('llmCapabilityYes') as string) : (t('llmCapabilityNo') as string)}</b></span>
-                <Show when={verifiedAt()}>
-                  <span>{formatDateTimeMs((verifiedAt() ?? 0) * 1000, false)}</span>
-                </Show>
-              </Show>
-            </div>
-            <LlmTestPanel
-              config={testConfig}
-              modelReady={() => tab.form.llm_model.trim().length > 0}
-              toolsEnabled={() => tab.form.llm_supports_tools}
-              visionEnabled={() => tab.form.llm_supports_vision}
+          </div>
+        </StaticConfigBlock>
+        <StaticConfigBlock title={t('llmReasoningGeneration')}>
+          <div class="grid gap-3 sm:grid-cols-2 pt-2">
+            <TextInput
+              label={t('llmMaxOutputTokens')}
+              hint={t('llmMaxOutputTokensHint') as string}
+              placeholder={t('llmMaxTokensPlaceholder') as string}
+              value={tab.form.llm_max_tokens}
+              onInput={(event) => tab.setForm('llm_max_tokens', event.currentTarget.value)}
             />
-            <details class="rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] p-3">
-              <summary class="cursor-pointer text-sm font-semibold text-[var(--color-text-primary)]">
-                {t('llmDeviceStatus') as string}
-              </summary>
-              <p class="mb-2 mt-1 text-[0.72rem] text-[var(--color-text-secondary)]">
-                {t('llmDeviceStatusHint') as string}
-              </p>
-              <Show
-                when={appStatus()?.llm}
-                fallback={<p class="m-0 text-[0.8rem] text-[var(--color-text-secondary)]">{t('llmDeviceStatusEmpty') as string}</p>}
-              >
-                <LlmDiagnostics llm={() => appStatus()?.llm} />
-              </Show>
-            </details>
+            <SelectInput
+              label={t('llmReasoningEffort')}
+              value={tab.form.llm_reasoning_effort}
+              onChange={(event) => tab.setForm('llm_reasoning_effort', event.currentTarget.value)}
+            >
+              <option value="">{t('llmReasoningEffortAuto')}</option>
+              <For each={reasoningEfforts()}>
+                {(effort) => <option value={effort} selected={effort === tab.form.llm_reasoning_effort}>{effort}</option>}
+              </For>
+            </SelectInput>
+            <TextInput
+              type="number"
+              min="1"
+              step="1"
+              label={t('llmTimeoutSeconds')}
+              hint={t('llmTimeoutSecondsHint') as string}
+              placeholder={t('llmTimeoutSecondsPlaceholder') as string}
+              value={timeoutSeconds()}
+              onInput={(event) => setTimeoutSeconds(event.currentTarget.value)}
+            />
+          </div>
+        </StaticConfigBlock>
+        <StaticConfigBlock title={t('llmVisionImages')}>
+          <div class="grid gap-3 sm:grid-cols-2 pt-2">
+            <SelectInput
+              label={t('imageQuality') as string}
+              value={tab.form.image_quality}
+              onChange={(event) => tab.setForm('image_quality', event.currentTarget.value)}
+            >
+              <option value="fast">{t('imageQualityFast') as string}</option>
+              <option value="balanced">{t('imageQualityBalanced') as string}</option>
+              <option value="high">{t('imageQualityHigh') as string}</option>
+            </SelectInput>
+            <div class="flex items-start">
+              <Switch
+                checked={tab.form.image_auto_optimize}
+                onChange={(checked) => tab.setForm('image_auto_optimize', checked)}
+                label={t('imageAutoOptimize') as string}
+                hint={t('imageAutoOptimizeHint') as string}
+              />
+            </div>
+            <TextInput
+              label={t('llmDefaultImageMaxBytes')}
+              placeholder={t('llmDefaultImageMaxBytesPlaceholder') as string}
+              value={tab.form.llm_default_image_max_bytes}
+              onInput={(event) =>
+                tab.setForm('llm_default_image_max_bytes', event.currentTarget.value)
+              }
+            />
+            <div class="flex items-start">
+              <Switch
+                checked={tab.form.llm_supports_vision}
+                onChange={(checked) => tab.setForm('llm_supports_vision', checked)}
+                label={t('llmSupportsVision') as string}
+              />
+            </div>
+            <div class="flex items-start">
+              <Switch
+                checked={tab.form.llm_image_remote_url_only}
+                onChange={(checked) => tab.setForm('llm_image_remote_url_only', checked)}
+                label={t('llmImageRemoteUrlOnly') as string}
+              />
+            </div>
           </div>
         </StaticConfigBlock>
         <CollapsibleConfigBlock
-          title={t('llmAdvanced') as string}
+          title={t('sectionAdvanced')}
           defaultOpen={false}
           open={advancedOpen()}
           onOpenChange={setAdvancedOpen}
@@ -627,31 +632,6 @@ export const LlmPage: Component = () => {
               value={tab.form.llm_max_tokens_field}
               onInput={(event) => tab.setForm('llm_max_tokens_field', event.currentTarget.value)}
             />
-            <TextInput
-              label={t('llmDefaultImageMaxBytes')}
-              placeholder={t('llmDefaultImageMaxBytesPlaceholder') as string}
-              value={tab.form.llm_default_image_max_bytes}
-              onInput={(event) =>
-                tab.setForm('llm_default_image_max_bytes', event.currentTarget.value)
-              }
-            />
-            <SelectInput
-              label={t('imageQuality') as string}
-              value={tab.form.image_quality}
-              onChange={(event) => tab.setForm('image_quality', event.currentTarget.value)}
-            >
-              <option value="fast">{t('imageQualityFast') as string}</option>
-              <option value="balanced">{t('imageQualityBalanced') as string}</option>
-              <option value="high">{t('imageQualityHigh') as string}</option>
-            </SelectInput>
-            <div class="flex items-start">
-              <Switch
-                checked={tab.form.image_auto_optimize}
-                onChange={(checked) => tab.setForm('image_auto_optimize', checked)}
-                label={t('imageAutoOptimize') as string}
-                hint={t('imageAutoOptimizeHint') as string}
-              />
-            </div>
             <div class="flex items-start">
               <Switch
                 checked={tab.form.llm_supports_tools}
@@ -659,30 +639,63 @@ export const LlmPage: Component = () => {
                 label={t('llmSupportsTools') as string}
               />
             </div>
-            <div class="flex items-start">
-              <Switch
-                checked={tab.form.llm_supports_vision}
-                onChange={(checked) => tab.setForm('llm_supports_vision', checked)}
-                label={t('llmSupportsVision') as string}
-              />
-            </div>
-            <div class="flex items-start">
-              <Switch
-                checked={tab.form.llm_image_remote_url_only}
-                onChange={(checked) => tab.setForm('llm_image_remote_url_only', checked)}
-                label={t('llmImageRemoteUrlOnly') as string}
-              />
-            </div>
           </div>
         </CollapsibleConfigBlock>
+        <StaticConfigBlock title={t('llmDiagnosticsSection')}>
+          <div class="flex flex-col gap-3 pt-2">
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] px-3 py-2 text-[0.72rem] text-[var(--color-text-muted)]">
+              <span class="font-medium text-[var(--color-text-secondary)]">{t('llmCapabilitiesConfigured') as string}</span>
+              <span>{t('llmCapabilityTools') as string}: <b class={configuredTools() ? 'text-[var(--color-green)]' : ''}>{configuredTools() ? (t('llmCapabilityYes') as string) : (t('llmCapabilityNo') as string)}</b></span>
+              <span>{t('llmCapabilityVision') as string}: <b class={configuredVision() ? 'text-[var(--color-green)]' : ''}>{configuredVision() ? (t('llmCapabilityYes') as string) : (t('llmCapabilityNo') as string)}</b></span>
+              <span class="h-3 w-px bg-[var(--color-border-subtle)]" />
+              <span class="font-medium text-[var(--color-text-secondary)]">{t('llmCapabilitiesVerified') as string}</span>
+              <Show
+                when={hasVerifiedCapabilities()}
+                fallback={<span>{t('llmCapabilityNotVerified') as string}</span>}
+              >
+                <span>{t('llmCapabilityTools') as string}: <b class={verifiedTools() ? 'text-[var(--color-green)]' : ''}>{verifiedLabel(verifiedTools())}</b></span>
+                <span>{t('llmCapabilityVision') as string}: <b class={verifiedVision() ? 'text-[var(--color-green)]' : ''}>{verifiedLabel(verifiedVision())}</b></span>
+                <Show when={verifiedAt()}>
+                  <span>{formatDateTimeMs((verifiedAt() ?? 0) * 1000, false)}</span>
+                </Show>
+              </Show>
+            </div>
+            <LlmTestPanel
+              config={testConfig}
+              modelReady={() => tab.form.llm_model.trim().length > 0}
+              toolsEnabled={() => tab.form.llm_supports_tools}
+              visionEnabled={() => tab.form.llm_supports_vision}
+            />
+            <details class="rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] p-3">
+              <summary class="cursor-pointer text-sm font-semibold text-[var(--color-text-primary)]">
+                {t('llmDeviceStatus') as string}
+              </summary>
+              <p class="mb-2 mt-1 text-[0.72rem] text-[var(--color-text-secondary)]">
+                {t('llmDeviceStatusHint') as string}
+              </p>
+              <Show
+                when={appStatus()?.llm}
+                fallback={<p class="m-0 text-[0.8rem] text-[var(--color-text-secondary)]">{t('llmDeviceStatusEmpty') as string}</p>}
+              >
+                <LlmDiagnostics llm={() => appStatus()?.llm} />
+              </Show>
+            </details>
+          </div>
+        </StaticConfigBlock>
       </fieldset>
       <SavePanel
         dirty={tab.dirty()}
         saving={tab.saving()}
+        loading={tab.loading()}
         onSave={() => handleSave().catch(() => undefined)}
-        onDiscard={tab.discard}
+        onDiscard={() => {
+          tab.discard();
+          setProviderCustom(false);
+          setSelectedPreset(null);
+        }}
         disabled={globalAgentBusy()}
-        note={globalAgentBusy() ? (t('chatModelBusy') as string) : (t('restartHint') as string)}
+        restartRequired={tab.restartRequired()}
+        note={globalAgentBusy() ? t('chatModelBusy') : tab.restartRequired() ? t('llmTelegramQualityRestart') : undefined}
       />
     </TabShell>
   );

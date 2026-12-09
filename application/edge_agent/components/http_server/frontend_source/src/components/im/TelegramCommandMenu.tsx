@@ -218,14 +218,9 @@ export const TelegramCommandMenu: Component = () => {
     cleanError(registration.last_error ?? '');
 
   return (
-    <section class="border-t border-[var(--color-border-subtle)] px-5 py-5">
-      <div class="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-[var(--color-border-subtle)] pb-3">
-        <div class="min-w-0">
-          <h2 class="m-0 text-[0.95rem] font-semibold text-[var(--color-text-primary)]">
-            {t('tgCommandsTitle')}
-          </h2>
-          <p class="m-0 mt-1 text-xs text-[var(--color-text-muted)]">{t('tgCommandsHint')}</p>
-        </div>
+    <div class="mt-4">
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <p class="m-0 text-xs text-[var(--color-text-muted)]">{t('tgCommandsHint')}</p>
         <Button
           size="sm"
           variant="secondary"
@@ -405,6 +400,6 @@ export const TelegramCommandMenu: Component = () => {
           </For>
         </div>
       </Show>
-    </section>
+    </div>
   );
 };

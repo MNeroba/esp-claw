@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount, Show, Suspense } from 'solid-js';
-import type { Component } from 'solid-js';
+import type { Component, ParentComponent } from 'solid-js';
 
 import {
   createAdminPassword,
@@ -10,6 +10,7 @@ import {
   restartDevice,
 } from './api/client';
 import { Layout } from './components/layout/Layout';
+import { DeveloperSection } from './components/layout/DeveloperSection';
 import { AuthPage } from './pages/AuthPage';
 import { LEAF_IDS } from './components/layout/Sidebar';
 import { RestartOverlay, type RestartOverlayState } from './components/system/RestartOverlay';
@@ -19,7 +20,7 @@ import { Banner } from './components/ui/Banner';
 import { ToastViewport } from './components/ui/ToastViewport';
 import { ConfirmDialogHost } from './components/ui/ConfirmDialog';
 import { t } from './i18n';
-import { anyDirty, confirmTabSwitch, type TabId } from './state/dirty';
+import { confirmDiscardDrafts, confirmTabSwitch, isDirty, RouteActiveContext, type TabId } from './state/dirty';
 import {
   appStatus,
   configGeneration,
@@ -29,6 +30,7 @@ import {
   reloadCapabilities,
   reloadLuaModules,
   reloadStatus,
+  retryConfigSync,
 } from './state/config';
 import { pushToast } from './state/toast';
 
@@ -37,6 +39,9 @@ const StatusPage = lazy(() =>
 );
 const BasicPage = lazy(() =>
   import('./pages/BasicPage').then((mod) => ({ default: mod.BasicPage })),
+);
+const SystemPage = lazy(() =>
+  import('./pages/SystemPage').then((mod) => ({ default: mod.SystemPage })),
 );
 const WebReqPage = lazy(() =>
   import('./pages/WebReqPage').then((mod) => ({ default: mod.WebReqPage })),
@@ -83,6 +88,10 @@ const ROUTE_ALIASES: Record<string, TabId> = {
   lua: 'skills',
   agent: 'webim',
   device: 'status',
+  network: 'basic',
+  'ai-models': 'llm',
+  telegram: 'im',
+  developer: 'capabilities',
 };
 
 function readStoredTab(): TabId | null {
@@ -97,12 +106,24 @@ function readStoredTab(): TabId | null {
 function readTabFromHash(): RouteId {
   const hash = window.location.hash.replace(/^#\/?/, '');
   if (hash === 'start') return 'start';
-  if (hash && ROUTE_ALIASES[hash]) return ROUTE_ALIASES[hash];
+  const alias = Object.hasOwn(ROUTE_ALIASES, hash) ? ROUTE_ALIASES[hash] : undefined;
+  if (alias) return alias;
   if (LEAF_IDS.includes(hash as TabId)) return hash as TabId;
   // No explicit route: reopen the last page, otherwise start in Chat for a
   // configured device. The Setup Wizard keeps `#start` as an explicit route.
   return readStoredTab() ?? 'webim';
 }
+
+// A dirty editor remains owned by its mounted page until Save, Discard or session end.
+const DraftPage: ParentComponent<{ tab: TabId; active: boolean }> = props => (
+  <Show when={props.active || isDirty(props.tab)}>
+    <div hidden={!props.active} class={props.tab === 'webim' ? 'h-full' : undefined}>
+      <RouteActiveContext.Provider value={() => props.active}>
+        {props.children}
+      </RouteActiveContext.Provider>
+    </div>
+  </Show>
+);
 
 const App: Component = () => {
   const statusReady = createMemo(() => appStatus() !== null);
@@ -123,16 +144,29 @@ const App: Component = () => {
   let restartTarget: TabId | null = null;
   let restartReloadOnSuccess = false;
   let restartActive = false;
+  let authRevision = 0;
+  let navigationRevision = 0;
+  let routePosition: number = history.state?.espClawPosition ?? 0;
+
+  const closeSession = () => {
+    const wasAuthenticated = authAuthenticated();
+    setAuthAuthenticated(false);
+    if (wasAuthenticated) invalidateConfig();
+  };
 
   const refreshAuthStatus = async () => {
+    const revision = ++authRevision;
     try {
       const state = await fetchAuthStatus();
+      if (revision !== authRevision) return null;
       setAuthConfigured(state.configured);
-      setAuthAuthenticated(state.authenticated);
+      if (state.authenticated) setAuthAuthenticated(true);
+      else closeSession();
       setAuthReady(true);
       setAuthError('');
       return state;
     } catch (error) {
+      if (revision !== authRevision) return null;
       setAuthReady(true);
       setAuthError((error as Error).message || (t('authUnavailable') as string));
       return null;
@@ -163,11 +197,14 @@ const App: Component = () => {
   };
 
   const handleLogout = async () => {
+    if (!(await confirmDiscardDrafts())) return;
     try {
       await logoutAdmin();
-    } finally {
-      setAuthAuthenticated(false);
+      ++authRevision;
+      closeSession();
       setAuthError('');
+    } catch (error) {
+      pushToast((error as Error).message, 'error');
     }
   };
 
@@ -187,24 +224,63 @@ const App: Component = () => {
     setRestartOverlay({ open: false, phase: 'requesting', error: null });
   };
 
+  const setRouteHash = (tab: RouteId, replace: boolean) => {
+    const state = { ...history.state, espClawPosition: routePosition };
+    if (replace) history.replaceState(state, '', '#' + tab);
+    else history.pushState(state, '', '#' + tab);
+    setCurrentTab(tab);
+  };
+
+  const allowNavigation = async (next: RouteId) => {
+    const source = currentTab();
+    if (source === next) return true;
+    const revision = ++navigationRevision;
+    const allowed = next === 'start'
+      ? await confirmDiscardDrafts()
+      : source === 'start' || await confirmTabSwitch(source);
+    return allowed && revision === navigationRevision;
+  };
+
+  const handleSelectTab = async (next: TabId) => {
+    if (next === currentTab()) return true;
+    if (!(await allowNavigation(next))) return false;
+    ++routePosition;
+    setRouteHash(next, false);
+    return true;
+  };
+
   const onHashChange = async () => {
     const next = readTabFromHash();
-    if (next === currentTab()) return;
-    if (anyDirty()) {
-      // Restore the old hash immediately so a cancelled navigation never
-      // leaves the address bar and the rendered page out of sync.
-      window.location.hash = '#' + currentTab();
-      if (!(await confirmTabSwitch())) return;
+    // Internal entries carry an index so cancelling Back/Forward can return to
+    // the original entry without pushing duplicates or destroying Forward.
+    const nextPosition: number = history.state?.espClawPosition ?? routePosition + 1;
+    const hash = window.location.hash;
+    if (next !== currentTab() && !(await allowNavigation(next))) {
+      if (window.location.hash === hash) {
+        const delta = routePosition - nextPosition;
+        if (delta) history.go(delta);
+        else setRouteHash(currentTab(), true);
+      }
+      return;
     }
-    setCurrentTab(next);
+    if (window.location.hash !== hash) return;
+    routePosition = nextPosition;
+    setRouteHash(next, true);
   };
 
   onMount(() => {
+    setRouteHash(currentTab(), true);
     window.addEventListener('hashchange', onHashChange);
+    let polling = false;
     const poll = async () => {
-      if (document.hidden) return;
-      const auth = await refreshAuthStatus();
-      if (auth?.authenticated) void reloadStatus().catch(() => undefined);
+      if (document.hidden || polling || authBusy()) return;
+      polling = true;
+      try {
+        const auth = await refreshAuthStatus();
+        if (auth?.authenticated) await reloadStatus().catch(() => undefined);
+      } finally {
+        polling = false;
+      }
     };
     void poll();
     const timer = window.setInterval(poll, 5000);
@@ -222,7 +298,6 @@ const App: Component = () => {
 
   createEffect(() => {
     const tab = currentTab();
-    window.location.hash = '#' + tab;
     if (tab === 'start') return;
     try {
       localStorage.setItem(ROUTE_STORAGE_KEY, tab);
@@ -230,10 +305,6 @@ const App: Component = () => {
       /* ignore */
     }
   });
-
-  const handleSelectTab = (next: TabId) => {
-    setCurrentTab(next);
-  };
 
   createEffect(on([configGeneration, statusReady, authAuthenticated], () => {
     if (authAuthenticated() && statusReady()) void bootstrap();
@@ -280,7 +351,7 @@ const App: Component = () => {
         await reloadStatus();
         closeRestartOverlay();
         if (restartTarget) {
-          setCurrentTab(restartTarget);
+          void handleSelectTab(restartTarget);
         }
       } catch (err) {
         if (!restartActive) return;
@@ -298,6 +369,7 @@ const App: Component = () => {
   };
 
   const handleRestartRequest = async (options?: RestartRequestOptions) => {
+    if (!(await confirmDiscardDrafts())) return;
     clearRestartFlow();
     restartActive = true;
     restartTarget = options?.targetTab ?? null;
@@ -338,6 +410,8 @@ const App: Component = () => {
     }
   };
 
+  const restartAfterSave = () => void handleRestartRequest({ reloadOnSuccess: true });
+
   return (
     <>
       <Show
@@ -358,11 +432,7 @@ const App: Component = () => {
             {t('configSyncFailed')}
             <Button
               class="ml-3"
-              onClick={() =>
-                void reloadStatus()
-                  .then(() => invalidateConfig())
-                  .catch(() => undefined)
-              }
+              onClick={() => void retryConfigSync().catch(() => undefined)}
             >
               {t('configReload')}
             </Button>
@@ -384,68 +454,51 @@ const App: Component = () => {
                       onLogout={() => void handleLogout()}
                       restarting={restartOverlay().open}
                     >
-                    <Suspense
-                      fallback={
-                        <div class="p-6 text-[var(--color-text-muted)]">{t('statusLoading')}</div>
-                      }
-                    >
-                      <Show when={currentTab() === 'status'}>
-                        <StatusPage onRestartRequest={() => void handleRestartRequest()} />
-                      </Show>
-                      <Show when={currentTab() === 'basic'}>
-                        <BasicPage
-                          onRestartRequest={() =>
-                            void handleRestartRequest({ reloadOnSuccess: true })
-                          }
-                        />
-                      </Show>
-                      <Show when={currentTab() === 'llm'}>
-                        <LlmPage />
-                      </Show>
-                      <Show when={currentTab() === 'im'}>
-                        <ImPage
-                          onRestartRequest={() =>
-                            void handleRestartRequest({ reloadOnSuccess: true })
-                          }
-                        />
-                      </Show>
-                      <Show when={currentTab() === 'webreq'}>
-                        <WebReqPage
-                          onRestartRequest={() =>
-                            void handleRestartRequest({ reloadOnSuccess: true })
-                          }
-                        />
-                      </Show>
-                      <Show when={currentTab() === 'memory'}>
-                        <MemoryPage />
-                      </Show>
-                      <Show when={currentTab() === 'webim'}>
-                        <WebImPage />
-                      </Show>
-                      <Show when={currentTab() === 'capabilities'}>
-                        <CapabilitiesPage
-                          onRestartRequest={() =>
-                            void handleRestartRequest({ reloadOnSuccess: true })
-                          }
-                        />
-                      </Show>
-                      <Show when={currentTab() === 'skills'}>
-                        <SkillsPage
-                          onRestartRequest={() =>
-                            void handleRestartRequest({ reloadOnSuccess: true })
-                          }
-                        />
-                      </Show>
-                      <Show when={currentTab() === 'skillcatalog'}>
-                        <SkillsCatalogPage />
-                      </Show>
-                      <Show when={currentTab() === 'files'}>
-                        <FilesPage />
-                      </Show>
-                      <Show when={currentTab() === 'automations'}>
-                        <AutomationsPage />
-                      </Show>
-                    </Suspense>
+                      <Suspense fallback={<div class="p-6 text-[var(--color-text-muted)]">{t('statusLoading')}</div>}>
+                        <Show when={currentTab() === 'status'}>
+                          <StatusPage onRestartRequest={() => void handleRestartRequest()} />
+                        </Show>
+                        <DraftPage tab="basic" active={currentTab() === 'basic'}>
+                          <BasicPage onRestartRequest={restartAfterSave} />
+                        </DraftPage>
+                        <DraftPage tab="system" active={currentTab() === 'system'}>
+                          <SystemPage onRestartRequest={restartAfterSave} />
+                        </DraftPage>
+                        <DraftPage tab="llm" active={currentTab() === 'llm'}>
+                          <LlmPage />
+                        </DraftPage>
+                        <DraftPage tab="im" active={currentTab() === 'im'}>
+                          <ImPage onRestartRequest={restartAfterSave} />
+                        </DraftPage>
+                        <DraftPage tab="webreq" active={currentTab() === 'webreq'}>
+                          <WebReqPage onRestartRequest={restartAfterSave} />
+                        </DraftPage>
+                        <DraftPage tab="memory" active={currentTab() === 'memory'}>
+                          <MemoryPage />
+                        </DraftPage>
+                        <DraftPage tab="webim" active={currentTab() === 'webim'}>
+                          <WebImPage />
+                        </DraftPage>
+                        <DraftPage tab="capabilities" active={currentTab() === 'capabilities'}>
+                          <DeveloperSection current="capabilities" onSelect={handleSelectTab}>
+                            <CapabilitiesPage onRestartRequest={restartAfterSave} />
+                          </DeveloperSection>
+                        </DraftPage>
+                        <DraftPage tab="skills" active={currentTab() === 'skills'}>
+                          <DeveloperSection current="skills" onSelect={handleSelectTab}>
+                            <SkillsPage onRestartRequest={restartAfterSave} />
+                          </DeveloperSection>
+                        </DraftPage>
+                        <Show when={currentTab() === 'skillcatalog'}>
+                          <SkillsCatalogPage />
+                        </Show>
+                        <DraftPage tab="files" active={currentTab() === 'files'}>
+                          <FilesPage active={currentTab() === 'files'} />
+                        </DraftPage>
+                        <DraftPage tab="automations" active={currentTab() === 'automations'}>
+                          <AutomationsPage active={currentTab() === 'automations'} />
+                        </DraftPage>
+                      </Suspense>
                     </Layout>
                   }
                 >

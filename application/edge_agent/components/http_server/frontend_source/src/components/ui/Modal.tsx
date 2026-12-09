@@ -1,5 +1,6 @@
 import { createEffect, onCleanup, Show, type JSX, type ParentComponent } from 'solid-js';
-import { createUniqueId } from 'solid-js';
+import { createUniqueId, useContext } from 'solid-js';
+import { RouteActiveContext } from '../../state/dirty';
 import { Portal } from 'solid-js/web';
 
 type ModalProps = {
@@ -11,10 +12,15 @@ type ModalProps = {
   widthClass?: string;
 };
 
+let openModalCount = 0;
+let previousOverflow = '';
+
 export const Modal: ParentComponent<ModalProps> = (props) => {
   let panel: HTMLDivElement | undefined;
   let previousFocus: HTMLElement | null = null;
   const titleId = createUniqueId();
+  const active = useContext(RouteActiveContext);
+  const visible = () => props.open && active();
 
   const focusable = () => {
     if (!panel) return [];
@@ -26,7 +32,11 @@ export const Modal: ParentComponent<ModalProps> = (props) => {
   };
 
   createEffect(() => {
-    if (!props.open) return;
+    if (!visible()) return;
+    if (openModalCount++ === 0) {
+      previousOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
     previousFocus = document.activeElement as HTMLElement | null;
     queueMicrotask(() => {
       const target =
@@ -34,24 +44,14 @@ export const Modal: ParentComponent<ModalProps> = (props) => {
       target?.focus();
     });
     onCleanup(() => {
+      if (--openModalCount === 0) document.body.style.overflow = previousOverflow;
       previousFocus?.focus?.();
       previousFocus = null;
     });
   });
 
-  createEffect(() => {
-    if (props.open) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-  });
-  onCleanup(() => {
-    document.body.style.overflow = '';
-  });
-
   return (
-    <Show when={props.open}>
+    <Show when={visible()}>
       <Portal>
         <div
           class="fixed inset-0 z-[1000] flex items-center justify-center p-6 bg-black/60 backdrop-blur-sm"

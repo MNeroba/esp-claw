@@ -1,26 +1,21 @@
-import { batch, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
-import { createStore, reconcile, type SetStoreFunction } from 'solid-js/store';
-import type { AppConfig, ConfigGroup } from '../api/client';
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js';
+import { createStore, reconcile, unwrap, type SetStoreFunction } from 'solid-js/store';
+import { diffConfigPatch, type AppConfig, type ConfigGroup } from '../api/client';
 import {
-  appConfig,
-  ensureConfigGroups,
-  isGroupLoaded,
-  configGeneration,
-  deviceConnected,
-  saveConfig,
-  reloadConfigGroups,
+  appConfig, configGeneration, deviceConnected, ensureConfigGroups, isGroupLoaded,
+  reloadConfigGroups, restartRequiredFor, saveConfig,
 } from './config';
 import { markDirty, type TabId } from './dirty';
 import { pushToast } from './toast';
 import { t } from '../i18n';
-import { diffConfigPatch } from '../api/client';
 
-export type ConfigTabOptions<T extends object> = {
+type ConfigTabOptions<T extends object> = {
   tab: TabId;
   groups: ConfigGroup[];
   toForm: (config: Partial<AppConfig>) => T;
   fromForm: (form: T) => Partial<AppConfig>;
   isDirty?: (form: T, baseline: T) => boolean;
+  trackDirty?: boolean;
   saveMessage?: () => string;
 };
 
@@ -31,161 +26,112 @@ export type ConfigTabApi<T extends object> = {
   loading: () => boolean;
   saving: () => boolean;
   error: () => string | null;
-  save: () => Promise<void>;
+  pendingPatch: () => Partial<AppConfig>;
+  restartRequired: () => boolean;
+  save: () => Promise<boolean>;
   discard: () => void;
   reload: () => Promise<void>;
 };
 
+// Forms contain scalar fields and lists of selected IDs. Copy the underlying
+// data, never a Solid store proxy (structuredClone rejects proxies).
+function copy<T extends object>(value: T): T {
+  return JSON.parse(JSON.stringify(unwrap(value)));
+}
+
+function sameField(a: unknown, b: unknown): boolean {
+  return a === b || (Array.isArray(a) && Array.isArray(b) &&
+    a.length === b.length && a.every((value, i) => value === b[i]));
+}
+
 export function createConfigTab<T extends object>(options: ConfigTabOptions<T>): ConfigTabApi<T> {
   const version = configGeneration();
+  const allLoaded = () => options.groups.every(isGroupLoaded);
   const initial = options.toForm(appConfig());
-  const [form, setForm] = createStore<T>(initial);
-  let baseline: T = clone(initial);
-  const [baselineTick, setBaselineTick] = createSignal(0);
+  const [form, setForm] = createStore<T>(copy(initial));
+  const [baseline, setBaseline] = createSignal<T>(copy(initial));
   const [saving, setSaving] = createSignal(false);
-  const [loading, setLoading] = createSignal(options.groups.some((group) => !isGroupLoaded(group)));
+  const [loading, setLoading] = createSignal(!allLoaded());
   const [error, setError] = createSignal<string | null>(null);
+  const dirty = createMemo(() => {
+    const saved = baseline();
+    return options.isDirty ? options.isDirty(form, saved)
+      : (Object.keys(saved) as (keyof T)[]).some((key) => !sameField(form[key], saved[key]));
+  });
+  const pendingPatch = () => diffConfigPatch(options.fromForm(form), options.fromForm(baseline()));
 
-  const applyBaseline = () => {
-    const next = options.toForm(appConfig());
-    baseline = clone(next);
-    setForm(reconcile(next));
-    setBaselineTick((value) => value + 1);
-  };
+  // Refresh untouched fields against the newest device values. A completed
+  // save only acknowledges the snapshot submitted, even if typing continued.
+  function rebase(next: T, reference: T) {
+    const merged = copy(next);
+    for (const key of Object.keys(merged) as (keyof T)[]) {
+      if (!sameField(form[key], reference[key])) merged[key] = form[key];
+    }
+    batch(() => {
+      setBaseline(() => copy(next));
+      setForm(reconcile(copy(merged)));
+    });
+  }
 
-  const load = async () => {
-    setError(null);
+  createEffect(on(
+    () => allLoaded() ? options.toForm(appConfig()) : undefined,
+    (next) => {
+      if (next && !saving()) {
+        rebase(next, baseline());
+        setError(null);
+      }
+    },
+  ));
+
+  async function load(force: boolean) {
     setLoading(true);
+    setError(null);
     try {
-      await ensureConfigGroups(options.groups);
-      if (version === configGeneration()) applyBaseline();
+      await (force ? reloadConfigGroups(options.groups) : ensureConfigGroups(options.groups));
     } catch (err) {
-      if (version !== configGeneration()) return;
-      setError((err as Error).message);
+      if (version === configGeneration()) setError((err as Error).message);
     } finally {
       setLoading(false);
     }
-  };
+  }
+  onMount(() => void load(false));
 
-  const reload = async () => {
-    setError(null);
-    setLoading(true);
-    try {
-      await reloadConfigGroups(options.groups);
-      if (version === configGeneration()) applyBaseline();
-    } catch (err) {
-      if (version !== configGeneration()) return;
-      setError((err as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  onMount(() => {
-    load();
-  });
-
-  /* Keep the form in sync if another tab updates the same group. Only refresh the baseline when the
-   * form is not dirty, so we never clobber in-progress edits. */
-  createEffect(() => {
-    void appConfig();
-    if (!isGroupLoadedAll(options.groups)) return;
-    if (isDirtyMemo()) return;
-    applyBaseline();
-  });
-
-  const isDirtyMemo = createMemo(() => {
-    void baselineTick();
-    return options.isDirty ? options.isDirty(form as T, baseline) : !shallowEqual(form, baseline);
-  });
-
-  createEffect(() => {
-    markDirty(options.tab, isDirtyMemo());
-  });
-
-  onCleanup(() => {
-    markDirty(options.tab, false);
-  });
+  if (options.trackDirty !== false) {
+    createEffect(() => markDirty(options.tab, dirty()));
+    onCleanup(() => markDirty(options.tab, false));
+  }
 
   const save = async () => {
-    if (saving() || loading() || !isGroupLoadedAll(options.groups) || !deviceConnected()) return;
+    if (saving() || loading() || !allLoaded() || !deviceConnected()) return false;
+    const submitted = copy(form);
+    const patch = pendingPatch();
+    if (Object.keys(patch).length === 0) {
+      setForm(reconcile(copy(baseline())));
+      return false;
+    }
     setSaving(true);
     setError(null);
     try {
-      const fullPatch = options.fromForm(form as T);
-      const baselinePatch = options.fromForm(baseline);
-      const patch = diffConfigPatch(fullPatch, baselinePatch);
-      if (Object.keys(patch).length === 0) {
-        return;
-      }
       await saveConfig(patch);
-      if (version !== configGeneration()) return;
-      batch(() => {
-        baseline = clone(options.toForm(appConfig()));
-        setForm(reconcile(baseline));
-        setBaselineTick((value) => value + 1);
-        markDirty(options.tab, false);
-      });
-      pushToast(
-        options.saveMessage ? options.saveMessage() : (t('saveSuccess') as string),
-        'success',
-      );
+      if (version !== configGeneration()) return false;
+      rebase(options.toForm(appConfig()), submitted);
+      pushToast(options.saveMessage?.() ?? t('saveSuccess'), 'success');
+      return true;
     } catch (err) {
-      if (version !== configGeneration()) return;
-      setError((err as Error).message);
-      pushToast((err as Error).message || (t('saveError') as string), 'error', 5000);
+      if (version !== configGeneration()) return false;
+      const message = (err as Error).message || t('saveError');
+      setError(message);
+      pushToast(message, 'error', 5000);
       throw err;
     } finally {
       setSaving(false);
     }
   };
 
-  const discard = () => {
-    setForm(reconcile(clone(baseline)));
-    setBaselineTick((value) => value + 1);
-  };
-
   return {
-    form,
-    setForm,
-    dirty: isDirtyMemo,
-    loading,
-    saving: () => saving() || loading() || !isGroupLoadedAll(options.groups) || !deviceConnected(),
-    error,
-    save,
-    discard,
-    reload,
+    form, setForm, dirty, loading, saving, error, save, pendingPatch,
+    restartRequired: () => restartRequiredFor(options.tab),
+    discard: () => setForm(reconcile(copy(baseline()))),
+    reload: () => load(true),
   };
-}
-
-function isGroupLoadedAll(groups: ConfigGroup[]) {
-  return groups.every((group) => isGroupLoaded(group));
-}
-
-function clone<T>(value: T): T {
-  if (typeof structuredClone === 'function') {
-    return structuredClone(value);
-  }
-  return JSON.parse(JSON.stringify(value));
-}
-
-function shallowEqual(a: any, b: any): boolean {
-  if (a === b) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-  const ka = Object.keys(a);
-  const kb = Object.keys(b);
-  if (ka.length !== kb.length) return false;
-  for (const key of ka) {
-    const av = a[key];
-    const bv = b[key];
-    if (Array.isArray(av) && Array.isArray(bv)) {
-      if (av.length !== bv.length) return false;
-      for (let i = 0; i < av.length; i++) {
-        if (av[i] !== bv[i]) return false;
-      }
-      continue;
-    }
-    if (av !== bv) return false;
-  }
-  return true;
 }

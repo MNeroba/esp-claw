@@ -3,8 +3,6 @@ import { t, tf } from '../i18n';
 import type { AppConfig, CapabilityItem } from '../api/client';
 import { appCapabilities } from '../state/config';
 import { createConfigTab } from '../state/configTab';
-import { TabShell } from '../components/layout/TabShell';
-import { PageHeader } from '../components/ui/PageHeader';
 import { SavePanel } from '../components/ui/SavePanel';
 import { Button } from '../components/ui/Button';
 import { Switch } from '../components/ui/Switch';
@@ -162,8 +160,7 @@ export const CapabilitiesPage: Component<{ onRestartRequest: () => void }> = (pr
   };
 
   const handleSave = async () => {
-    await tab.save();
-    setConfirmOpen(true);
+    if (await tab.save()) setConfirmOpen(tab.restartRequired());
   };
 
   const summary = () =>
@@ -174,11 +171,7 @@ export const CapabilitiesPage: Component<{ onRestartRequest: () => void }> = (pr
     });
 
   return (
-    <TabShell>
-      <PageHeader
-        title={t('sectionCapabilities') as string}
-        description={t('capabilitiesDescription') as string}
-      />
+    <>
       <div class="px-5 py-4 flex flex-col gap-3 border-b border-[var(--color-border-subtle)]">
         <div class="flex flex-wrap gap-2 items-center">
           <div class="inline-flex rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] overflow-hidden">
@@ -258,12 +251,16 @@ export const CapabilitiesPage: Component<{ onRestartRequest: () => void }> = (pr
                 </td>
                 <td class="px-4 py-2.5 text-center">
                   <Switch
+                    label={(item.display_name || item.group_id) + ' · ' + t('capabilityEnabled')}
+                    labelClass="sr-only"
                     checked={enabledSet().has(item.group_id)}
                     onChange={(checked) => toggleEnabled(item.group_id, checked)}
                   />
                 </td>
                 <td class="px-4 py-2.5 text-center">
                   <Switch
+                    label={(item.display_name || item.group_id) + ' · ' + t('capabilityLlmVisible')}
+                    labelClass="sr-only"
                     checked={llmSet().has(item.group_id)}
                     disabled={!enabledSet().has(item.group_id)}
                     onChange={(checked) => toggleLlm(item.group_id, checked)}
@@ -278,9 +275,10 @@ export const CapabilitiesPage: Component<{ onRestartRequest: () => void }> = (pr
       <SavePanel
         dirty={tab.dirty()}
         saving={tab.saving()}
+        loading={tab.loading()}
         onSave={() => handleSave().catch(() => undefined)}
         onDiscard={tab.discard}
-        note={t('restartHint') as string}
+        restartRequired={tab.restartRequired()}
       />
       <RestartConfirmModal
         open={confirmOpen()}
@@ -291,7 +289,7 @@ export const CapabilitiesPage: Component<{ onRestartRequest: () => void }> = (pr
         }}
         subtitle={t('restartHint') as string}
       />
-    </TabShell>
+    </>
   );
 };
 

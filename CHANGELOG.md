@@ -2,6 +2,23 @@
 
 ## 2026-12-09
 
+### Web UI 2.2 navigation and settings
+
+* Group the sidebar into Agent, Device and Settings. Keep the existing route
+  IDs for bookmarks, including the two Developer subsections and the Skills catalog.
+* Separate station and access point configuration, show shared Wi-Fi status, and
+  move the timezone and restart action to System. The Riga example includes DST.
+* Expose image quality and browser optimization in AI Models. Saving sends the
+  changed fields, including the provider default for models without reasoning levels.
+* Group Telegram controls by function. Memory includes session retention and
+  explains its dependency on the running Telegram gateway.
+* Keep settings, file edits and unsent chat attachments across in-console navigation.
+  Show saved changes and boot-dependent settings separately.
+* Verified both locales with mocked device APIs in Chromium, frontend typecheck and
+  production build, and the ESP-IDF 5.5.3 build for `esp32_s3_n16r8`.
+  The embedded UI is 217,270 bytes (+683 over a fresh build of `833c9995`).
+  The application is 3,350,096 bytes. Hardware testing is pending.
+
 ### Web Chat Vision and Telegram photo lifecycle
 
 * Carry actual validated Web Chat images through the queued OpenAI-compatible

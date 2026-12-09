@@ -1,15 +1,16 @@
 import { createEffect, createSignal, Show, type Component } from 'solid-js';
-import { currentLocale, t, tf } from '../i18n';
+import { t, type TKey } from '../i18n';
 import type { AppConfig } from '../api/client';
 import { createConfigTab } from '../state/configTab';
 import { appStatus } from '../state/config';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
-import { CollapsibleConfigBlock, StaticConfigBlock } from '../components/ui/ConfigBlocks';
+import { StaticConfigBlock } from '../components/ui/ConfigBlocks';
 import { TextInput, SelectInput } from '../components/ui/FormField';
 import { SavePanel } from '../components/ui/SavePanel';
 import { Banner } from '../components/ui/Banner';
 import { RestartConfirmModal } from '../components/system/RestartConfirmModal';
+import { StatusText } from '../components/status/primitives';
 import { pushToast } from '../state/toast';
 
 type BasicForm = {
@@ -18,20 +19,18 @@ type BasicForm = {
   ap_ssid: string;
   ap_password: string;
   ap_behavior: string;
-  time_timezone: string;
 };
 
 export const BasicPage: Component<{ onRestartRequest: () => void }> = (props) => {
   const tab = createConfigTab<BasicForm>({
     tab: 'basic',
-    groups: ['wifi', 'time'],
+    groups: ['wifi'],
     toForm: (config: Partial<AppConfig>) => ({
       wifi_ssid: config.wifi_ssid ?? '',
       wifi_password: config.wifi_password ?? '',
       ap_ssid: config.ap_ssid ?? '',
       ap_password: config.ap_password ?? '',
       ap_behavior: config.ap_behavior ?? 'keep',
-      time_timezone: config.time_timezone ?? '',
     }),
     fromForm: (form) => ({
       wifi_ssid: form.wifi_ssid.trim(),
@@ -39,10 +38,9 @@ export const BasicPage: Component<{ onRestartRequest: () => void }> = (props) =>
       ap_ssid: form.ap_ssid.trim(),
       ap_password: form.ap_password,
       ap_behavior: form.ap_behavior,
-      time_timezone: form.time_timezone.trim(),
     }),
   });
-  const [validationError, setValidationError] = createSignal<string | null>(null);
+  const [validationError, setValidationError] = createSignal<TKey | null>(null);
   const [confirmOpen, setConfirmOpen] = createSignal(false);
 
   createEffect(() => {
@@ -53,75 +51,50 @@ export const BasicPage: Component<{ onRestartRequest: () => void }> = (props) =>
     setValidationError(null);
   });
 
+  const validate = (): TKey | null => {
+    const bytes = (value: string) => new TextEncoder().encode(value).length;
+    const validPassword = (value: string) => !value || (bytes(value) >= 8 && bytes(value) <= 63);
+    if (bytes(tab.form.wifi_ssid.trim()) > 31) return 'wifiValidationSsidLength';
+    if (bytes(tab.form.ap_ssid.trim()) > 32) return 'apValidationSsidLength';
+    if (!validPassword(tab.form.wifi_password)) return 'wifiValidationPasswordLength';
+    if (!validPassword(tab.form.ap_password)) return 'apValidationPasswordLength';
+    return null;
+  };
+
   const handleSave = async () => {
-    const wifiSsid = tab.form.wifi_ssid.trim();
-    const wifiPassword = tab.form.wifi_password;
-    const apPassword = tab.form.ap_password;
-
-    if (!wifiSsid) {
-      const message = t('wifiValidationSsidRequired') as string;
-      setValidationError(message);
-      pushToast(message, 'error', 5000);
+    const key = validate();
+    if (key) {
+      setValidationError(key);
+      pushToast(t(key), 'error', 5000);
       return;
     }
-
-    if (wifiPassword.length > 0 && wifiPassword.length < 8) {
-      const message = t('wifiValidationPasswordLength') as string;
-      setValidationError(message);
-      pushToast(message, 'error', 5000);
-      return;
-    }
-
-    if (apPassword.length > 0 && apPassword.length < 8) {
-      const message = t('apValidationPasswordLength') as string;
-      setValidationError(message);
-      pushToast(message, 'error', 5000);
-      return;
-    }
-
-    await tab.save();
-    setConfirmOpen(true);
+    if (await tab.save() && tab.restartRequired()) setConfirmOpen(true);
   };
 
-  const currentApSsid = () => appStatus()?.ap_ssid ?? '';
-
-  const apNameHint = () => {
-    const ssid = currentApSsid();
-    return ssid ? tf('apNameHint', { ssid }) : '';
-  };
-
-  const timezoneHint = () =>
-    currentLocale() === 'ru' ? (
-      <>
-        Используйте только строку POSIX TZ. Знак обратен привычной записи UTC: для Риги (UTC+2) укажите
-        "EET-2", для Нью-Йорка (UTC−5) — "EST5". Список соответствий часовых поясов можно посмотреть в
-        <a
-          href="https://github.com/nayarsystems/posix_tz_db/blob/master/zones.csv"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="underline underline-offset-2 hover:text-[var(--color-text-primary)]"
-        >
-          этой таблице
-        </a>
-        .
-      </>
-    ) : (
-      (t('timezoneHelp') as string)
-    );
-
+  const connected = () => appStatus()?.network?.wifi_connected ?? appStatus()?.wifi_connected;
+  const stationSummary = () => [appStatus()?.network?.ssid, appStatus()?.network?.ip ?? appStatus()?.ip]
+    .filter(Boolean).join(' · ');
+  const apActive = () => appStatus()?.network?.ap_active ?? appStatus()?.ap_active;
+  const apSummary = () => [appStatus()?.network?.ap_ssid ?? appStatus()?.ap_ssid,
+    appStatus()?.network?.ap_ip ?? appStatus()?.ap_ip].filter(Boolean).join(' · ');
   return (
     <TabShell>
-      <PageHeader title={t('navBasic') as string} description={t('restartHint') as string} />
-      <Show when={validationError() ?? tab.error()}>
+      <PageHeader title={t('navBasic')} />
+      <Show when={validationError() || tab.error()}>
         <div class="px-5 pt-4">
-          <Banner kind="error" message={validationError() ?? tab.error() ?? undefined} />
+          <Banner kind="error" message={validationError() ? t(validationError()!) : tab.error() ?? undefined} />
         </div>
       </Show>
       <fieldset
         disabled={tab.loading() || tab.saving()}
         class="m-0 min-w-0 border-0 p-0 divide-y divide-[var(--color-border-subtle)] mt-2 disabled:opacity-60"
       >
-        <StaticConfigBlock title={t('sectionWifi') as string}>
+        <StaticConfigBlock title={t('networkStation')}>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-xs text-[var(--color-text-secondary)]">
+            <StatusText label={connected() == null ? t('statusNoData') : connected() ? t('statusWifiConnected') : t('statusWifiDisconnected')}
+              tone={connected() == null ? 'muted' : connected() ? 'good' : 'warn'} />
+            <Show when={connected()}>{stationSummary()}</Show>
+          </div>
           <div class="grid gap-3 sm:grid-cols-2 pt-2">
             <TextInput
               label={t('wifiSsid')}
@@ -136,10 +109,19 @@ export const BasicPage: Component<{ onRestartRequest: () => void }> = (props) =>
               value={tab.form.wifi_password}
               onInput={(event) => tab.setForm('wifi_password', event.currentTarget.value)}
             />
+          </div>
+        </StaticConfigBlock>
+        <StaticConfigBlock title={t('statusAp')}>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-xs text-[var(--color-text-secondary)]">
+            <StatusText label={apActive() == null ? t('statusNoData') : apActive() ? t('networkApActive') : t('statusStateDisabled')}
+              tone={apActive() ? 'good' : 'muted'} />
+            <Show when={apActive()}>{apSummary()}</Show>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-2 pt-2">
             <TextInput
               label={t('apName')}
               autocomplete="off"
-              hint={apNameHint()}
+              hint={t('apAutoName')}
               value={tab.form.ap_ssid}
               onInput={(event) => tab.setForm('ap_ssid', event.currentTarget.value)}
             />
@@ -161,25 +143,15 @@ export const BasicPage: Component<{ onRestartRequest: () => void }> = (props) =>
             </SelectInput>
           </div>
         </StaticConfigBlock>
-        <CollapsibleConfigBlock title={t('sectionAdvanced') as string} defaultOpen={false}>
-          <div class="pt-2">
-            <TextInput
-              full
-              label={t('timezone')}
-              placeholder={t('timezonePlaceholder') as string}
-              hint={timezoneHint()}
-              value={tab.form.time_timezone}
-              onInput={(event) => tab.setForm('time_timezone', event.currentTarget.value)}
-            />
-          </div>
-        </CollapsibleConfigBlock>
       </fieldset>
       <SavePanel
         dirty={tab.dirty()}
-        saving={tab.saving() || tab.loading()}
+        saving={tab.saving()}
+        loading={tab.loading()}
+        restartRequired={tab.restartRequired()}
         onSave={() => handleSave().catch(() => undefined)}
         onDiscard={tab.discard}
-        note={t('restartHint') as string}
+        note={tab.dirty() ? t('restartHint') : undefined}
       />
       <RestartConfirmModal
         open={confirmOpen()}

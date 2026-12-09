@@ -1,3 +1,5 @@
+import { tf } from '../i18n';
+
 export type LlmModelOption = {
   id: string;
   name: string;
@@ -44,11 +46,20 @@ const OPENROUTER_USER_MODELS_URL = 'https://openrouter.ai/api/v1/models/user?out
 async function fetchModelCatalog<T>(url: string, provider: string, apiKey?: string): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-  const response = await fetch(url, { headers });
-  if (!response.ok) {
-    throw new Error(`${provider} returned HTTP ${response.status}`);
+  let response: Response;
+  try {
+    response = await fetch(url, { headers });
+  } catch {
+    throw new Error(tf('modelCatalogUnavailable', { provider }));
   }
-  return (await response.json()) as T;
+  if (!response.ok) {
+    throw new Error(`${provider} · HTTP ${response.status}`);
+  }
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new Error(tf('modelCatalogInvalid', { provider }));
+  }
 }
 
 function normalizedName(name: unknown, id: string): string {
@@ -71,7 +82,7 @@ function reasoningEfforts(value: unknown): string[] | undefined {
 export async function fetchOpenCodeGoModels(): Promise<LlmModelOption[]> {
   const payload = await fetchModelCatalog<OpenCodeGoModelsResponse>(OPENCODE_GO_MODELS_URL, 'OpenCode Go');
   if (!Array.isArray(payload.data)) {
-    throw new Error('OpenCode Go returned an unexpected model list');
+    throw new Error(tf('modelCatalogInvalid', { provider: 'OpenCode Go' }));
   }
 
   const models = new Map<string, LlmModelOption>();
@@ -94,7 +105,7 @@ export async function fetchOpenCodeGoModels(): Promise<LlmModelOption[]> {
   }
 
   if (models.size === 0) {
-    throw new Error('OpenCode Go did not return any chat models');
+    throw new Error(tf('modelCatalogEmpty', { provider: 'OpenCode Go' }));
   }
   return [...models.values()].sort((left, right) => left.name.localeCompare(right.name));
 }
@@ -103,7 +114,7 @@ export async function fetchOpenRouterModels(apiKey?: string): Promise<LlmModelOp
   const url = apiKey ? OPENROUTER_USER_MODELS_URL : OPENROUTER_MODELS_URL;
   const payload = await fetchModelCatalog<OpenRouterModelsResponse>(url, 'OpenRouter', apiKey);
   if (!Array.isArray(payload.data)) {
-    throw new Error('OpenRouter returned an unexpected model list');
+    throw new Error(tf('modelCatalogInvalid', { provider: 'OpenRouter' }));
   }
 
   const models = new Map<string, LlmModelOption>();
@@ -137,7 +148,7 @@ export async function fetchOpenRouterModels(apiKey?: string): Promise<LlmModelOp
   }
 
   if (models.size === 0) {
-    throw new Error('OpenRouter did not return any compatible chat models');
+    throw new Error(tf('modelCatalogEmpty', { provider: 'OpenRouter' }));
   }
   return [...models.values()].sort((left, right) => left.name.localeCompare(right.name));
 }

@@ -218,12 +218,9 @@ lock remains follow-up work.
   - starts at a user-record boundary to preserve turn/tool sequences;
   - injects the existing compaction summary note when present.
 - The `recent_messages` setting is wired into the history provider (default 12).
-- Web UI Memory now exposes:
-  - Automatic compaction (persisted; see limitations);
-  - Input context target 8192/16384/32768;
-  - Recent messages 6/12/20;
-  - Summary budget 512/1024/2048.
-  Defaults are enabled / 16384 / 12 / 1024, RU/EN.
+- In Web UI 2.2, **Memory → Context Management** exposes the active recent
+  message setting (6, 12, or 20). Automatic compaction, the input token target
+  and the summary budget retain their NVS values and have no editing controls.
 - Existing memory data, profile, skills and automations were not changed.
 
 ## Not implemented
@@ -265,7 +262,9 @@ Firmware 3 340 704 B; frontend 215 433 B gzip.
   being appended.
 - `auto_compaction=false` continues to avoid any automatic compaction launch;
   physical byte/HTTP limits still apply.
-- Existing Context Management settings remain the same.
+- Memory mode and the recent message count are applied at boot. Profile,
+  identity, and soul editors use the existing file API. Long-term memory is
+  read-only in this view. A file write does not require a restart.
 
 Still not implemented: the true Context Budget Manager, automatic/incremental
 LLM summarization (`session_summary:<session>`), and summary diagnostics. These

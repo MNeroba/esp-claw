@@ -1,6 +1,7 @@
 import { createSignal, Show, type Component } from 'solid-js';
 
 import type { AppConfig, TelegramLanguage } from '../api/client';
+import { StaticConfigBlock } from '../components/ui/ConfigBlocks';
 import { Banner } from '../components/ui/Banner';
 import { SelectInput, TextInput } from '../components/ui/FormField';
 import { Switch } from '../components/ui/Switch';
@@ -10,6 +11,7 @@ import { RestartConfirmModal } from '../components/system/RestartConfirmModal';
 import { TabShell } from '../components/layout/TabShell';
 import { TelegramCommandMenu } from '../components/im/TelegramCommandMenu';
 import { t } from '../i18n';
+import { appConfig } from '../state/config';
 import { createConfigTab } from '../state/configTab';
 import { pushToast } from '../state/toast';
 
@@ -22,7 +24,6 @@ type ImForm = {
   tg_notifications: boolean;
   tg_quick_actions: boolean;
   tg_auto_register: boolean;
-  session_retention_days: string;
 };
 
 function isValidTelegramAdminUserId(value: string): boolean {
@@ -34,8 +35,7 @@ function telegramLanguage(value: string | undefined): TelegramLanguage {
   return value === 'ru' || value === 'en' ? value : 'auto';
 }
 
-/** Boolean settings are stored as "true"/"false" strings. An absent value means
- *  the firmware default, which is enabled for all three switches. */
+/** Older firmware may omit a field. In that case show its firmware default. */
 function telegramFlag(value: string | undefined, fallback: boolean): boolean {
   if (value === 'true') return true;
   if (value === 'false') return false;
@@ -55,7 +55,6 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
       tg_notifications: telegramFlag(config.tg_notifications, true),
       tg_quick_actions: telegramFlag(config.tg_quick_actions, false),
       tg_auto_register: telegramFlag(config.tg_auto_register, true),
-      session_retention_days: config.session_retention_days || '0',
     }),
     fromForm: (form) => ({
       tg_bot_token: form.tg_bot_token.trim(),
@@ -66,40 +65,38 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
       tg_notifications: form.tg_notifications ? 'true' : 'false',
       tg_quick_actions: form.tg_quick_actions ? 'true' : 'false',
       tg_auto_register: form.tg_auto_register ? 'true' : 'false',
-      session_retention_days: form.session_retention_days,
     }),
   });
-  const [validationError, setValidationError] = createSignal<string | null>(null);
+  const [showValidation, setShowValidation] = createSignal(false);
   const [confirmOpen, setConfirmOpen] = createSignal(false);
 
   const isConfigured = () =>
-    !!tab.form.tg_bot_token.trim() && isValidTelegramAdminUserId(tab.form.tg_admin_user_id.trim());
+    !!appConfig().tg_bot_token && isValidTelegramAdminUserId(appConfig().tg_admin_user_id ?? '');
 
-  const handleSave = async () => {
+  const validationError = () => {
+    if (!showValidation()) return null;
     const token = tab.form.tg_bot_token.trim();
     const adminId = tab.form.tg_admin_user_id.trim();
-    const message = token && !adminId
-      ? (t('tgAdminUserIdRequired') as string)
-      : adminId && !token
-        ? (t('tgBotTokenRequired') as string)
-        : adminId && !isValidTelegramAdminUserId(adminId)
-          ? (t('tgAdminUserIdInvalid') as string)
-          : null;
+    if (token && !adminId) return t('tgAdminUserIdRequired');
+    if (adminId && !token) return t('tgBotTokenRequired');
+    if (adminId && !isValidTelegramAdminUserId(adminId)) return t('tgAdminUserIdInvalid');
+    return null;
+  };
 
+  const handleSave = async () => {
+    setShowValidation(true);
+    const message = validationError();
     if (message) {
-      setValidationError(message);
       pushToast(message, 'error', 5000);
       return;
     }
-
-    setValidationError(null);
-    await tab.save();
-    setConfirmOpen(true);
+    setShowValidation(false);
+    if (await tab.save() && tab.restartRequired()) setConfirmOpen(true);
   };
 
   return (
     <TabShell>
-      <PageHeader title={t('navIm') as string} description={t('sectionIm') as string} />
+      <PageHeader title={t('navIm') as string} />
 
       <Show when={validationError() ?? tab.error()}>
         <div class="px-5 pt-4">
@@ -107,131 +104,92 @@ export const ImPage: Component<{ onRestartRequest: () => void }> = (props) => {
         </div>
       </Show>
 
-      <section class="px-5 py-5">
-        <div class="mb-4 flex items-center justify-between border-b border-[var(--color-border-subtle)] pb-3">
-          <h2 class="m-0 text-[0.95rem] font-semibold text-[var(--color-text-primary)]">Telegram</h2>
-          <span class={isConfigured() ? 'text-xs text-emerald-400' : 'text-xs text-[var(--color-text-muted)]'}>
-            {isConfigured() ? (t('imConfigured') as string) : (t('imNotConfigured') as string)}
-          </span>
-        </div>
-
-        <div class="grid gap-4 sm:grid-cols-2">
-          <TextInput
-            full
-            type="password"
-            label={t('tgBotToken')}
-            value={tab.form.tg_bot_token}
-            onInput={(event) => tab.setForm('tg_bot_token', event.currentTarget.value)}
-          />
-          <TextInput
-            full
-            type="text"
-            label={t('tgAdminUserId')}
-            placeholder="123456789"
-            value={tab.form.tg_admin_user_id}
-            onInput={(event) => tab.setForm('tg_admin_user_id', event.currentTarget.value)}
-          />
-        </div>
-        <p class="mt-3 max-w-2xl text-xs leading-relaxed text-[var(--color-text-muted)]">
-          {t('tgAdminUserIdHint')}
-        </p>
-        <div class="mt-5 border-t border-[var(--color-border-subtle)] pt-4">
+      <div class="divide-y divide-[var(--color-border-subtle)]">
+        <StaticConfigBlock title={t('tgConnectionTitle')}>
+          <div class="grid gap-4 pt-3 sm:grid-cols-2">
+            <TextInput
+              type="password"
+              label={t('tgBotToken')}
+              value={tab.form.tg_bot_token}
+              onInput={(event) => tab.setForm('tg_bot_token', event.currentTarget.value)}
+            />
+            <TextInput
+              inputmode="numeric"
+              label={t('tgAdminUserId')}
+              hint={t('tgAdminUserIdHint')}
+              value={tab.form.tg_admin_user_id}
+              onInput={(event) => tab.setForm('tg_admin_user_id', event.currentTarget.value)}
+            />
+          </div>
+          <Show when={!tab.loading()}>
+            <p class="mb-0 mt-3 text-xs text-[var(--color-text-muted)]">
+              {isConfigured() ? t('imConfigured') : t('imNotConfigured')}
+            </p>
+          </Show>
+        </StaticConfigBlock>
+        <StaticConfigBlock title={t('tgInterfaceTitle')}>
+          <div class="grid gap-4 pt-3 sm:grid-cols-2">
+            <SelectInput
+              label={t('tgLanguage')}
+              hint={t('tgLanguageHint')}
+              value={tab.form.tg_language}
+              onChange={(event) => tab.setForm('tg_language', telegramLanguage(event.currentTarget.value))}
+            >
+              <option value="auto">{t('tgLanguageAuto')}</option>
+              <option value="ru">{t('tgLanguageRu')}</option>
+              <option value="en">{t('tgLanguageEn')}</option>
+            </SelectInput>
+            <Switch
+              checked={tab.form.tg_quick_actions}
+              onChange={(checked) => tab.setForm('tg_quick_actions', checked)}
+              label={t('tgQuickActions')}
+              hint={t('tgQuickActionsHint')}
+            />
+            <Switch
+              checked={tab.form.tg_send_reasoning}
+              onChange={(checked) => tab.setForm('tg_send_reasoning', checked)}
+              label={t('tgSendReasoning')}
+              hint={t('tgSendReasoningHint')}
+            />
+            <Switch
+              checked={tab.form.tg_live_progress}
+              onChange={(checked) => tab.setForm('tg_live_progress', checked)}
+              label={t('tgLiveProgress')}
+              hint={t('tgLiveProgressHint')}
+            />
+          </div>
+        </StaticConfigBlock>
+        <StaticConfigBlock title={t('tgNotifications')}>
           <Switch
-            checked={tab.form.tg_send_reasoning}
-            onChange={(checked) => tab.setForm('tg_send_reasoning', checked)}
-            label={t('tgSendReasoning') as string}
-            hint={t('tgSendReasoningHint') as string}
-          />
-        </div>
-      </section>
-
-      <section class="border-t border-[var(--color-border-subtle)] px-5 py-5">
-        <div class="mb-4 border-b border-[var(--color-border-subtle)] pb-3">
-          <h2 class="m-0 text-[0.95rem] font-semibold text-[var(--color-text-primary)]">
-            {t('tgInterfaceTitle')}
-          </h2>
-          <p class="m-0 mt-1 max-w-2xl text-xs leading-relaxed text-[var(--color-text-muted)]">
-            {t('tgInterfaceHint')}
-          </p>
-        </div>
-
-        <div class="max-w-md">
-          <SelectInput
-            label={t('tgLanguage') as string}
-            hint={t('tgLanguageHint') as string}
-            value={tab.form.tg_language}
-            onChange={(event) =>
-              tab.setForm('tg_language', telegramLanguage(event.currentTarget.value))
-            }
-          >
-            <option value="auto">{t('tgLanguageAuto')}</option>
-            <option value="ru">{t('tgLanguageRu')}</option>
-            <option value="en">{t('tgLanguageEn')}</option>
-          </SelectInput>
-        </div>
-
-        <div class="mt-5 grid gap-x-6 gap-y-4 sm:grid-cols-2">
-          <Switch
-            checked={tab.form.tg_live_progress}
-            onChange={(checked) => tab.setForm('tg_live_progress', checked)}
-            label={t('tgLiveProgress') as string}
-            hint={t('tgLiveProgressHint') as string}
-          />
-          <Switch
+            class="pt-3"
             checked={tab.form.tg_notifications}
             onChange={(checked) => tab.setForm('tg_notifications', checked)}
-            label={t('tgNotifications') as string}
-            hint={t('tgNotificationsHint') as string}
+            label={t('tgReminders')}
+            hint={t('tgNotificationsHint')}
           />
+        </StaticConfigBlock>
+        <StaticConfigBlock title={t('tgCommandsTitle')}>
           <Switch
-            checked={tab.form.tg_quick_actions}
-            onChange={(checked) => tab.setForm('tg_quick_actions', checked)}
-            label={t('tgQuickActions') as string}
-            hint={t('tgQuickActionsHint') as string}
-          />
-          <Switch
+            class="pt-3"
             checked={tab.form.tg_auto_register}
             onChange={(checked) => tab.setForm('tg_auto_register', checked)}
-            label={t('tgAutoRegister') as string}
-            hint={t('tgAutoRegisterHint') as string}
+            label={t('tgAutoRegister')}
+            hint={t('tgAutoRegisterHint')}
           />
-          <SelectInput
-            label={t('sessionRetention') as string}
-            value={tab.form.session_retention_days}
-            onChange={(event) => tab.setForm('session_retention_days', event.currentTarget.value)}
-          >
-            <option value="0">{t('sessionRetentionNever') as string}</option>
-            <option value="7">7 {t('sessionRetentionDays') as string}</option>
-            <option value="14">14 {t('sessionRetentionDays') as string}</option>
-            <option value="30">30 {t('sessionRetentionDays') as string}</option>
-            <option value="90">90 {t('sessionRetentionDays') as string}</option>
-          </SelectInput>
-        </div>
-
-        <div class="mt-5 border-t border-[var(--color-border-subtle)] pt-4">
-          <div class="flex flex-wrap items-center gap-2">
-            <Switch checked={false} disabled label={t('tgStreaming') as string} />
-            <span class="inline-flex items-center rounded-full border border-[var(--color-border-subtle)] bg-white/[0.03] px-2 py-0.5 text-[0.7rem] text-[var(--color-text-muted)]">
-              {t('tgStreamingUnavailable')}
-            </span>
-          </div>
-          <p class="m-0 mt-2 max-w-2xl text-xs leading-relaxed text-[var(--color-text-muted)]">
-            {t('tgStreamingNote')}
-          </p>
-        </div>
-      </section>
-
-      <TelegramCommandMenu />
+          <TelegramCommandMenu />
+        </StaticConfigBlock>
+      </div>
 
       <SavePanel
         dirty={tab.dirty()}
+        loading={tab.loading()}
         saving={tab.saving()}
-        onSave={() => handleSave().catch((error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error);
-          setValidationError(message);
-        })}
-        onDiscard={tab.discard}
-        note={t('restartHint') as string}
+        onSave={() => void handleSave().catch(() => undefined)}
+        onDiscard={() => {
+          setShowValidation(false);
+          tab.discard();
+        }}
+        restartRequired={tab.restartRequired()}
       />
       <RestartConfirmModal
         open={confirmOpen()}

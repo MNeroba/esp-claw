@@ -12,7 +12,9 @@ import {
   Show,
   createEffect,
   createSignal,
+  on,
   onCleanup,
+  useContext,
   onMount,
   type Component,
 } from 'solid-js';
@@ -29,6 +31,7 @@ import {
   type WebImSession,
 } from '../api/client';
 import { createWebChat } from '../state/webim';
+import { RouteActiveContext, useDirtyTracker } from '../state/dirty';
 import { t, tf } from '../i18n';
 import {
   automationDraftActionErrorText,
@@ -78,7 +81,8 @@ function sourceLabel(source: string): string {
 }
 
 export const WebImPage: Component = () => {
-  const chat = createWebChat();
+  const routeActive = useContext(RouteActiveContext);
+  const chat = createWebChat(routeActive);
   const [sidebar, setSidebar] = createSignal(true);
   const [search, setSearch] = createSignal('');
   const [sourceFilter, setSourceFilter] = createSignal<SessionFilter>('all');
@@ -102,9 +106,9 @@ export const WebImPage: Component = () => {
   const [modelError, setModelError] = createSignal('');
   const [cancelNotice, setCancelNotice] = createSignal('');
   const [now, setNow] = createSignal(Date.now());
-  let draftTimer: number | undefined;
-  let progressTimer: number | undefined;
-  let clockTimer: number | undefined;
+  useDirtyTracker('webim', () => uploading() || Object.values(chat.threads).some(thread =>
+    thread.draft.length > 0 || thread.files.length > 0 || thread.pending?.state === 'sending'));
+
   let draftBusy = false;
   let draftRefreshPending = false;
   let draftDisposed = false;
@@ -138,7 +142,7 @@ export const WebImPage: Component = () => {
     const started = chat.thread().runStartedAt;
     return started > 0 ? Math.max(0, now() - started) : 0;
   };
-  const currentModel = () => appStatus()?.llm?.model || appConfig().llm_model || '';
+  const currentModel = () => appStatus()?.agent?.model || '';
   const provider = () => appStatus()?.llm?.provider || '—';
   const reasoning = () => appConfig().llm_reasoning_effort || '—';
   const savedModel = () => appConfig().llm_model || '';
@@ -216,6 +220,7 @@ export const WebImPage: Component = () => {
   const uploadMany = async (files: File[]) => {
     if (uploading() || busy()) return;
     setActionError('');
+    const id = chat.active();
     const current = chat.thread().files.length;
     if (current + files.length > MAX_IMAGES) {
       setActionError(tf('chatAttachmentLimit', { max: MAX_IMAGES }));
@@ -235,7 +240,6 @@ export const WebImPage: Component = () => {
     };
     try {
       await createFolder('/inbox/webim', { recursive: true });
-      const id = chat.active();
       const meta: Record<string, AttachmentMeta> = { ...attachmentMeta() };
       for (const [index, file] of files.entries()) {
         if (!file.type.startsWith('image/')) {
@@ -313,6 +317,7 @@ export const WebImPage: Component = () => {
   const stop = async () => {
     if (chat.thread().cancelling) return;
     const ok = await chat.cancel();
+    if (draftDisposed || !routeActive()) return;
     if (ok) {
       setCancelNotice(t('chatStopped') as string);
       window.setTimeout(() => setCancelNotice(''), 4000);
@@ -360,7 +365,7 @@ export const WebImPage: Component = () => {
   };
 
   const loadDrafts = async () => {
-    if (draftDisposed) return;
+    if (draftDisposed || !routeActive()) return;
     if (draftBusy) {
       draftRefreshPending = true;
       return;
@@ -373,7 +378,7 @@ export const WebImPage: Component = () => {
     draftBusy = true;
     try {
       const items = await fetchAutomationDrafts(session);
-      if (draftDisposed || chat.active() !== session) return;
+      if (draftDisposed || !routeActive() || chat.active() !== session) return;
       setDrafts((prev) => {
         const byId = new Map(prev.map((draft) => [draft.id, draft]));
         const next = items.map((item) => byId.get(item.id) ?? item);
@@ -454,9 +459,9 @@ export const WebImPage: Component = () => {
     try {
       await ensureConfigGroups(['llm']);
       await saveConfig({ llm_model: value });
-      await reloadStatus();
       setModelOpen(false);
-      pushToast(t('chatModelSavedRestart') as string, 'success', 5000);
+      pushToast(t('saveSuccess'), 'success', 5000);
+      void reloadStatus().catch(() => undefined);
     } catch (e) {
       setModelError((e as Error).message);
     } finally {
@@ -468,14 +473,25 @@ export const WebImPage: Component = () => {
     if (window.innerWidth < 768) setSidebar(false);
     void chat.start();
     void ensureConfigGroups(['llm']).catch(() => undefined);
-    void loadDrafts();
-    draftTimer = window.setInterval(() => {
+    void loadMarkdownRuntime().catch(() => undefined);
+    onCleanup(() => {
+      draftDisposed = true;
+      if (draftResultTimer !== undefined) window.clearTimeout(draftResultTimer);
+    });
+  });
+
+  createEffect(on(routeActive, visible => {
+    if (!visible) {
+      setMenu('');
+      return;
+    }
+    const draftTimer = window.setInterval(() => {
       if (!document.hidden) void loadDrafts();
     }, DRAFT_POLL_MS);
-    progressTimer = window.setInterval(() => {
+    const progressTimer = window.setInterval(() => {
       if (!document.hidden && running()) void chat.refreshProgress();
     }, PROGRESS_POLL_MS);
-    clockTimer = window.setInterval(() => {
+    const clockTimer = window.setInterval(() => {
       if (!document.hidden && busy()) setNow(Date.now());
     }, 1000);
     const onVisibility = () => {
@@ -486,15 +502,12 @@ export const WebImPage: Component = () => {
     };
     document.addEventListener('visibilitychange', onVisibility);
     onCleanup(() => {
-      draftDisposed = true;
-      if (draftTimer !== undefined) window.clearInterval(draftTimer);
-      if (progressTimer !== undefined) window.clearInterval(progressTimer);
-      if (clockTimer !== undefined) window.clearInterval(clockTimer);
-      if (draftResultTimer !== undefined) window.clearTimeout(draftResultTimer);
+      window.clearInterval(draftTimer);
+      window.clearInterval(progressTimer);
+      window.clearInterval(clockTimer);
       document.removeEventListener('visibilitychange', onVisibility);
     });
-    void loadMarkdownRuntime().catch(() => undefined);
-  });
+  }));
 
   // Drafts are owned by the current session; switching conversations must not
   // show a card that belongs to another request.
@@ -521,6 +534,7 @@ export const WebImPage: Component = () => {
   });
 
   createEffect(() => {
+    if (!routeActive()) return;
     for (const draft of drafts()) {
       if (previewed.has(draft.id) || previewBusy.has(draft.id)) continue;
       previewBusy.add(draft.id);
@@ -772,7 +786,7 @@ export const WebImPage: Component = () => {
               title={modelLocked() ? (t('chatModelBusy') as string) : undefined}
               onClick={openModelMenu}
             >
-              <span class="truncate font-mono">{currentModel() || '—'}</span>
+              <span class="truncate font-mono">{currentModel() || savedModel() || '—'}</span>
             </button>
             <Show when={modelOpen()}>
               <div
@@ -796,9 +810,6 @@ export const WebImPage: Component = () => {
                   <div class="text-[var(--color-text-muted)]">{t('chatModelSaved')}</div>
                   <div class="truncate font-mono text-[var(--color-text-secondary)]">{savedModel() || '—'}</div>
                 </div>
-                <p class="m-0 mt-1 text-[0.66rem] leading-snug text-[var(--color-orange)]">
-                  {t('chatModelSavedRestart')}
-                </p>
                 <input
                   class="mt-2 w-full py-1.5 text-[0.78rem]"
                   aria-label={t('topbarModel') as string}

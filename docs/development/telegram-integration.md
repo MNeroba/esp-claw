@@ -122,8 +122,16 @@ localized notice if invoked directly.
   registers `ru`, `en`, and a default scope so both behaviours are covered.
 * Settings changed from Telegram are persisted through a hook into the
   application config; no flash write happens per message.
-* The **Notifications** switch gates scheduled reminders (`/remind` explains how
-  to re-enable them); the **Live progress** switch removes the progress message.
+* Under **Settings → Telegram → Notifications**, **Allow reminders** controls
+  whether the administrator may create a reminder with `/remind`. **Interface**
+  contains the language, intermediate agent messages, live progress and quick
+  actions. **Command Menu** contains registration settings and its current status.
+* **Agent → Memory → Session Management** sets the age for deleting idle
+  Telegram, Web Chat and local sessions. The Telegram gateway checks once per
+  day when the device clock is valid. It uses the last message timestamp and
+  skips pinned sessions, the current Telegram session and automation sessions.
+  The original `im.session_retention_days` setting accepts 0 (off), 7, 14,
+  30 or 90 days. Settings saved from either web page take effect after restart.
 
 ## Command menu registration
 

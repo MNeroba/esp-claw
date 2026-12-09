@@ -1,4 +1,4 @@
-import { createSignal, onCleanup } from 'solid-js';
+import { createEffect, createSignal, on, onCleanup } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { cancelWebimRequest, createWebimSession, deleteWebimSession, fetchWebimHistory, fetchWebimProgress, fetchWebimSession, fetchWebimSessions, renameWebimSession, setWebimSessionPinned, sendWebimMessage, webimWebSocketUrl, type WebImMessage, type WebImProgress, type WebImSession } from '../api/client';
 import { t } from '../i18n';
@@ -24,7 +24,7 @@ function webimSendError(error: unknown): string {
   }
 }
 
-export function createWebChat() {
+export function createWebChat(routeActive: () => boolean) {
   const [sessions, setSessions] = createSignal<WebImSession[]>([]);
   const [active, setActive] = createSignal('');
   const [source, setSource] = createSignal('all');
@@ -34,6 +34,7 @@ export function createWebChat() {
   const [threads, setThreads] = createStore<Record<string, Thread>>({ '': emptyThread() });
   let cursor = 0, boot = '', disposed = false, refreshing = false, creating = false;
   let listGeneration = 0;
+  let selectionRevision = 0;
   let socket: WebSocket | undefined;
   const generations = new Map<string, number>();
   const thread = (): Thread => threads[active()] ?? threads['']!;
@@ -63,6 +64,7 @@ export function createWebChat() {
     boot = next;
   };
   const list = async (append = false) => {
+    if (!routeActive() || disposed) return;
     const generation = ++listGeneration;
     const page = await fetchWebimSessions(source(), append ? cursor : 0);
     if (disposed || generation !== listGeneration) return;
@@ -76,7 +78,7 @@ export function createWebChat() {
     setOnline(true); setError('');
   };
   const load = async (id: string, older = false) => {
-    if (!id || disposed) return;
+    if (!id || disposed || !routeActive()) return;
     ensure(id);
     if (threads[id]!.loading) return;
     const generation = (generations.get(id) ?? 0) + 1;
@@ -114,6 +116,7 @@ export function createWebChat() {
     }
   };
   const select = async (id: string) => {
+    ++selectionRevision;
     ensure(id); setActive(id); remember(id);
     if (!threads[id]!.draft) {
       const saved = savedDraft(id);
@@ -121,9 +124,9 @@ export function createWebChat() {
     }
     await load(id);
   };
-  const fresh = () => { setActive(''); remember(''); };
+  const fresh = () => { ++selectionRevision; setActive(''); remember(''); };
   const refresh = async () => {
-    if (refreshing || disposed) return;
+    if (refreshing || disposed || !routeActive()) return;
     refreshing = true;
     try { await list(); await load(active()); }
     catch (e) { if (!disposed) { setOnline(false); setError((e as Error).message); } }
@@ -173,27 +176,37 @@ export function createWebChat() {
     await deleteWebimSession(id);
     if (disposed) return;
     generations.set(id, (generations.get(id) ?? 0) + 1);
+    rememberDraft(id, '');
+    setThreads(id, emptyThread());
     setSessions(prev => prev.filter(s => s.session !== id));
     if (active() === id) await select(sessions()[0]?.session ?? '');
     await list();
   };
   const connect = () => {
-    if (disposed || (socket && socket.readyState < WebSocket.CLOSING)) return;
+    if (disposed || !routeActive() || (socket && socket.readyState < WebSocket.CLOSING)) return;
     socket = new WebSocket(webimWebSocketUrl());
     socket.onopen = () => { socket?.send(JSON.stringify({ type: 'subscribe', scope: 'webim' })); void refresh(); };
     socket.onmessage = () => void refresh();
     socket.onerror = () => socket?.close();
   };
   const start = async () => {
+    const revision = selectionRevision;
+    const canRestore = () => !disposed && routeActive() && revision === selectionRevision &&
+      !threads['']!.draft && !threads['']!.files.length;
     try {
       await list();
+      if (!canRestore()) return;
       let saved = '';
       try { saved = localStorage.getItem(STORAGE_KEY) ?? ''; } catch { /* Optional preference. */ }
       if (saved && !sessions().some(s => s.session === saved)) {
-        try { const found = await fetchWebimSession(saved); setSessions(prev => [...prev, found]); }
+        try {
+          const found = await fetchWebimSession(saved);
+          if (!canRestore()) return;
+          setSessions(prev => [...prev, found]);
+        }
         catch { saved = ''; }
       }
-      await select(saved || sessions()[0]?.session || '');
+      if (canRestore()) await select(saved || sessions()[0]?.session || '');
       connect();
     } catch (e) { setError((e as Error).message); setOnline(false); }
   };
@@ -221,7 +234,7 @@ export function createWebChat() {
   };
   const runningBlocked = () => thread().run !== 'idle' || thread().pending?.state === 'sending';
   const refreshProgress = async () => {
-    if (disposed) return;
+    if (disposed || !routeActive()) return;
     const id = active();
     const current = thread();
     if (!id || current.run !== 'running' || current.cancelling) {
@@ -250,7 +263,7 @@ export function createWebChat() {
       return false;
     }
     const deadline = Date.now() + 15000;
-    while (!disposed && Date.now() < deadline) {
+    while (!disposed && routeActive() && Date.now() < deadline) {
       await load(id);
       if (threads[id]?.run === 'idle') return true;
       await sleep(400);
@@ -259,10 +272,26 @@ export function createWebChat() {
     return false;
   };
 
-  const timer = setInterval(() => { connect(); void refresh(); }, 4000);
-  const focus = () => void refresh();
-  window.addEventListener('focus', focus);
-  onCleanup(() => { disposed = true; clearInterval(timer); window.removeEventListener('focus', focus); socket?.close(); });
+  createEffect(on(routeActive, (visible, wasVisible) => {
+    if (!visible) return;
+    if (wasVisible === false) {
+      connect();
+      void refresh();
+    }
+    const timer = setInterval(() => { connect(); void refresh(); }, 4000);
+    const focus = () => void refresh();
+    window.addEventListener('focus', focus);
+    onCleanup(() => {
+      clearInterval(timer);
+      window.removeEventListener('focus', focus);
+      if (socket) {
+        socket.onopen = socket.onmessage = socket.onerror = null;
+        socket.close();
+        socket = undefined;
+      }
+    });
+  }));
+  onCleanup(() => { disposed = true; });
   return { sessions, active, source, more, online, error, thread, session, threads, start, select, fresh, send, replay, cancel, refreshProgress, rename, pin, remove, load, refresh,
     loadMore: () => list(true),
     filter: async (value: string) => { setSource(value); await list(); },

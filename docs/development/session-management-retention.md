@@ -51,7 +51,7 @@ titles change.
 ## Retention
 
 `session_retention_days`: 0 (default, never), 7, 14, 30, 90. It is persisted in
-NVS and exposed in the Web UI IM settings.
+NVS and exposed under Agent → Memory → Session Management in the Web UI.
 
 Retention candidates come from `claw_session_mgr_catalog_list_retention()` and
 must have a valid `last_message_at` older than the cutoff. Before deletion the

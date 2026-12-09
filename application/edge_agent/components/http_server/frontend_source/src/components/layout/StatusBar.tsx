@@ -131,7 +131,7 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
   return (
     <header class="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-[var(--color-border-subtle)] bg-[rgba(10,11,14,0.88)] px-3 backdrop-blur-md sm:gap-3 sm:px-4">
       {props.leadingSlot}
-      <a href="/" class="flex shrink-0 items-center text-[var(--color-text-primary)] no-underline" aria-label="ESP-Claw">
+      <a href="#webim" class="flex shrink-0 items-center text-[var(--color-text-primary)] no-underline" aria-label="ESP-Claw">
         <Logo class="h-auto w-[4.4rem] sm:w-[5.4rem]" />
       </a>
 

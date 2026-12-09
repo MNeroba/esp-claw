@@ -1,6 +1,8 @@
 import { batch, createSignal } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import {
+  GROUP_FIELDS,
+  SECRET_CONFIG_FIELDS,
   fetchCapabilities,
   fetchConfigGroups,
   fetchLuaModules,
@@ -14,6 +16,7 @@ import {
 } from '../api/client';
 
 import { t } from '../i18n';
+import type { TabId } from './dirty';
 import { pushToast } from './toast';
 
 /* ── Runtime status ─────────────────────────────────────────────────── */
@@ -67,6 +70,7 @@ export function applyStatusSnapshot(next: StatusInfo): boolean {
   if (isOlderSnapshot(next, previous)) return false;
   const restarted = previous !== null && (previous.boot_id ?? '') !== (next.boot_id ?? '');
   batch(() => {
+    if (!previous || restarted) restoreRestartFields(next.boot_id);
     setStatus(next);
     setConnected(true);
     if (restarted) invalidateConfig();
@@ -110,6 +114,8 @@ export function reloadStatus(signal?: AbortSignal): Promise<StatusInfo> {
 export function invalidateConfig() {
   batch(() => {
     pending.clear();
+    failedGroups.clear();
+    fieldWrites.clear();
     setConfigStore(reconcile({}));
     setLoadedGroups(new Set<ConfigGroup>());
     setConfigError(false);
@@ -146,6 +152,66 @@ const [configStore, setConfigStore] = createStore<Partial<AppConfig>>({});
 const [loadedGroups, setLoadedGroups] = createSignal(new Set<ConfigGroup>());
 const pending = new Map<ConfigGroup, Promise<void>>();
 
+const failedGroups = new Set<ConfigGroup>();
+const fieldWrites = new Map<keyof AppConfig, number>();
+
+// Save acknowledges persistence. Boot-initialised consumers keep their old
+// values. Remember original non-secret fields in memory so saving the original
+// value again clears the warning. Only field names and boot ID survive reload.
+const RESTART_KEY = 'esp-claw-pending-restart';
+type ConfigKey = keyof AppConfig;
+const [restartFields, setRestartFields] = createSignal(new Map<ConfigKey, string | undefined>());
+
+function restoreRestartFields(bootId?: string | null) {
+  const fields = new Map<ConfigKey, string | undefined>();
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(RESTART_KEY) ?? 'null');
+    if (bootId && saved?.bootId === bootId && Array.isArray(saved.fields)) {
+      for (const key of saved.fields) if (restartTab(key)) fields.set(key, undefined);
+    } else sessionStorage.removeItem(RESTART_KEY);
+  } catch { /* Storage is optional. */ }
+  setRestartFields(fields);
+}
+
+export function restartRequiredFor(tab: TabId) {
+  return [...restartFields().keys()].some(key => restartTab(key) === tab);
+}
+
+function restartTab(key: keyof AppConfig): TabId | undefined {
+  if (key === 'image_quality' || key === 'llm_default_image_max_bytes') return 'llm'; // Telegram reads these on boot.
+  if (key === 'session_retention_days') return 'memory';
+  const pages = { wifi: 'basic', time: 'system', im: 'im', memory: 'memory',
+    search: 'webreq', capabilities: 'capabilities', skills: 'skills' } as const;
+  for (const group of Object.keys(pages) as (keyof typeof pages)[]) {
+    if (GROUP_FIELDS[group].includes(key)) return pages[group];
+  }
+}
+
+function recordWrite(patch: Partial<AppConfig>) {
+  const fields = new Map(restartFields());
+  for (const key of Object.keys(patch) as ConfigKey[]) {
+    fieldWrites.set(key, (fieldWrites.get(key) ?? 0) + 1);
+    const previous = configStore[key];
+    if (!restartTab(key) || previous === patch[key]) continue;
+    if (!fields.has(key)) {
+      fields.set(key, previous && SECRET_CONFIG_FIELDS.includes(key) ? undefined : previous);
+    } else if (fields.get(key) === patch[key]) {
+      fields.delete(key);
+    }
+  }
+  setRestartFields(fields);
+  const bootId = status()?.boot_id;
+  if (bootId) {
+    try { sessionStorage.setItem(RESTART_KEY, JSON.stringify({ bootId, fields: [...fields.keys()] })); }
+    catch { /* Storage is optional. */ }
+  }
+}
+
+export async function retryConfigSync() {
+  await reloadStatus();
+  await reloadConfigGroups([...failedGroups]);
+}
+
 export const appConfig = () => configStore;
 
 export function isGroupLoaded(group: ConfigGroup) {
@@ -176,15 +242,24 @@ export async function ensureConfigGroups(groups: ConfigGroup[]): Promise<void> {
 export async function reloadConfigGroups(groups: ConfigGroup[]): Promise<void> {
   if (groups.length === 0) return;
   const version = generation();
+  const writesAtStart = new Map(fieldWrites);
   let data: Partial<AppConfig>;
   try {
     data = await fetchConfigGroups(groups);
   } catch (err) {
-    if (version === generation()) setConfigError(true);
+    if (version === generation()) {
+      groups.forEach((group) => failedGroups.add(group));
+      setConfigError(true);
+    }
     throw err;
   }
   if (version !== generation()) throw new Error(t('deviceRestarted'));
-  setConfigStore(data as Partial<AppConfig>);
+  for (const key of Object.keys(data) as (keyof AppConfig)[]) {
+    if (writesAtStart.get(key) !== fieldWrites.get(key)) delete data[key];
+  }
+  groups.forEach((group) => failedGroups.delete(group));
+  setConfigError(failedGroups.size > 0);
+  setConfigStore(data);
   setLoadedGroups((prev) => {
     const next = new Set(prev);
     groups.forEach((group) => next.add(group));
@@ -198,6 +273,9 @@ export async function saveConfig(patch: Partial<AppConfig>) {
   if (version !== generation() || configError()) throw new Error(t('configSyncFailed'));
   const result = await saveConfigPatch(patch);
   if (version !== generation()) throw new Error(t('deviceRestarted'));
-  setConfigStore(patch);
+  batch(() => {
+    recordWrite(patch);
+    setConfigStore(patch);
+  });
   return result;
 }

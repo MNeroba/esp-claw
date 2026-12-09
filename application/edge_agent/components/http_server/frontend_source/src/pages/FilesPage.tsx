@@ -106,7 +106,7 @@ const initialEditor: EditorState = {
   readOnly: true,
 };
 
-export const FilesPage: Component = () => {
+export const FilesPage: Component<{ active: boolean }> = (props) => {
   const [currentPath, setCurrentPath] = createSignal('/');
   const [entries, setEntries] = createSignal<FileEntry[]>([]);
   const [invalidCount, setInvalidCount] = createSignal(0);
@@ -154,7 +154,8 @@ export const FilesPage: Component = () => {
   };
 
   createEffect(() => {
-    markDirty('files', dirtyEditor());
+    markDirty('files', dirtyEditor() || !!newFolderName() || !!uploadPath() ||
+      chosenFile() !== null || folderUploadItems().length > 0);
   });
   onCleanup(() => markDirty('files', false));
   onCleanup(() => folderDownload()?.controller.abort());
@@ -437,7 +438,9 @@ export const FilesPage: Component = () => {
     }
   };
 
+  let editorRequest = 0;
   const openEditor = async (entry: FileEntry) => {
+    const request = ++editorRequest;
     setEditor({
       ...initialEditor,
       open: true,
@@ -447,6 +450,7 @@ export const FilesPage: Component = () => {
     });
     try {
       const { content } = await fetchFileContent(entry.path);
+      if (request !== editorRequest) return;
       setEditor((prev) => ({
         ...prev,
         content,
@@ -454,6 +458,7 @@ export const FilesPage: Component = () => {
         loading: false,
       }));
     } catch (err) {
+      if (request !== editorRequest) return;
       setEditor((prev) => ({
         ...prev,
         error: (err as Error).message,
@@ -540,9 +545,11 @@ export const FilesPage: Component = () => {
       });
       if (!ok) return;
     }
+    const request = ++editorRequest;
     setEditor({ ...state, loading: true, error: null });
     try {
       const { content } = await fetchFileContent(state.path);
+      if (request !== editorRequest) return;
       setEditor((prev) => ({
         ...prev,
         content,
@@ -550,7 +557,7 @@ export const FilesPage: Component = () => {
         loading: false,
       }));
     } catch (err) {
-      setEditor((prev) => ({ ...prev, error: (err as Error).message, loading: false }));
+      if (request === editorRequest) setEditor((prev) => ({ ...prev, error: (err as Error).message, loading: false }));
     }
   };
 
@@ -562,14 +569,16 @@ export const FilesPage: Component = () => {
       pushToast(t('fileDevModeRequired') as string, 'error');
       return;
     }
+    const request = ++editorRequest;
     setEditor({ ...state, saving: true, error: null });
     try {
       await saveFileContent(state.path, state.content);
-      setEditor((prev) => ({ ...prev, baseline: prev.content, saving: false }));
+      if (request !== editorRequest) return;
+      setEditor((prev) => ({ ...prev, baseline: state.content, saving: false }));
       pushToast(t('fileEditorSaved') as string, 'success');
       await loadList();
     } catch (err) {
-      setEditor((prev) => ({ ...prev, saving: false, error: (err as Error).message }));
+      if (request === editorRequest) setEditor((prev) => ({ ...prev, saving: false, error: (err as Error).message }));
     }
   };
 
@@ -584,6 +593,7 @@ export const FilesPage: Component = () => {
       });
       if (!ok) return;
     }
+    ++editorRequest;
     setEditor(initialEditor);
   };
 
@@ -951,7 +961,7 @@ export const FilesPage: Component = () => {
         onReload={() => void reloadEditor()}
         onSave={saveEditor}
       />
-      <FolderDownloadPopup state={folderDownload} onCancel={cancelFolderDownload} />
+      <Show when={props.active}><FolderDownloadPopup state={folderDownload} onCancel={cancelFolderDownload} /></Show>
     </TabShell>
   );
 };
@@ -1036,7 +1046,7 @@ const FileEditorModal: Component<{
             size="sm"
             variant="secondary"
             onClick={props.onReload}
-            disabled={props.state().loading}
+            disabled={props.state().loading || props.state().saving}
           >
             {t('fileEditorRefresh')}
           </Button>
@@ -1045,7 +1055,7 @@ const FileEditorModal: Component<{
               size="sm"
               variant="primary"
               onClick={props.onSave}
-              disabled={props.state().saving || props.writeBusy}
+              disabled={props.state().loading || props.state().saving || props.writeBusy}
             >
               {props.state().saving ? '…' : t('fileEditorSave')}
             </Button>
@@ -1059,7 +1069,7 @@ const FileEditorModal: Component<{
         </Show>
         <textarea
           spellcheck={false}
-          readonly={props.state().readOnly}
+          readonly={props.state().readOnly || props.state().loading}
           class="w-full min-h-[420px] rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-input)] p-4 text-[0.88rem] leading-6 font-mono text-[var(--color-text-primary)] focus:outline-none focus:border-[rgba(232,54,45,0.4)]"
           value={props.state().content}
           onInput={(event) => props.onContentChange(event.currentTarget.value)}

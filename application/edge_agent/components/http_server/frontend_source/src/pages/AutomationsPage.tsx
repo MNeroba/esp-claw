@@ -4,7 +4,7 @@ import {
   For,
   on,
   onCleanup,
-  onMount,
+
   Show,
   type Component,
 } from 'solid-js';
@@ -52,7 +52,7 @@ const TABS: TabDefinition[] = [
 
 type HistoryFocus = { automationId: string | null; nonce: number };
 
-export const AutomationsPage: Component = () => {
+export const AutomationsPage: Component<{ active: boolean }> = (props) => {
   const [activeTab, setActiveTab] = createSignal<SectionTab>('tasks');
   const [summary, setSummary] = createSignal<AutomationSummary | null>(null);
   const [summaryError, setSummaryError] = createSignal<string | null>(null);
@@ -118,12 +118,13 @@ export const AutomationsPage: Component = () => {
 
   const schedulePoll = () => {
     if (pollTimer !== null) window.clearTimeout(pollTimer);
+    if (!props.active || !mounted) return;
     const active =
       (summary()?.running ?? 0) > 0 ||
       (summary()?.queued ?? 0) > 0 ||
       (runtime()?.queue_depth ?? 0) > 0;
     pollTimer = window.setTimeout(async () => {
-      if (!document.hidden) await refreshAll();
+      if (props.active && !document.hidden) await refreshAll();
       if (mounted) schedulePoll();
     }, active ? ACTIVE_POLL_MS : IDLE_POLL_MS);
   };
@@ -228,16 +229,20 @@ export const AutomationsPage: Component = () => {
 
   const stale = () => (tasksError() !== null || summaryError() !== null) && tasks().length > 0;
 
-  onMount(() => {
-    void refreshAll({ initial: true }).then(() => schedulePoll());
+  createEffect(on(() => props.active, (active) => {
+    if (!active) return;
+    void refreshAll({ initial: tasks().length === 0 }).then(() => schedulePoll());
     const onVisibility = () => {
       if (document.hidden) return;
       void refreshAll();
       schedulePoll();
     };
     document.addEventListener('visibilitychange', onVisibility);
-    onCleanup(() => document.removeEventListener('visibilitychange', onVisibility));
-  });
+    onCleanup(() => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+    });
+  }));
 
   onCleanup(() => {
     mounted = false;

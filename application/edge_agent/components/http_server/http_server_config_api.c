@@ -181,8 +181,9 @@ static bool is_boolean_string(const char *value)
 
 static bool is_reasoning_effort(const char *value)
 {
+    /* Empty selects the backend default, including models without an effort list. */
     return value &&
-           (strcmp(value, "none") == 0 ||
+           (value[0] == '\0' || strcmp(value, "none") == 0 ||
             strcmp(value, "minimal") == 0 ||
             strcmp(value, "low") == 0 ||
             strcmp(value, "medium") == 0 ||
@@ -504,7 +505,7 @@ static esp_err_t config_post_handler(httpd_req_t *req)
             free(config);
             return httpd_resp_send_err(req,
                                        HTTPD_400_BAD_REQUEST,
-                                       "llm_reasoning_effort must be none/minimal/low/medium/high/xhigh/max");
+                                       "llm_reasoning_effort must be empty or none/minimal/low/medium/high/xhigh/max");
         }
         strlcpy(field_mutable(config, field), item->valuestring, field->size);
         wifi_changed = wifi_changed || strcmp(field->group, "wifi") == 0;

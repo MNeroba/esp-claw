@@ -1,8 +1,9 @@
-import { createEffect, createSignal, onCleanup } from 'solid-js';
+import { createContext, createEffect, createSignal, onCleanup } from 'solid-js';
 import { t } from '../i18n';
 import { requestConfirm } from './confirm';
 
 export type TabId =
+  | 'system'
   | 'status'
   | 'basic'
   | 'llm'
@@ -18,6 +19,7 @@ export type TabId =
 
 const [dirtyTabs, setDirtyTabs] = createSignal<Record<TabId, boolean>>({
   status: false,
+  system: false,
   basic: false,
   llm: false,
   im: false,
@@ -65,11 +67,24 @@ export function installUnsavedGuard() {
   });
 }
 
-export async function confirmTabSwitch() {
+// Portalled dialogs follow their owning page when a dirty form is kept mounted.
+export const RouteActiveContext = createContext<() => boolean>(() => true);
+
+export async function confirmTabSwitch(source?: TabId) {
+  if (source ? !isDirty(source) : !anyDirty()) return true;
+  return requestConfirm({
+    title: t('unsavedTitle'),
+    message: t('unsavedKeepDraft'),
+    confirmLabel: t('unsavedContinue'),
+    cancelLabel: t('unsavedStay'),
+  });
+}
+
+export async function confirmDiscardDrafts() {
   if (!anyDirty()) return true;
   return requestConfirm({
     title: t('unsavedTitle') as string,
-    message: t('unsavedConfirmLeave') as string,
+    message: t('discardAllDrafts') as string,
     confirmLabel: t('unsavedDiscard') as string,
     cancelLabel: t('unsavedStay') as string,
     tone: 'danger',

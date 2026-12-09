@@ -41,6 +41,19 @@ or
   - Default port is **80**; if default port or mDNS domain is changed, use the updated port/domain.
 </Aside>
 
+## Navigation
+
+| Group | Pages |
+| --- | --- |
+| Agent | Chat, Automations, Memory, Skills |
+| Device | Status, Storage & Files |
+| Settings | Network, AI Models, Telegram, Internet & Search, System, Developer |
+
+Developer contains Capability Groups and Lua Modules. Agent → Skills opens the user-facing skill catalog.
+The console remembers the last page, language and sidebar preferences. Existing bookmarks such as `#basic`, `#llm`, `#im`, `#skills` (Lua Modules) and `#skillcatalog` (Skills) still work.
+
+When you leave an edited settings page, you can continue to another page and return to the draft during the same signed-in session. **Save** writes changes to the device. **Discard** restores the saved values. A saved change can also show **Restart required** if the affected service loads that setting at startup. Use **Settings → System** to restart the device.
+
 ## System Status
 
 The System Status page shows basic ESP-Claw status, including network information, IP address, Wi-Fi mode, SoftAP SSID, and SoftAP IP.
@@ -48,7 +61,7 @@ The System Status page shows basic ESP-Claw status, including network informatio
 ## Web Chat
 
 Web Chat lists saved Web and IM conversations on the device. Filter by source, switch conversations, and restore history. Chat histories are independent; the Agent’s profile and long-term memory remain shared.
-Select “New conversation” to start a Web conversation, created on the first send. Rename or delete it from its menu. Refreshing restores the selected conversation; drafts remain only in the current page.
+Select “New conversation” to start a Web conversation, created on the first send. Rename or delete it from its menu. Refreshing restores the selected conversation. Text drafts in existing sessions are saved in the browser. Navigating elsewhere in the console keeps unsent messages and image attachments available, including in a new conversation.
 
 When continuing an IM conversation, the Agent uses its original context and sends answers to the IM destination shown beside the composer. Web displays saved messages. Web input itself is not additionally forwarded to IM.
 You can switch while the Agent works. Viewing an older conversation does not change the current IM conversation. Deletion clears Agent history on the device, not messages on the IM platform. Conversations with pending requests cannot be deleted.
@@ -61,27 +74,19 @@ Images can be uploaded and sent with messages; history retains file links in mes
 
 ## System Settings
 
-### Basic Settings
+### Network
 
-Basic settings include Wi-Fi and timezone settings.
+**Wi-Fi Station** contains the SSID and password for joining a network. The live connection details come from the same status snapshot used elsewhere in the console.
+**Access Point** controls the device hotspot name, password and whether it closes after the station connects. An empty AP name uses the device's MAC-based default. An empty AP password opens the hotspot. A configured password must be at least eight characters long. Restart to apply network settings.
 
-- Wi-Fi settings configure SSID and password. <RestartBadge />
-  - Currently, except ESP32-C5, other chips only support 2.4 GHz Wi-Fi.
-  - Empty password means the current Wi-Fi has no password.
-- SoftAP settings configure SoftAP SSID, password, and start/stop behavior. <RestartBadge />
-  - ESP-Claw enables SoftAP by default for provisioning and configuration adjustments.
-  - Empty SSID means using the MAC-based default SSID (`esp-claw-XXXXXX`).
-  - Empty password means open hotspot. If password is set, it must be at least 8 characters.
-  - You can configure SoftAP to auto-disable after successful Wi-Fi connection. **For security, this is recommended.**
-- In Advanced settings, timezone settings adjust device timezone. <RestartBadge />
-  - Must be in POSIX TZ string format. Recommended reference: [this table](https://github.com/nayarsystems/posix_tz_db/blob/master/zones.csv).
-  - Example: timezone for Beijing/Hong Kong/Singapore is `CST-8`.
-  - Timezone affects Schedule task execution and the time provided to LLM.
-  - On first setup, the system attempts to infer timezone from browser automatically. This inference may be inaccurate and cannot infer DST details.
+### System
 
-### LLM Settings <RestartBadge />
+Set the device timezone using a POSIX TZ string. Riga uses `EET-2EEST,M3.5.0/3,M10.5.0/4`, which includes the last-Sunday daylight-saving transitions in March and October. The device reads the timezone on startup. This affects local time and scheduled work.
 
-LLM settings configure provider, API key, model, and other LLM options.
+### AI Models
+
+**Provider & Model** holds connection and catalog settings. **Reasoning & Generation** controls model output. **Vision & Images** includes image quality and automatic browser image optimization. **Advanced** contains protocol and transport options. **Diagnostics** uses the existing manual tests.
+
 For easier onboarding, ESP-Claw includes presets for common LLM providers. For those providers, you only need API key and model name.
 
 ESP-Claw also supports custom LLM providers. Currently, ESP-Claw supports two backend types: OpenAI-compatible API and Anthropic-compatible API.
@@ -113,13 +118,15 @@ If you use other models, tune LLM advanced options such as “supports vision in
 
 </Aside>
 
-### Telegram Settings <RestartBadge />
+### Telegram <RestartBadge />
 
 Telegram is the only supported messaging platform in this fork. Create a bot with [@BotFather](https://t.me/botfather), then enter its Bot Token and the administrator's numeric Telegram User ID.
 
 The bot accepts private messages only when the sender ID matches the configured administrator. Other users, group chats, and outgoing messages to other chats are blocked. Both fields are required to enable Telegram; leave both empty to disable it. Save and restart for changes to take effect.
 
-### Network & Search Settings
+**Interface** contains the bot language and reply controls. **Notifications** covers the reminder setting. **Command Menu** shows the bot menu and its sync controls. Session retention is under **Agent → Memory → Session Management**.
+
+### Internet & Search
 
 This fork connects to Brave Search or Tavily for online resources; it can also issue HTTP requests (GET/POST/...) for real-time online access.
 
@@ -129,32 +136,35 @@ This fork connects to Brave Search or Tavily for online resources; it can also i
 
 **HTTP Requests**: configure HTTP allowlist. Wildcard `*` is supported; standalone `*` allows all domains/IPs.
 
-## Memory Management
+## Agent → Memory
 
-The Memory Management page is for viewing long-term memory and managing “Soul”, “Identity”, and “User Info” in the memory system.
+User Profile edits the existing user file. Identity & Soul groups the existing identity and soul editors.
 
 - **Long-term Memory** is a human-readable file generated from structured memory. Editing this file does not directly modify structured memory, so it is read-only for inspection.
 - **Soul**, **Identity**, and **User Info** are editable files used to store personalized information for the device and user.
 
 After chatting with ESP-Claw, click “Refresh” or “Refresh All” to refresh memory files and view the latest memory content.
 
+**Long-term Memory** also controls the memory mode. **Context Management** sets the recent-message window used by the firmware. Automatic summarization settings are reserved for future implementation.
+**Session Management** sets the retention period for eligible inactive sessions. The default is never. The Telegram gateway runs the daily cleanup check when it is active and the device clock is valid. Pinned sessions and sessions without a reliable last-active time are protected.
+
 <LinkCard href="@lang/reference-project/memory" title="Memory Reference" description="Learn details about long-term memory, Soul, Identity, and User Info" />
 
-## Capabilities Management
+## Settings → Developer → Capability Groups
 
-The Capabilities Management page controls whether each ESP-Claw capability is enabled. If disabled, the capability is not loaded.
+The Capability Groups tab controls whether each ESP-Claw capability is enabled. If disabled, the capability is not loaded.
 By default, all capabilities are enabled. You can enable or disable each capability by checking or unchecking it.
 
 To reduce context length, not all capabilities are LLM-visible by default.
 Some capabilities provide Skills. When LLM chooses to activate the corresponding Skill, that capability automatically provides its tools to the LLM.
 
-## Lua Modules Management <RestartBadge />
+## Settings → Developer → Lua Modules <RestartBadge />
 
 Lua Modules Management controls whether Lua modules **translated from IDF low-level modules** are enabled. These are different from Lua modules provided by Skills.
 
 <LinkCard href="@lang/reference-cap/lua-modules" title="Lua Modules Reference" description="Learn details about Lua modules" />
 
-## File Management
+## Device → Storage & Files
 
 The Web configuration page provides simple file management, so you can browse and read/write filesystem files directly without going through LLM.
 For ESP-Claw runtime filesystem structure, see [Filesystem layout](@lang/reference-project/boot-and-runtime#filesystem-layout).

@@ -2,32 +2,18 @@ import { Show, createEffect, createSignal, onCleanup, type Component, type JSX }
 import { Sidebar } from './Sidebar';
 import { StatusBar } from './StatusBar';
 import { t } from '../../i18n';
-import { confirmTabSwitch, type TabId } from '../../state/dirty';
+import type { TabId } from '../../state/dirty';
 
 type LayoutProps = {
   currentTab: TabId;
-  onSelectTab: (id: TabId) => void;
+  onSelectTab: (id: TabId) => Promise<boolean>;
   onLogout: () => void;
   restarting?: boolean;
   children: JSX.Element;
 };
 
-/** Page-specific measure. Chat uses the full workspace, tables get more room,
- *  settings stay in a readable column. */
-const PAGE_WIDTHS: Record<TabId, string> = {
-  status: 'max-w-[1440px]',
-  automations: 'max-w-[1440px]',
-  files: 'max-w-[1600px]',
-  memory: 'max-w-[1280px]',
-  capabilities: 'max-w-[1280px]',
-  skills: 'max-w-[1100px]',
-  skillcatalog: 'max-w-[1280px]',
-  basic: 'max-w-[1080px]',
-  llm: 'max-w-[1080px]',
-  im: 'max-w-[1080px]',
-  webreq: 'max-w-[1080px]',
-  webim: 'max-w-none',
-};
+// Data tables and diagnostics can use the whole workspace. Forms keep a readable measure.
+const FORM_TABS: TabId[] = ['basic', 'llm', 'im', 'webreq', 'system', 'memory'];
 
 const SIDEBAR_STORAGE_KEY = 'esp-claw-sidebar-collapsed';
 
@@ -56,8 +42,16 @@ export const Layout: Component<LayoutProps> = (props) => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setMobileOpen(false);
     };
+    const desktop = window.matchMedia('(min-width: 64rem)');
+    const onBreakpoint = () => {
+      if (desktop.matches) setMobileOpen(false);
+    };
     document.addEventListener('keydown', onKeyDown);
-    onCleanup(() => document.removeEventListener('keydown', onKeyDown));
+    desktop.addEventListener('change', onBreakpoint);
+    onCleanup(() => {
+      document.removeEventListener('keydown', onKeyDown);
+      desktop.removeEventListener('change', onBreakpoint);
+    });
   });
 
   const handleSelect = async (next: TabId) => {
@@ -65,9 +59,7 @@ export const Layout: Component<LayoutProps> = (props) => {
       setMobileOpen(false);
       return;
     }
-    if (!(await confirmTabSwitch())) return;
-    props.onSelectTab(next);
-    setMobileOpen(false);
+    if (await props.onSelectTab(next)) setMobileOpen(false);
   };
 
   const isChat = () => props.currentTab === 'webim';
@@ -123,7 +115,7 @@ export const Layout: Component<LayoutProps> = (props) => {
           <div
             class={[
               'mx-auto w-full',
-              isChat() ? 'h-full' : ['px-3 py-3 sm:px-5 sm:py-5', PAGE_WIDTHS[props.currentTab]].join(' '),
+              isChat() ? 'h-full' : ['px-3 py-3 sm:px-5 sm:py-5', FORM_TABS.includes(props.currentTab) ? 'max-w-[1080px]' : ''].join(' '),
             ].join(' ')}
           >
             {props.children}

@@ -35,8 +35,7 @@ export const WebReqPage: Component<{ onRestartRequest: () => void }> = (props) =
   const [confirmOpen, setConfirmOpen] = createSignal(false);
 
   const handleSave = async () => {
-    await tab.save();
-    setConfirmOpen(true);
+    if (await tab.save() && tab.restartRequired()) setConfirmOpen(true);
   };
 
   return (
@@ -70,10 +69,11 @@ export const WebReqPage: Component<{ onRestartRequest: () => void }> = (props) =
       </div>
       <SavePanel
         dirty={tab.dirty()}
+        loading={tab.loading()}
         saving={tab.saving()}
         onSave={() => handleSave().catch(() => undefined)}
         onDiscard={tab.discard}
-        note={t('restartHint') as string}
+        restartRequired={tab.restartRequired()}
       />
       <RestartConfirmModal
         open={confirmOpen()}

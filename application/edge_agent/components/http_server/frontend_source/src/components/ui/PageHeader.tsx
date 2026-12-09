@@ -8,7 +8,7 @@ type PageHeaderProps = {
 
 export const PageHeader: Component<PageHeaderProps> = (props) => {
   return (
-    <div class="flex flex-wrap items-start justify-between gap-4 px-6 py-5 border-b border-[var(--color-border-subtle)]">
+    <div class="flex flex-wrap items-start justify-between gap-3 px-4 py-4 sm:px-5 border-b border-[var(--color-border-subtle)]">
       <div class="flex flex-col gap-1 min-w-0">
         <h2 class="text-lg font-semibold text-[var(--color-text-primary)] m-0">{props.title}</h2>
         {props.description && (
