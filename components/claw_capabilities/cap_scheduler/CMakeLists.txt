@@ -22,4 +22,6 @@ idf_component_register(
         claw_manager
         console
         nvs_flash
+    PRIV_REQUIRES
+        esp_hw_support
 )

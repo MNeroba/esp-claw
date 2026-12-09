@@ -1,9 +1,10 @@
 ---
 {
   "name": "scheduled_task",
-  "description": "Add timer-based scheduled tasks, periodic reminders, scheduled agent wake-ups, fixed IM messages, or scheduled Lua script runs. Prefer to use this skill rather than calling scheduler_add and add_router_rule directly.",
+  "description": "Create user reminders, scheduled agent tasks and monitoring drafts through Automation Manager. Legacy scheduler scripts are for explicit low-level administration only.",
   "metadata": {
     "cap_groups": [
+      "cap_automation",
       "cap_lua",
       "cap_scheduler",
      "cap_router_mgr"
@@ -15,6 +16,42 @@
 # Scheduled Task
 
 Use this skill when the user asks to add a scheduled task, timer, periodic reminder, timed agent wake-up, fixed IM reminder, or scheduled Lua script run.
+
+## Default workflow: Automation Manager
+
+For ordinary user reminders, recurring agent requests and monitoring, use
+`automation_draft`. It prepares a disabled draft and presents confirmation in
+Telegram or Web Chat. Never create a raw scheduler/router rule for these requests.
+
+- Use type `reminder` for fixed text (no LLM needed); use `agent_task` for an
+  instruction to the agent; use `monitoring` for repeated checks.
+- Use the existing tool schema: top-level `name`, `type`, `instruction`,
+  `schedule`, and `delivery`. Choose `daily`/`weekly` with local time,
+  `once` with `at_ms` in Unix milliseconds, `interval` with `interval_ms`,
+  or `cron` with a five-field expression. Respect device timezone.
+- Preserve the current authorized conversation/delivery target. Do not invent
+  a Telegram chat ID or route to a different chat without explicit instruction.
+- Explain the schedule and delivery; call `automation_draft` once. Report the
+  draft and request confirmation through the existing UI. The draft is **not**
+  active until the user confirms it. Never call `automation_confirm` yourself.
+- Inspect existing managed tasks using `automation_list` / `automation_get`.
+  Preserve existing Scheduler entries and never duplicate, migrate or delete
+  them implicitly. Use the existing Automation Manager controls for changes.
+- If the capability is unavailable or returns an error, report it. Do not fall
+  back to legacy scripts or raw router rules to bypass approval or tool limits.
+
+Example: daily fixed-text reminder (Telegram uses the current chat ID):
+
+```json
+{"name":"Drink water","type":"reminder","instruction":"Time to drink water.","schedule":{"kind":"daily","time":"17:06"},"delivery":{"channel":"telegram","policy":"always"}}
+```
+
+## Legacy scheduler administration (explicit request only)
+
+The remaining instructions describe the retained compatibility script for
+explicit low-level scheduler/router or Lua-script requests. They are not the
+default user automation workflow. Do not use them to bypass Automation Manager
+confirmation, budgets, or permission checks.
 
 Run exactly one bundled Lua script with `lua_run_script`:
 

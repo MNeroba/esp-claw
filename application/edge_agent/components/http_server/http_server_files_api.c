@@ -386,22 +386,25 @@ static esp_err_t files_upload_handler(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Parent directory not found");
     }
 
-    FILE *file = fopen(full_path, "wb");
-    if (!file) {
-        ESP_LOGE(TAG, "Failed to create %s: errno=%d", full_path, errno);
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to create file");
-    }
-
+    /* Reserve the upload buffer before opening a destination with "wb":
+     * an allocation failure must never truncate or unlink an existing file.
+     * This is not a transactional replacement; transport/I/O errors after
+     * opening still need the separate restore/staging protocol. */
     char *scratch = NULL;
     if (req->content_len > 0) {
         scratch = http_server_alloc_scratch_buffer();
         if (!scratch) {
             ESP_LOGE(TAG, "Failed to allocate upload buffer for %s", full_path);
-            fclose(file);
-            unlink(full_path);
             httpd_resp_send_500(req);
             return ESP_ERR_NO_MEM;
         }
+    }
+
+    FILE *file = fopen(full_path, "wb");
+    if (!file) {
+        ESP_LOGE(TAG, "Failed to create %s: errno=%d", full_path, errno);
+        free(scratch);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to create file");
     }
 
     ESP_LOGI(TAG, "Uploading %zu bytes to %s", req->content_len, full_path);

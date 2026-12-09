@@ -14,11 +14,18 @@
 
 Use this skill when the user needs to inspect or control timer-based schedule rules.
 
+This is the low-level scheduler administration skill. For new ordinary reminders,
+periodic agent tasks and monitoring, use the `scheduled_task` skill and its
+`automation_draft` confirmation workflow. Keep existing raw scheduler rules for
+compatibility. Never create a raw rule as a fallback for failed or unavailable
+Automation Manager confirmation. Do not edit the internal scheduler entries of
+managed automations directly.
+
 ## When to use
 - The user asks to list current schedules.
 - The user asks to add, update, or remove a schedule.
 - The user asks to pause, resume, enable, disable, trigger, or reload a schedule.
-- The user asks for a timer-based reminder, periodic check, timed automation, or scheduled agent wake-up.
+- The user explicitly asks for a low-level scheduler event or administration of a legacy rule.
 
 ## Available capabilities
 - `scheduler_list`: list all scheduler entries and runtime state.

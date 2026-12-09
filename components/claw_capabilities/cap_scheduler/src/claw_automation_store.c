@@ -1802,14 +1802,52 @@ esp_err_t claw_automation_store_mark_interrupted(void)
 /* Drafts                                                                 */
 /* ---------------------------------------------------------------------- */
 
-static void draft_path(char *dst, size_t size, const char *draft_id)
+/* Accept existing numeric IDs and the new random hex IDs. Never interpret
+ * a callback-supplied ID as a path. Leave room for ".json" in list buffers. */
+static bool draft_id_valid(const char *id)
 {
-    char name[CLAW_AUTOMATION_DRAFT_LEN + 8];
+    if (!id || strncmp(id, "dr_", 3) != 0) return false;
+    size_t len = strnlen(id, CLAW_AUTOMATION_DRAFT_LEN);
+    if (len <= 3 || len + sizeof(".json") > CLAW_AUTOMATION_DRAFT_LEN) return false;
+    for (size_t i = 3; i < len; ++i) {
+        char ch = id[i];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') ||
+              ch == '_')) return false;
+    }
+    return true;
+}
 
-    snprintf(name, sizeof(name), "%s.json", draft_id);
-    path_join(dst, size, s_automation.root_dir, "drafts");
-    strlcat(dst, "/", size);
-    strlcat(dst, name, size);
+static bool draft_filename_id(const char *name, char id[CLAW_AUTOMATION_DRAFT_LEN])
+{
+    size_t len = strlen(name);
+    if (len <= 5 || len >= CLAW_AUTOMATION_DRAFT_LEN ||
+        strcmp(name + len - 5, ".json") != 0) return false;
+    memcpy(id, name, len - 5);
+    id[len - 5] = '\0';
+    return draft_id_valid(id);
+}
+
+static bool draft_path(char *dst, size_t size, const char *draft_id)
+{
+    if (!draft_id_valid(draft_id)) return false;
+    int n = snprintf(dst, size, "%s/drafts/%s.json", s_automation.root_dir, draft_id);
+    return n > 0 && (size_t)n < size;
+}
+
+/* Called under the manager lock. Preserve any previous draft or journal
+ * artifact instead of passing a colliding ID to the replace writer. */
+static esp_err_t draft_path_available(const char *path)
+{
+    const char *suffixes[] = { "", ".used", ".new", ".bak" };
+    char candidate[CLAW_AUTOMATION_PATH_MAX + 8];
+    struct stat st;
+    for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); ++i) {
+        int n = snprintf(candidate, sizeof(candidate), "%s%s", path, suffixes[i]);
+        if (n < 0 || (size_t)n >= sizeof(candidate)) return ESP_ERR_INVALID_SIZE;
+        if (stat(candidate, &st) == 0) return ESP_ERR_INVALID_STATE;
+        if (errno != ENOENT) return ESP_FAIL;
+    }
+    return ESP_OK;
 }
 
 esp_err_t claw_automation_store_save_draft(const char *draft_id,
@@ -1818,10 +1856,14 @@ esp_err_t claw_automation_store_save_draft(const char *draft_id,
                                            const char *owner)
 {
     char path[CLAW_AUTOMATION_PATH_MAX];
+    if (!draft_path(path, sizeof(path), draft_id) || !owner || !owner[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = draft_path_available(path);
+    if (err != ESP_OK) return err;
     cJSON *root = cJSON_CreateObject();
     cJSON *def;
     char *rendered;
-    esp_err_t err;
     int64_t now = (int64_t)time(NULL) * 1000;
 
     if (!root) {
@@ -1832,17 +1874,23 @@ esp_err_t claw_automation_store_save_draft(const char *draft_id,
         cJSON_Delete(root);
         return ESP_ERR_INVALID_ARG;
     }
-    cJSON_AddItemToObject(root, "def", def);
-    cJSON_AddStringToObject(root, "instruction", instruction ? instruction : "");
-    cJSON_AddStringToObject(root, "owner", owner ? owner : "");
-    cJSON_AddNumberToObject(root, "created_ms", (double)now);
-    cJSON_AddNumberToObject(root, "expires_ms", (double)(now + 15 * 60 * 1000));
+    if (!cJSON_AddItemToObject(root, "def", def)) {
+        cJSON_Delete(def);
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
+    if (!cJSON_AddStringToObject(root, "instruction", instruction ? instruction : "") ||
+        !cJSON_AddStringToObject(root, "owner", owner) ||
+        !cJSON_AddNumberToObject(root, "created_ms", (double)now) ||
+        !cJSON_AddNumberToObject(root, "expires_ms", (double)(now + 15 * 60 * 1000))) {
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
     rendered = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (!rendered) {
         return ESP_ERR_NO_MEM;
     }
-    draft_path(path, sizeof(path), draft_id);
     err = write_atomic(path, rendered, strlen(rendered));
     free(rendered);
     return err;
@@ -1853,9 +1901,10 @@ esp_err_t claw_automation_store_claim_draft(const char *draft_id)
     char path[CLAW_AUTOMATION_PATH_MAX];
     char used[CLAW_AUTOMATION_PATH_MAX + 8];
 
-    draft_path(path, sizeof(path), draft_id);
+    if (!draft_path(path, sizeof(path), draft_id)) return ESP_ERR_INVALID_ARG;
     snprintf(used, sizeof(used), "%s.used", path);
-    remove(used);
+    struct stat st;
+    if (stat(used, &st) == 0 || errno != ENOENT) return ESP_ERR_INVALID_STATE;
     return rename(path, used) == 0 ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
@@ -1864,7 +1913,7 @@ esp_err_t claw_automation_store_release_draft(const char *draft_id)
     char path[CLAW_AUTOMATION_PATH_MAX];
     char used[CLAW_AUTOMATION_PATH_MAX + 8];
 
-    draft_path(path, sizeof(path), draft_id);
+    if (!draft_path(path, sizeof(path), draft_id)) return ESP_ERR_INVALID_ARG;
     snprintf(used, sizeof(used), "%s.used", path);
     return rename(used, path) == 0 ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
@@ -1882,11 +1931,8 @@ esp_err_t claw_automation_store_prune_drafts(size_t max_drafts, int64_t now_ms)
         return ESP_OK;
     }
     while ((entry = readdir(handle)) != NULL) {
-        size_t len = strlen(entry->d_name);
-
-        if (len < 6 || strcmp(entry->d_name + len - 5, ".json") != 0) {
-            continue;
-        }
+        char id[CLAW_AUTOMATION_DRAFT_LEN];
+        if (!draft_filename_id(entry->d_name, id)) continue;
         char path[CLAW_AUTOMATION_PATH_MAX];
         char *json = NULL;
         cJSON *root;
@@ -1900,8 +1946,9 @@ esp_err_t claw_automation_store_prune_drafts(size_t max_drafts, int64_t now_ms)
         root = cJSON_Parse(json);
         free(json);
         if (!cJSON_IsObject(root)) {
+            /* cJSON does not distinguish an allocation failure from malformed
+             * input. Neither is permission to delete a saved draft. */
             cJSON_Delete(root);
-            remove(path);
             continue;
         }
         cJSON *expires = cJSON_GetObjectItem(root, "expires_ms");
@@ -1939,11 +1986,8 @@ esp_err_t claw_automation_store_list_drafts_json(const char *owner, char **out_j
     handle = opendir(dir);
     if (handle) {
         while ((entry = readdir(handle)) != NULL) {
-            size_t len = strlen(entry->d_name);
-
-            if (len < 6 || strcmp(entry->d_name + len - 5, ".json") != 0) {
-                continue;
-            }
+            char id[CLAW_AUTOMATION_DRAFT_LEN];
+            if (!draft_filename_id(entry->d_name, id)) continue;
             char path[CLAW_AUTOMATION_PATH_MAX];
             char *json = NULL;
 
@@ -1975,9 +2019,6 @@ esp_err_t claw_automation_store_list_drafts_json(const char *owner, char **out_j
                 cJSON_Delete(root);
                 continue;
             }
-            char id[CLAW_AUTOMATION_DRAFT_LEN];
-            strlcpy(id, entry->d_name, sizeof(id));
-            id[strlen(id) - 5] = '\0';
             cJSON_AddStringToObject(root, "id", id);
             cJSON_AddItemToArray(array, root);
         }
@@ -1993,7 +2034,7 @@ esp_err_t claw_automation_store_load_draft(const char *draft_id, char **out_json
     char path[CLAW_AUTOMATION_PATH_MAX];
 
     *out_json = NULL;
-    draft_path(path, sizeof(path), draft_id);
+    if (!draft_path(path, sizeof(path), draft_id)) return ESP_ERR_INVALID_ARG;
     return read_file_alloc(path, 32768, out_json);
 }
 
@@ -2002,7 +2043,7 @@ esp_err_t claw_automation_store_delete_draft(const char *draft_id)
     char path[CLAW_AUTOMATION_PATH_MAX];
     char used[CLAW_AUTOMATION_PATH_MAX + 8];
 
-    draft_path(path, sizeof(path), draft_id);
+    if (!draft_path(path, sizeof(path), draft_id)) return ESP_ERR_INVALID_ARG;
     snprintf(used, sizeof(used), "%s.used", path);
     remove(path);
     remove(used);

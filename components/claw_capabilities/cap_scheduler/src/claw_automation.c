@@ -21,6 +21,7 @@
 #include "claw_paths.h"
 #include "claw_session_mgr.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -1811,9 +1812,11 @@ esp_err_t claw_automation_create_draft(const char *draft_json,
                                        char *out_summary,
                                        size_t out_summary_size)
 {
-    if (!draft_json || !out_draft_id) {
+    if (!draft_json || !out_draft_id || out_draft_id_size < 20 ||
+            !owner || !owner[0]) {
         return ESP_ERR_INVALID_ARG;
     }
+    out_draft_id[0] = '\0';
     cJSON *root = cJSON_Parse(draft_json);
 
     if (!cJSON_IsObject(root)) {
@@ -1841,11 +1844,7 @@ esp_err_t claw_automation_create_draft(const char *draft_json,
         free(def);
         return err;
     }
-    (void)claw_automation_store_prune_drafts(8, (int64_t)time(NULL) * 1000);
     char draft_id[CLAW_AUTOMATION_DRAFT_LEN];
-
-    snprintf(draft_id, sizeof(draft_id), "dr_%013" PRId64,
-             (int64_t)time(NULL) * 1000);
     cJSON *def_json = claw_automation_def_to_json(def);
     char *rendered = def_json ? cJSON_PrintUnformatted(def_json) : NULL;
 
@@ -1854,9 +1853,19 @@ esp_err_t claw_automation_create_draft(const char *draft_json,
         free(def);
         return ESP_ERR_NO_MEM;
     }
-    err = claw_automation_store_save_draft(draft_id, rendered,
-                                           instruction ? instruction : "",
-                                           owner ? owner : "");
+    /* A wall-clock second is not a unique identifier. Serialize draft
+     * publication with confirm/discard, and retry only a name collision. */
+    automation_lock();
+    (void)claw_automation_store_prune_drafts(8, (int64_t)time(NULL) * 1000);
+    for (unsigned attempt = 0; attempt < 4; ++attempt) {
+        uint32_t high = esp_random();
+        uint32_t low = esp_random();
+        snprintf(draft_id, sizeof(draft_id), "dr_%08" PRIx32 "%08" PRIx32, high, low);
+        err = claw_automation_store_save_draft(draft_id, rendered,
+                                               instruction ? instruction : "", owner);
+        if (err != ESP_ERR_INVALID_STATE) break;
+    }
+    automation_unlock();
     free(rendered);
     if (err != ESP_OK) {
         free(def);
@@ -1920,7 +1929,7 @@ esp_err_t claw_automation_confirm_draft(const char *draft_id,
         automation_unlock();
         return ESP_ERR_NO_MEM;
     }
-    if (stored_owner && stored_owner[0] && owner &&
+    if (!stored_owner || !stored_owner[0] || !owner || !owner[0] ||
             strcmp(stored_owner, owner) != 0) {
         free(instruction_buf);
         free(def);
@@ -1988,11 +1997,16 @@ esp_err_t claw_automation_discard_draft(const char *draft_id, const char *owner)
     cJSON *root = cJSON_Parse(json);
 
     free(json);
-    const char *stored_owner = root ? cJSON_GetStringValue(
-                                   cJSON_GetObjectItem(root, "owner")) : NULL;
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        automation_unlock();
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    const char *stored_owner = cJSON_GetStringValue(cJSON_GetObjectItem(root, "owner"));
+    bool matches = stored_owner && stored_owner[0] && owner && owner[0] &&
+                   strcmp(stored_owner, owner) == 0;
     cJSON_Delete(root);
-    if (stored_owner && stored_owner[0] && owner &&
-            strcmp(stored_owner, owner) != 0) {
+    if (!matches) {
         automation_unlock();
         return ESP_ERR_INVALID_STATE;
     }

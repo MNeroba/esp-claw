@@ -57,9 +57,9 @@ static esp_err_t execute_list(const char *input_json,
         }
         query = cJSON_GetStringValue(cJSON_GetObjectItem(root, "query"));
     }
-    cJSON_Delete(root);
     char *json = NULL;
     esp_err_t err = claw_automation_list_json(offset, limit > 100 ? 100 : limit, query, &json);
+    cJSON_Delete(root); /* query is borrowed from root until the list call returns. */
 
     if (err != ESP_OK) {
         snprintf(output, output_size, "{\"error\":\"%s\"}", esp_err_to_name(err));
@@ -360,16 +360,27 @@ static esp_err_t execute_draft(const char *input_json,
         cJSON *chat = cJSON_GetObjectItem(delivery, "chat_id");
 
         if (!cJSON_IsString(chat) || !chat->valuestring[0]) {
-            cJSON_ReplaceItemInObjectCaseSensitive(delivery, "chat_id",
-                                                   cJSON_CreateString(ctx->chat_id));
+            cJSON *value = cJSON_CreateString(ctx->chat_id);
+            if (!value) {
+                cJSON_Delete(root);
+                return ESP_ERR_NO_MEM;
+            }
+            bool added = chat ?
+                         cJSON_ReplaceItemInObject(delivery, "chat_id", value) :
+                         cJSON_AddItemToObject(delivery, "chat_id", value);
+            if (!added) {
+                cJSON_Delete(value);
+                cJSON_Delete(root);
+                return ESP_ERR_NO_MEM;
+            }
         }
     }
     char *def_json = cJSON_PrintUnformatted(root);
     char draft_id[CLAW_AUTOMATION_DRAFT_LEN] = {0};
     char summary[512] = {0};
 
-    cJSON_Delete(root);
     if (!def_json) {
+        cJSON_Delete(root);
         return ESP_ERR_NO_MEM;
     }
     const char *owner = "web";
@@ -387,6 +398,8 @@ static esp_err_t execute_draft(const char *input_json,
                                                  draft_id, sizeof(draft_id),
                                                  summary, sizeof(summary));
 
+    /* instruction points into the input tree. Keep it alive until saved. */
+    cJSON_Delete(root);
     free(def_json);
     if (err != ESP_OK) {
         snprintf(output, output_size, "{\"error\":\"%s\"}", esp_err_to_name(err));

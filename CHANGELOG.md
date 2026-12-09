@@ -2,6 +2,24 @@
 
 ## 2026-12-09
 
+### Automation draft integration and upload safety
+
+* Route ordinary new reminders, agent tasks and monitoring through the bundled
+  scheduled_task skill and Automation Manager confirmation. Keep explicit legacy
+  scheduler administration and existing schedules unchanged. No automatic migration.
+* Keep borrowed JSON query/instruction/owner strings alive until consumed; fill
+  missing delivery chat IDs, require matching draft owners, guard draft IDs and
+  journal paths, and use collision-checked random IDs rather than second-resolution
+  timestamps. Do not remove drafts after ambiguous parse/allocation failure.
+* Allocate the file upload scratch buffer before opening a destination with `wb`.
+  OOM at this step cannot truncate or unlink an existing file. Upload remains
+  nontransactional on subsequent transport/I/O failure; live restore is not enabled.
+* Focused production-function host harnesses passed ASan/UBSan with system cJSON,
+  mocked SDK/manager boundaries, and real temporary-file operations. The checked-in
+  runner extracts functions from source for testing against the SDK cJSON sources.
+  Full firmware build, real confirmation/delivery, and board tests are pending.
+  No changes to DATA, NVS, the embedded Web bundle or installed firmware.
+
 ### DATA backup and offline recovery (stage 1)
 
 * Add a standard-library host utility for full or explicitly scoped DATA export,
