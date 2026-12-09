@@ -76,7 +76,7 @@ esp_err_t cap_im_tg_cmd_new(const cap_im_tg_cmd_ctx_t *ctx)
     esp_err_t err;
 
     if (has_name && !claw_session_mgr_alias_is_valid(name)) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "new_invalid_alias"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_NEW_INVALID_ALIAS));
     }
     err = claw_session_mgr_new_chat_session(0,
                                             "telegram",
@@ -86,15 +86,15 @@ esp_err_t cap_im_tg_cmd_new(const cap_im_tg_cmd_ctx_t *ctx)
                                             alias,
                                             sizeof(alias));
     if (err != ESP_OK) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "new_failed", esp_err_to_name(err));
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_NEW_FAILED, esp_err_to_name(err));
         return cap_im_tg_reply(ctx, text);
     }
-    cap_im_tg_fmt(text, sizeof(text), ctx->lang, "new_created",
+    cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_NEW_CREATED,
                   alias[0] ? alias : "-");
     size_t used = strlen(text);
 
     snprintf(text + used, sizeof(text) - used, "\n%s",
-             cap_im_tg_tr(ctx->lang, "new_note"));
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_NEW_NOTE));
     return cap_im_tg_reply(ctx, text);
 }
 
@@ -105,13 +105,13 @@ esp_err_t cap_im_tg_cmd_stop(const cap_im_tg_cmd_ctx_t *ctx)
     esp_err_t err;
 
     if (!core) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_no_core"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_NO_CORE));
     }
     if (ctx->from_callback) {
         uint32_t request_id = 0;
         if (!cap_im_tg_parse_u32(ctx->args, 1, UINT32_MAX, &request_id) ||
                 !cap_im_tg_progress_stop_matches(ctx->chat_id, ctx->message_id, request_id)) {
-            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "history_action_expired"));
+            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HISTORY_ACTION_EXPIRED));
         }
         err = claw_core_cancel_request(core, request_id);
         cap_im_tg_progress_dismiss(ctx->chat_id, ctx->message_id);
@@ -128,15 +128,15 @@ esp_err_t cap_im_tg_cmd_stop(const cap_im_tg_cmd_ctx_t *ctx)
             /* The progress message is removed; no extra chat message. */
             return ESP_OK;
         }
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "stop_sent"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_STOP_SENT));
     }
     if (ctx->from_callback) {
         return ESP_OK;
     }
     if (err == ESP_ERR_NOT_FOUND) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "stop_none"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_STOP_NONE));
     }
-    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "stop_failed"));
+    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_STOP_FAILED));
 }
 
 esp_err_t cap_im_tg_cmd_retry(const cap_im_tg_cmd_ctx_t *ctx)
@@ -167,7 +167,7 @@ static char *cap_im_tg_dialog_keyboard_json(cJSON *result,
         if (!alias || !alias[0]) continue;
         snprintf(label, sizeof(label), "%s%s%s",
                  (current_alias && strcmp(alias, current_alias) == 0) ? "◆ " : "",
-                 title && title[0] ? title : cap_im_tg_tr(cap_im_tg_lang_current(), "sessions_untitled"),
+                 title && title[0] ? title : cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_SESSIONS_UNTITLED),
                  cJSON_IsTrue(cJSON_GetObjectItem(item, "pinned")) ? " 📌" : "");
         snprintf(data, sizeof(data), "dlg:sw:%s", alias);
         (void)cap_im_tg_kb_add(keyboard, label, data);
@@ -177,24 +177,24 @@ static char *cap_im_tg_dialog_keyboard_json(cJSON *result,
         if (page > 0) {
             snprintf(data, sizeof(data), "dlg:pg:%u", (unsigned)(page - 1));
             (void)cap_im_tg_kb_add(keyboard,
-                                   cap_im_tg_tr(cap_im_tg_lang_current(), "btn_prev"), data);
+                                   cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_BTN_PREV), data);
         }
         if (page + 1 < pages) {
             snprintf(data, sizeof(data), "dlg:pg:%u", (unsigned)(page + 1));
             (void)cap_im_tg_kb_add(keyboard,
-                                   cap_im_tg_tr(cap_im_tg_lang_current(), "btn_next"), data);
+                                   cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_BTN_NEXT), data);
         }
     }
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "sessions_pin"),
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_SESSIONS_PIN),
                            "dlg:pin");
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "sessions_unpin"),
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_SESSIONS_UNPIN),
                            "dlg:unpin");
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "sessions_delete"),
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_SESSIONS_DELETE),
                            "dlg:del");
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "sessions_cleanup"),
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_SESSIONS_CLEANUP),
                            "dlg:clean");
     (void)cap_im_tg_kb_add(keyboard,
-                           cap_im_tg_tr(cap_im_tg_lang_current(), "btn_close"), "dlg:close");
+                           cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_BTN_CLOSE), "dlg:close");
     return cap_im_tg_kb_finish(keyboard);
 }
 
@@ -216,7 +216,7 @@ static void cap_im_tg_dialog_sessions_render(const cap_im_tg_cmd_ctx_t *ctx,
     if (err != ESP_OK) {
         (void)cap_im_tg_ui_update(ctx,
                                   cap_im_tg_tr(ctx->lang, err == ESP_ERR_INVALID_STATE ?
-                                               "err_no_session" : "err_generic"),
+                                               CAP_IM_TG_STR_ERR_NO_SESSION : CAP_IM_TG_STR_ERR_GENERIC),
                                   NULL);
         return;
     }
@@ -225,7 +225,7 @@ static void cap_im_tg_dialog_sessions_render(const cap_im_tg_cmd_ctx_t *ctx,
     count = cJSON_IsArray(items) ? (size_t)cJSON_GetArraySize(items) : 0;
     if (err != ESP_OK || count == 0) {
         cJSON_Delete(result);
-        (void)cap_im_tg_ui_update(ctx, cap_im_tg_tr(ctx->lang, "sessions_empty"), NULL);
+        (void)cap_im_tg_ui_update(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SESSIONS_EMPTY), NULL);
         return;
     }
     pages = (count + CAP_IM_TG_SESSION_PAGE_SIZE - 1) / CAP_IM_TG_SESSION_PAGE_SIZE;
@@ -233,7 +233,7 @@ static void cap_im_tg_dialog_sessions_render(const cap_im_tg_cmd_ctx_t *ctx,
     text = calloc(1, CAP_IM_TG_DIALOG_BUF);
     if (!text) { cJSON_Delete(result); return; }
     char header[96];
-    cap_im_tg_fmt(header, sizeof(header), ctx->lang, "sessions_title", (int)count);
+    cap_im_tg_fmt(header, sizeof(header), ctx->lang, CAP_IM_TG_STR_SESSIONS_TITLE, (int)count);
     used = (size_t)snprintf(text, CAP_IM_TG_DIALOG_BUF, "%s", header);
     if (note && note[0] && used + strlen(note) + 4 < CAP_IM_TG_DIALOG_BUF) {
         used += (size_t)snprintf(text + used, CAP_IM_TG_DIALOG_BUF - used, "\n\n%s", note);
@@ -254,7 +254,7 @@ static void cap_im_tg_dialog_sessions_render(const cap_im_tg_cmd_ctx_t *ctx,
         if (last_ms > 0) cap_im_tg_format_clock((int64_t)(last_ms / 1000.0), stamp, sizeof(stamp));
         snprintf(line, sizeof(line), "\n%s%s · %s%s%s",
                  current ? "◆ " : "• ",
-                 title && title[0] ? title : cap_im_tg_tr(ctx->lang, "sessions_untitled"),
+                 title && title[0] ? title : cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SESSIONS_UNTITLED),
                  stamp[0] ? stamp : "—",
                  pinned ? " · 📌" : "",
                  current ? " · ●" : "");
@@ -264,7 +264,7 @@ static void cap_im_tg_dialog_sessions_render(const cap_im_tg_cmd_ctx_t *ctx,
     }
     if (pages > 1) {
         char page_line[64];
-        cap_im_tg_fmt(page_line, sizeof(page_line), ctx->lang, "sessions_page",
+        cap_im_tg_fmt(page_line, sizeof(page_line), ctx->lang, CAP_IM_TG_STR_SESSIONS_PAGE,
                       (int)(page + 1), (int)pages);
         if (used + strlen(page_line) + 4 < CAP_IM_TG_DIALOG_BUF) {
             snprintf(text + used, CAP_IM_TG_DIALOG_BUF - used, "\n%s", page_line);
@@ -384,8 +384,8 @@ static esp_err_t cap_im_tg_sessions_confirm(const cap_im_tg_cmd_ctx_t *ctx,
         return ESP_ERR_NO_MEM;
     }
     snprintf(data, sizeof(data), "cfm:%s", token);
-    (void)cap_im_tg_kb_add(kb, cap_im_tg_tr(ctx->lang, "btn_confirm"), data);
-    (void)cap_im_tg_kb_add(kb, cap_im_tg_tr(ctx->lang, "btn_cancel"), "dlg:list");
+    (void)cap_im_tg_kb_add(kb, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CONFIRM), data);
+    (void)cap_im_tg_kb_add(kb, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CANCEL), "dlg:list");
     char *keyboard = cap_im_tg_kb_finish(kb);
     esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM, text, keyboard);
     free(keyboard);
@@ -397,12 +397,12 @@ static esp_err_t cap_im_tg_sessions_pin(const cap_im_tg_cmd_ctx_t *ctx, bool pin
     claw_session_info_t info;
     esp_err_t err = cap_im_tg_current_catalog_info(&info);
 
-    if (err != ESP_OK) return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_no_session"));
+    if (err != ESP_OK) return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_NO_SESSION));
     err = claw_session_mgr_catalog_set_pinned(info.id, pinned);
-    if (err != ESP_OK) return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+    if (err != ESP_OK) return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
     cap_im_tg_dialog_sessions_render(ctx, 0,
-                                     cap_im_tg_tr(ctx->lang, pinned ? "sessions_pinned_done"
-                                                                   : "sessions_unpinned_done"));
+                                     cap_im_tg_tr(ctx->lang, pinned ? CAP_IM_TG_STR_SESSIONS_PINNED_DONE
+                                                                   : CAP_IM_TG_STR_SESSIONS_UNPINNED_DONE));
     return ESP_OK;
 }
 
@@ -411,43 +411,43 @@ static esp_err_t cap_im_tg_sessions_delete(const cap_im_tg_cmd_ctx_t *ctx)
     claw_session_info_t info;
     esp_err_t err = cap_im_tg_current_catalog_info(&info);
 
-    if (err != ESP_OK) return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_no_session"));
+    if (err != ESP_OK) return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_NO_SESSION));
     if (!ctx->confirmed) {
         return cap_im_tg_sessions_confirm(ctx, "delete",
-                                          cap_im_tg_tr(ctx->lang, "sessions_delete_confirm"));
+                                          cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SESSIONS_DELETE_CONFIRM));
     }
     err = cap_im_tg_session_delete_by_public_id(info.id);
     if (err == ESP_ERR_INVALID_STATE) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "sessions_busy"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SESSIONS_BUSY));
     }
-    if (err != ESP_OK) return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
-    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "sessions_deleted"));
+    if (err != ESP_OK) return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
+    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SESSIONS_DELETED));
 }
 
 static esp_err_t cap_im_tg_sessions_cleanup(const cap_im_tg_cmd_ctx_t *ctx)
 {
     cap_im_tg_ui_config_t ui = cap_im_tg_ui_config();
     if (ui.session_retention_days == 0) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "sessions_cleanup_disabled"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SESSIONS_CLEANUP_DISABLED));
     }
     char current[CLAW_SESSION_MGR_ID_SIZE] = {0};
     (void)cap_im_tg_current_session(current, sizeof(current));
     cJSON *candidates = cap_im_tg_cleanup_candidates(ui.session_retention_days, current);
     if (!candidates || cJSON_GetArraySize(candidates) == 0) {
         cJSON_Delete(candidates);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "sessions_cleanup_empty"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SESSIONS_CLEANUP_EMPTY));
     }
     if (ctx->confirmed) {
         int deleted = cap_im_tg_cleanup_execute(candidates, current);
         cJSON_Delete(candidates);
         char text[128];
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "sessions_cleanup_done", deleted);
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_SESSIONS_CLEANUP_DONE, deleted);
         return cap_im_tg_reply(ctx, text);
     }
     char *text = calloc(1, 1024);
     if (!text) { cJSON_Delete(candidates); return ESP_ERR_NO_MEM; }
     char title[96];
-    cap_im_tg_fmt(title, sizeof(title), ctx->lang, "sessions_cleanup_title",
+    cap_im_tg_fmt(title, sizeof(title), ctx->lang, CAP_IM_TG_STR_SESSIONS_CLEANUP_TITLE,
                   cJSON_GetArraySize(candidates));
     size_t used = (size_t)snprintf(text, 1024, "%s", title);
     cJSON *item;
@@ -456,7 +456,7 @@ static esp_err_t cap_im_tg_sessions_cleanup(const cap_im_tg_cmd_ctx_t *ctx)
         const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(item, "title"));
         used += (size_t)snprintf(text + used, 1024 - used, "\n• %s",
                                  name && name[0] ? name
-                                                 : cap_im_tg_tr(ctx->lang, "sessions_untitled"));
+                                                 : cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SESSIONS_UNTITLED));
     }
     cJSON_Delete(candidates);
     esp_err_t err = cap_im_tg_sessions_confirm(ctx, "cleanup", text);
@@ -492,7 +492,7 @@ static esp_err_t cap_im_tg_dialog_switch(const cap_im_tg_cmd_ctx_t *ctx, const c
         return ESP_OK;
     }
     if (!claw_session_mgr_alias_is_valid(alias)) {
-        cap_im_tg_fmt(note, sizeof(note), ctx->lang, "switch_missing", alias);
+        cap_im_tg_fmt(note, sizeof(note), ctx->lang, CAP_IM_TG_STR_SWITCH_MISSING, alias);
         cap_im_tg_dialog_sessions_render(ctx, 0, note);
         return ESP_OK;
     }
@@ -503,11 +503,11 @@ static esp_err_t cap_im_tg_dialog_switch(const cap_im_tg_cmd_ctx_t *ctx, const c
                                                out_alias,
                                                sizeof(out_alias));
     if (err == ESP_OK) {
-        cap_im_tg_fmt(note, sizeof(note), ctx->lang, "switch_ok", out_alias);
+        cap_im_tg_fmt(note, sizeof(note), ctx->lang, CAP_IM_TG_STR_SWITCH_OK, out_alias);
     } else if (err == ESP_ERR_NOT_FOUND) {
-        cap_im_tg_fmt(note, sizeof(note), ctx->lang, "switch_missing", alias);
+        cap_im_tg_fmt(note, sizeof(note), ctx->lang, CAP_IM_TG_STR_SWITCH_MISSING, alias);
     } else {
-        cap_im_tg_fmt(note, sizeof(note), ctx->lang, "err_generic");
+        cap_im_tg_fmt(note, sizeof(note), ctx->lang, CAP_IM_TG_STR_ERR_GENERIC);
     }
     /* The menu reflects the active session immediately. */
     cap_im_tg_dialog_sessions_render(ctx, 0, note);
@@ -535,19 +535,19 @@ esp_err_t cap_im_tg_cmd_rename(const cap_im_tg_cmd_ctx_t *ctx)
     if (!title[0]) {
         char prompt[160];
 
-        cap_im_tg_fmt(prompt, sizeof(prompt), ctx->lang, "rename_prompt",
+        cap_im_tg_fmt(prompt, sizeof(prompt), ctx->lang, CAP_IM_TG_STR_RENAME_PROMPT,
                       CLAW_SESSION_TITLE_SIZE - 1);
         cap_im_tg_pending_set(CAP_IM_TG_PENDING_RENAME);
         return cap_im_tg_reply(ctx, prompt);
     }
     if (!cap_im_tg_dialog_title_is_valid(title)) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "rename_invalid",
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_RENAME_INVALID,
                       CLAW_SESSION_TITLE_SIZE - 1);
         return cap_im_tg_reply(ctx, text);
     }
     err = cap_im_tg_dialog_map(&map);
     if (err != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_no_session"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_NO_SESSION));
     }
     err = claw_session_mgr_set_chat_session_title(0,
                                                   "telegram",
@@ -555,10 +555,10 @@ esp_err_t cap_im_tg_cmd_rename(const cap_im_tg_cmd_ctx_t *ctx)
                                                   map.current_alias,
                                                   title);
     if (err != ESP_OK) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "rename_failed", esp_err_to_name(err));
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_RENAME_FAILED, esp_err_to_name(err));
         return cap_im_tg_reply(ctx, text);
     }
-    cap_im_tg_fmt(text, sizeof(text), ctx->lang, "rename_done", title);
+    cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_RENAME_DONE, title);
     return cap_im_tg_reply(ctx, text);
 }
 
@@ -575,28 +575,28 @@ esp_err_t cap_im_tg_cmd_history(const cap_im_tg_cmd_ctx_t *ctx)
     esp_err_t err;
 
     if (arg[0] && !cap_im_tg_parse_u32(arg, 1, CAP_IM_TG_HISTORY_LIMIT_MAX, &count)) {
-        cap_im_tg_fmt(usage, sizeof(usage), ctx->lang, "history_usage",
+        cap_im_tg_fmt(usage, sizeof(usage), ctx->lang, CAP_IM_TG_STR_HISTORY_USAGE,
                       CAP_IM_TG_HISTORY_LIMIT_MAX);
         return cap_im_tg_reply(ctx, usage);
     }
     err = cap_im_tg_current_session(session_id, sizeof(session_id));
     if (err != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_no_session"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_NO_SESSION));
     }
     err = claw_memory_read_session_messages(session_id, 0, count, &page);
     if (err == ESP_ERR_NOT_FOUND) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "history_empty"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HISTORY_EMPTY));
     }
     if (err != ESP_OK || !page) {
         cJSON_Delete(page);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "history_failed"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HISTORY_FAILED));
     }
     messages = cJSON_GetObjectItem(page, "messages");
     int total = cJSON_IsArray(messages) ? cJSON_GetArraySize(messages) : 0;
 
     if (total == 0) {
         cJSON_Delete(page);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "history_empty"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HISTORY_EMPTY));
     }
     text = calloc(1, CAP_IM_TG_DIALOG_BUF * 2);
     if (!text) {
@@ -605,7 +605,7 @@ esp_err_t cap_im_tg_cmd_history(const cap_im_tg_cmd_ctx_t *ctx)
     }
     char header[96];
 
-    cap_im_tg_fmt(header, sizeof(header), ctx->lang, "history_title", total);
+    cap_im_tg_fmt(header, sizeof(header), ctx->lang, CAP_IM_TG_STR_HISTORY_TITLE, total);
     snprintf(text, CAP_IM_TG_DIALOG_BUF * 2, "%s", header);
     used = strlen(text);
 
@@ -622,7 +622,7 @@ esp_err_t cap_im_tg_cmd_history(const cap_im_tg_cmd_ctx_t *ctx)
             continue;
         }
         cap_im_tg_fmt(line, sizeof(line), ctx->lang,
-                      strcmp(role, "user") == 0 ? "history_item_user" : "history_item_agent",
+                      strcmp(role, "user") == 0 ? CAP_IM_TG_STR_HISTORY_ITEM_USER : CAP_IM_TG_STR_HISTORY_ITEM_AGENT,
                       value);
         if (used + strlen(line) + 4 >= CAP_IM_TG_DIALOG_BUF * 2) {
             break;
@@ -680,12 +680,12 @@ void cap_im_tg_cmd_dialog_callback(const cap_im_tg_cmd_ctx_t *ctx,
     }
     if (strcmp(verb, "skill") == 0) {
         (void)cap_im_tg_ui_strip(ctx);
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_save_usage"));
+        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_SAVE_USAGE));
         return;
     }
     if (strcmp(verb, "cancel") == 0) {
         cap_im_tg_pending_clear();
-        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "pending_cancelled"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PENDING_CANCELLED));
         return;
     }
     if (strcmp(verb, "close") == 0) {

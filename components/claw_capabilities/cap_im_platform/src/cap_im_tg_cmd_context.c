@@ -41,9 +41,9 @@ esp_err_t cap_im_tg_cmd_summarize(const cap_im_tg_cmd_ctx_t *ctx)
     if (cap_im_tg_publish_text(ctx->chat_id, ctx->user_id, ctx->message_id,
                                cap_im_tg_summary_prompt) != ESP_OK) {
         cap_im_tg_progress_finish(ctx->chat_id, true, true);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "summarize_failed"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SUMMARIZE_FAILED));
     }
-    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "summarize_started"));
+    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SUMMARIZE_STARTED));
 }
 
 static void cap_im_tg_export_sanitize(const char *alias, char *out, size_t size)
@@ -76,19 +76,19 @@ static esp_err_t cap_im_tg_export_json(const cap_im_tg_cmd_ctx_t *ctx,
 
     if (err != ESP_OK || !json || !json[0] || strcmp(json, "[]") == 0) {
         free(json);
-        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "export_empty"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_EMPTY));
     }
     if (strlen(json) > CAP_IM_TG_EXPORT_MAX) {
         free(json);
-        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "export_too_large"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_TOO_LARGE));
     }
     cap_im_tg_export_sanitize(alias, safe_alias, sizeof(safe_alias));
     snprintf(filename, sizeof(filename), "dialog-%s.json", safe_alias);
-    cap_im_tg_fmt(caption, sizeof(caption), ctx->lang, "export_caption", "JSON");
+    cap_im_tg_fmt(caption, sizeof(caption), ctx->lang, CAP_IM_TG_STR_EXPORT_CAPTION, "JSON");
     err = cap_im_tg_api_send_text_document(ctx->chat_id, filename, json, caption);
     free(json);
     if (err != ESP_OK) {
-        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "export_failed"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_FAILED));
     }
     return cap_im_tg_ui_close(ctx, NULL);
 }
@@ -105,14 +105,14 @@ static esp_err_t cap_im_tg_export_markdown(const cap_im_tg_cmd_ctx_t *ctx,
 
     if (err != ESP_OK || !page) {
         cJSON_Delete(page);
-        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "export_empty"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_EMPTY));
     }
     cJSON *messages = cJSON_GetObjectItem(page, "messages");
     int total = cJSON_IsArray(messages) ? cJSON_GetArraySize(messages) : 0;
 
     if (total == 0) {
         cJSON_Delete(page);
-        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "export_empty"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_EMPTY));
     }
     char *text = calloc(1, CAP_IM_TG_EXPORT_MAX);
 
@@ -128,11 +128,11 @@ static esp_err_t cap_im_tg_export_markdown(const cap_im_tg_cmd_ctx_t *ctx,
     char line_date[96];
     char line_count[64];
 
-    cap_im_tg_fmt(line_session, sizeof(line_session), ctx->lang, "export_doc_session", alias);
-    cap_im_tg_fmt(line_date, sizeof(line_date), ctx->lang, "export_doc_date", stamp);
-    cap_im_tg_fmt(line_count, sizeof(line_count), ctx->lang, "export_doc_messages", total);
+    cap_im_tg_fmt(line_session, sizeof(line_session), ctx->lang, CAP_IM_TG_STR_EXPORT_DOC_SESSION, alias);
+    cap_im_tg_fmt(line_date, sizeof(line_date), ctx->lang, CAP_IM_TG_STR_EXPORT_DOC_DATE, stamp);
+    cap_im_tg_fmt(line_count, sizeof(line_count), ctx->lang, CAP_IM_TG_STR_EXPORT_DOC_MESSAGES, total);
     snprintf(header, sizeof(header), "%s\n\n%s\n%s\n%s\n",
-             cap_im_tg_tr(ctx->lang, "export_doc_title"),
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_DOC_TITLE),
              line_session, line_date, line_count);
     size_t used = strlen(header);
 
@@ -144,7 +144,7 @@ static esp_err_t cap_im_tg_export_markdown(const cap_im_tg_cmd_ctx_t *ctx,
         const char *content = cJSON_GetStringValue(cJSON_GetObjectItem(item, "text"));
         const char *title = cap_im_tg_tr(ctx->lang,
                                          (role && strcmp(role, "user") == 0) ?
-                                         "export_role_user" : "export_role_agent");
+                                         CAP_IM_TG_STR_EXPORT_ROLE_USER : CAP_IM_TG_STR_EXPORT_ROLE_AGENT);
         int written;
 
         if (!content) {
@@ -164,11 +164,11 @@ static esp_err_t cap_im_tg_export_markdown(const cap_im_tg_cmd_ctx_t *ctx,
 
     cap_im_tg_export_sanitize(alias, safe_alias, sizeof(safe_alias));
     snprintf(filename, sizeof(filename), "dialog-%s.md", safe_alias);
-    cap_im_tg_fmt(caption, sizeof(caption), ctx->lang, "export_caption", "Markdown");
+    cap_im_tg_fmt(caption, sizeof(caption), ctx->lang, CAP_IM_TG_STR_EXPORT_CAPTION, "Markdown");
     err = cap_im_tg_api_send_text_document(ctx->chat_id, filename, text, caption);
     free(text);
     if (err != ESP_OK) {
-        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "export_failed"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_FAILED));
     }
     return cap_im_tg_ui_close(ctx, NULL);
 }
@@ -181,7 +181,7 @@ static esp_err_t cap_im_tg_export_run(const cap_im_tg_cmd_ctx_t *ctx, bool json_
     esp_err_t err = cap_im_tg_current_session(session_id, sizeof(session_id));
 
     if (err != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_no_session"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_NO_SESSION));
     }
     if (claw_session_mgr_list_chat_sessions(0, "telegram", cap_im_tg_admin_id(), &map) == ESP_OK) {
         strlcpy(alias, map.current_alias, sizeof(alias));
@@ -203,7 +203,7 @@ esp_err_t cap_im_tg_cmd_export(const cap_im_tg_cmd_ctx_t *ctx)
         return cap_im_tg_export_run(ctx, false);
     }
     if (arg[0]) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "export_usage"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_USAGE));
     }
     cJSON *keyboard = cap_im_tg_kb_new();
     char *markup;
@@ -211,12 +211,12 @@ esp_err_t cap_im_tg_cmd_export(const cap_im_tg_cmd_ctx_t *ctx)
     if (!keyboard) {
         return ESP_ERR_NO_MEM;
     }
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "export_md"), "exp:md");
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "export_json"), "exp:json");
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_close"), "dlg:close");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_MD), "exp:md");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_JSON), "exp:json");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CLOSE), "dlg:close");
     markup = cap_im_tg_kb_finish(keyboard);
     esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU,
-                                      cap_im_tg_tr(ctx->lang, "export_choose"), markup);
+                                      cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_EXPORT_CHOOSE), markup);
 
     free(markup);
     return err;
@@ -228,10 +228,10 @@ static esp_err_t cap_im_tg_pin_store(const cap_im_tg_cmd_ctx_t *ctx, const char 
     char reply[256];
 
     if (!text || !text[0]) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pin_hint"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PIN_HINT));
     }
     if (strlen(text) > CAP_IM_TG_PIN_MAX) {
-        cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "pin_too_long", CAP_IM_TG_PIN_MAX);
+        cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, CAP_IM_TG_STR_PIN_TOO_LONG, CAP_IM_TG_PIN_MAX);
         return cap_im_tg_reply(ctx, reply);
     }
     strlcpy(item.content, text, sizeof(item.content));
@@ -240,10 +240,10 @@ static esp_err_t cap_im_tg_pin_store(const cap_im_tg_cmd_ctx_t *ctx, const char 
     esp_err_t err = claw_memory_store(&item);
 
     if (err != ESP_OK) {
-        cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "pin_failed", esp_err_to_name(err));
+        cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, CAP_IM_TG_STR_PIN_FAILED, esp_err_to_name(err));
         return cap_im_tg_reply(ctx, reply);
     }
-    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pin_ok"));
+    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PIN_OK));
 }
 
 static void cap_im_tg_pin_render(const cap_im_tg_cmd_ctx_t *ctx)
@@ -263,7 +263,7 @@ static void cap_im_tg_pin_render(const cap_im_tg_cmd_ctx_t *ctx)
     if (claw_memory_list(&json) != ESP_OK) {
         free(text);
         cJSON_Delete(keyboard);
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "memory_unavailable"));
+        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_MEMORY_UNAVAILABLE));
         return;
     }
     root = cJSON_Parse(json);
@@ -272,7 +272,7 @@ static void cap_im_tg_pin_render(const cap_im_tg_cmd_ctx_t *ctx)
         cJSON_Delete(root);
         free(text);
         cJSON_Delete(keyboard);
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "memory_unavailable"));
+        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_MEMORY_UNAVAILABLE));
         return;
     }
     cJSON *item = NULL;
@@ -309,19 +309,19 @@ static void cap_im_tg_pin_render(const cap_im_tg_cmd_ctx_t *ctx)
         free(lines);
         free(text);
         cJSON_Delete(keyboard);
-        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "pin_empty"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PIN_EMPTY));
         return;
     }
-    cap_im_tg_fmt(text, CAP_IM_TG_PIN_BUF, ctx->lang, "pin_list_title", count);
+    cap_im_tg_fmt(text, CAP_IM_TG_PIN_BUF, ctx->lang, CAP_IM_TG_STR_PIN_LIST_TITLE, count);
     used = strlen(text);
     snprintf(text + used, CAP_IM_TG_PIN_BUF - used, "%s", lines);
     used = strlen(text);
     if (used + 80 < CAP_IM_TG_PIN_BUF) {
         snprintf(text + used, CAP_IM_TG_PIN_BUF - used, "\n\n%s",
-                 cap_im_tg_tr(ctx->lang, "pin_hint"));
+                 cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PIN_HINT));
     }
     free(lines);
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_close"), "dlg:close");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CLOSE), "dlg:close");
     char *markup = cap_im_tg_kb_finish(keyboard);
 
     (void)cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, markup);
@@ -343,11 +343,11 @@ esp_err_t cap_im_tg_cmd_pin(const cap_im_tg_cmd_ctx_t *ctx)
         esp_err_t err = cap_im_tg_current_session(session_id, sizeof(session_id));
 
         if (err != ESP_OK) {
-            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_no_session"));
+            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_NO_SESSION));
         }
         if (claw_memory_read_session_messages(session_id, 0, 1, &page) != ESP_OK || !page) {
             cJSON_Delete(page);
-            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pin_nothing_last"));
+            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PIN_NOTHING_LAST));
         }
         cJSON *messages = cJSON_GetObjectItem(page, "messages");
         cJSON *last = cJSON_IsArray(messages) ? cJSON_GetArrayItem(messages, 0) : NULL;
@@ -374,32 +374,32 @@ esp_err_t cap_im_tg_cmd_compact(const cap_im_tg_cmd_ctx_t *ctx)
             cap_im_tg_current_session(session_id, sizeof(session_id)) == ESP_OK ?
             session_id : NULL);
         if (err != ESP_OK) {
-            cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "compact_failed",
+            cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, CAP_IM_TG_STR_COMPACT_FAILED,
                           esp_err_to_name(err));
             return cap_im_tg_reply(ctx, reply);
         }
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "compact_cleared"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_COMPACT_CLEARED));
     }
     if (arg[0] && !cap_im_tg_parse_u32(arg, 2, 48, &keep)) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "compact_usage"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_COMPACT_USAGE));
     }
     if (cap_im_tg_current_session(session_id, sizeof(session_id)) != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_no_session"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_NO_SESSION));
     }
     err = claw_memory_compact_session(session_id, keep, &skipped, summary, sizeof(summary));
     if (err == ESP_ERR_INVALID_STATE) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "compact_none"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_COMPACT_NONE));
     }
     if (err != ESP_OK) {
-        cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "compact_failed",
+        cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, CAP_IM_TG_STR_COMPACT_FAILED,
                       esp_err_to_name(err));
         return cap_im_tg_reply(ctx, reply);
     }
-    cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "compact_ok", (int)skipped);
+    cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, CAP_IM_TG_STR_COMPACT_OK, (int)skipped);
     size_t used = strlen(reply);
     char note[160];
 
-    cap_im_tg_fmt(note, sizeof(note), ctx->lang, "compact_note", (int)keep);
+    cap_im_tg_fmt(note, sizeof(note), ctx->lang, CAP_IM_TG_STR_COMPACT_NOTE, (int)keep);
     snprintf(reply + used, sizeof(reply) - used, "\n%s", note);
     return cap_im_tg_reply(ctx, reply);
 }
@@ -415,7 +415,7 @@ void cap_im_tg_cmd_pin_callback(const cap_im_tg_cmd_ctx_t *ctx,
         esp_err_t err = claw_memory_forget(arg);
 
         if (err != ESP_OK) {
-            (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pin_failed"));
+            (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PIN_FAILED));
             return;
         }
         cap_im_tg_pin_render(ctx);

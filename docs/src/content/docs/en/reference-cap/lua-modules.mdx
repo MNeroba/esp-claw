@@ -65,6 +65,10 @@ Pure Lua modules may provide only managed resources such as `lib/`, `test/`, and
     In `edge_agent`, every module is controlled by Kconfig. When the firmware is not built with a module's component, Lua scripts cannot use that module.
 </Aside>
 
+<Aside type="note" title="Boards without a built-in display">
+    Enabled `display` and `lvgl` modules can still be loaded on boards without an LCD, including ESP32-S3 N16R8. `display.color(...)` and `display.load_font(...)` remain available; close loaded fonts when finished. `display.open(...)` and `lvgl.init(...)` reject otherwise valid calls with `ESP_ERR_NOT_SUPPORTED`. Screen and widget operations require an initialized display. The `image` module and image analysis do not require a display.
+</Aside>
+
 ## Hardware ownership and exit cleanup
 
 Hardware objects claim resources through a shared registry: opening fails when a resource is unregistered or already held exclusively. Board code and providers register resources; scripts open, use, and close objects. `i2c.new(...)` creates a bus, while `i2c.borrow(0)` borrows the initialized board bus. Device addresses remain exclusive, so borrowing cannot override board devices.

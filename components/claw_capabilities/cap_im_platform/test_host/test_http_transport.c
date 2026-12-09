@@ -67,7 +67,7 @@ const char *cap_im_tg_bot_token(void) { return "test-token"; }
 bool cap_im_tg_chat_is_admin(const char *chat_id) { return strcmp(chat_id, "123") == 0; }
 cap_im_tg_ui_config_t cap_im_tg_ui_config(void) { return (cap_im_tg_ui_config_t){0}; }
 int cap_im_tg_lang_current(void) { return 0; }
-const char *cap_im_tg_tr(int lang, const char *key) { (void)lang; return key; }
+const char *cap_im_tg_tr(int lang, cap_im_tg_i18n_id_t id) { (void)lang; return host_i18n_key(id); }
 cJSON *cap_im_tg_kb_new(void) { return cJSON_CreateArray(); }
 esp_err_t cap_im_tg_kb_add(cJSON *keyboard, const char *text, const char *data)
 { (void)keyboard; (void)text; (void)data; return ESP_OK; }

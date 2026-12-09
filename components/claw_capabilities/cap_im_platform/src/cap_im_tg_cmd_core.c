@@ -87,17 +87,17 @@ esp_err_t cap_im_tg_cmd_start(const cap_im_tg_cmd_ctx_t *ctx)
     cap_im_tg_fmt(text,
                   CAP_IM_TG_TEXT_BUF_SIZE,
                   ctx->lang,
-                  "start_body",
+                  CAP_IM_TG_STR_START_BODY,
                   alias[0] ? alias : "-",
                   cap_im_tg_model_name(model, sizeof(model))[0] ? model
-                  : cap_im_tg_tr(ctx->lang, "model_unknown"),
+                  : cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_MODEL_UNKNOWN),
                   uptime);
     size_t used = strlen(text);
 
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used,
-                     cap_im_tg_tr(ctx->lang, "start_capabilities"));
+                     cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_START_CAPABILITIES));
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used,
-                     cap_im_tg_tr(ctx->lang, "start_help_hint"));
+                     cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_START_HELP_HINT));
     err = cap_im_tg_reply(ctx, text);
     free(text);
     return err;
@@ -154,14 +154,14 @@ esp_err_t cap_im_tg_cmd_help(const cap_im_tg_cmd_ctx_t *ctx)
                      hint && hint[0] ? " " : "",
                      hint ? hint : "",
                      cap_im_tg_command_description(cmd, ctx->lang),
-                     available ? "" : cap_im_tg_tr(ctx->lang, "help_unavailable"));
+                     available ? "" : cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HELP_UNAVAILABLE));
             cap_im_tg_append(text, CAP_IM_TG_HELP_BUF_SIZE, &used, line);
             any = true;
         }
     }
 
     if (!any) {
-        cap_im_tg_fmt(usage, sizeof(usage), ctx->lang, "help_usage",
+        cap_im_tg_fmt(usage, sizeof(usage), ctx->lang, CAP_IM_TG_STR_HELP_USAGE,
                       "core, dialog, llm, memory, skills, scheduler, files, system");
         free(text);
         return cap_im_tg_reply(ctx, usage);
@@ -175,10 +175,10 @@ esp_err_t cap_im_tg_cmd_help(const cap_im_tg_cmd_ctx_t *ctx)
     }
     snprintf(document, CAP_IM_TG_HELP_BUF_SIZE + 256,
              "%s\n\n%s\n%s\n\n%s",
-             cap_im_tg_tr(ctx->lang, "help_examples_title"),
-             cap_im_tg_tr(ctx->lang, "help_example_new"),
-             cap_im_tg_tr(ctx->lang, "help_example_remind"),
-             cap_im_tg_tr(ctx->lang, "help_footer"));
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HELP_EXAMPLES_TITLE),
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HELP_EXAMPLE_NEW),
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HELP_EXAMPLE_REMIND),
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HELP_FOOTER));
     /* Replace the placeholder block with the generated command list. */
     size_t needed = strlen(text) + strlen(document) + 64;
     char *full = calloc(1, needed);
@@ -189,7 +189,7 @@ esp_err_t cap_im_tg_cmd_help(const cap_im_tg_cmd_ctx_t *ctx)
         return ESP_ERR_NO_MEM;
     }
     snprintf(full, needed, "%s\n%s\n%s",
-             cap_im_tg_tr(ctx->lang, "help_title"),
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HELP_TITLE),
              text,
              document);
     err = cap_im_tg_reply(ctx, full);
@@ -236,14 +236,14 @@ esp_err_t cap_im_tg_cmd_status(const cap_im_tg_cmd_ctx_t *ctx)
                            psram_total, sizeof(psram_total));
 
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used,
-                     cap_im_tg_tr(ctx->lang, "status_title"));
+                     cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_STATUS_TITLE));
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, "\n");
 
     char line[320];
 
     if (phase == CLAW_CORE_AGENT_LOOP_PHASE_IDLE) {
         snprintf(line, sizeof(line), "\n%s",
-                 cap_im_tg_tr(ctx->lang, "status_agent_idle"));
+                 cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_STATUS_AGENT_IDLE));
     } else {
         const char *stage = "working";
 
@@ -262,7 +262,7 @@ esp_err_t cap_im_tg_cmd_status(const cap_im_tg_cmd_ctx_t *ctx)
             stage = "context";
             break;
         }
-        cap_im_tg_fmt(line, sizeof(line), ctx->lang, "status_agent_busy", stage);
+        cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_STATUS_AGENT_BUSY, stage);
         char prefixed[360];
 
         snprintf(prefixed, sizeof(prefixed), "\n%s", line);
@@ -272,27 +272,27 @@ esp_err_t cap_im_tg_cmd_status(const cap_im_tg_cmd_ctx_t *ctx)
 
     snprintf(line, sizeof(line), "\n");
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, line);
-    cap_im_tg_fmt(line, sizeof(line), ctx->lang, "status_session", alias[0] ? alias : "-");
+    cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_STATUS_SESSION, alias[0] ? alias : "-");
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, "\n");
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, line);
-    cap_im_tg_fmt(line, sizeof(line), ctx->lang, "status_model",
-                  model[0] ? model : cap_im_tg_tr(ctx->lang, "model_unknown"));
+    cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_STATUS_MODEL,
+                  model[0] ? model : cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_MODEL_UNKNOWN));
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, "\n");
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, line);
-    cap_im_tg_fmt(line, sizeof(line), ctx->lang, "status_uptime", uptime);
+    cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_STATUS_UPTIME, uptime);
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, "\n");
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, line);
-    cap_im_tg_fmt(line, sizeof(line), ctx->lang, "status_ram", ram_free, ram_total);
+    cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_STATUS_RAM, ram_free, ram_total);
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, "\n");
     cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, line);
     if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0) {
-        cap_im_tg_fmt(line, sizeof(line), ctx->lang, "status_psram", psram_free, psram_total);
+        cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_STATUS_PSRAM, psram_free, psram_total);
         cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, "\n");
         cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, line);
     }
     if (core) {
         snprintf(line, sizeof(line), "\n%s: %llu",
-                 cap_im_tg_tr(ctx->lang, "status_tools"),
+                 cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_STATUS_TOOLS),
                  (unsigned long long)diag.tool_calls);
         cap_im_tg_append(text, CAP_IM_TG_TEXT_BUF_SIZE, &used, line);
     }
@@ -310,10 +310,10 @@ static void cap_im_tg_language_keyboard(char **out)
     if (!keyboard) {
         return;
     }
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, "language_auto"), "cfg:lang:auto");
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, "language_ru"), "cfg:lang:ru");
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, "language_en"), "cfg:lang:en");
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, "btn_close"), "dlg:close");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, CAP_IM_TG_STR_LANGUAGE_AUTO), "cfg:lang:auto");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, CAP_IM_TG_STR_LANGUAGE_RU), "cfg:lang:ru");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, CAP_IM_TG_STR_LANGUAGE_EN), "cfg:lang:en");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, CAP_IM_TG_STR_BTN_CLOSE), "dlg:close");
     *out = cap_im_tg_kb_finish(keyboard);
 }
 
@@ -322,11 +322,11 @@ static const char *cap_im_tg_language_label(cap_im_tg_language_t language,
 {
     switch (language) {
     case CAP_IM_TG_LANGUAGE_RU:
-        return cap_im_tg_tr(lang, "language_ru");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_LANGUAGE_RU);
     case CAP_IM_TG_LANGUAGE_EN:
-        return cap_im_tg_tr(lang, "language_en");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_LANGUAGE_EN);
     default:
-        return cap_im_tg_tr(lang, "language_auto");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_LANGUAGE_AUTO);
     }
 }
 
@@ -338,11 +338,11 @@ static esp_err_t cap_im_tg_language_menu(const cap_im_tg_cmd_ctx_t *ctx,
     char *keyboard = NULL;
     size_t used;
 
-    cap_im_tg_fmt(text, sizeof(text), lang, "language_title",
+    cap_im_tg_fmt(text, sizeof(text), lang, CAP_IM_TG_STR_LANGUAGE_TITLE,
                   cap_im_tg_language_label(config.language, lang));
     used = strlen(text);
     snprintf(text + used, sizeof(text) - used, "\n%s",
-             cap_im_tg_tr(lang, "language_note"));
+             cap_im_tg_tr(lang, CAP_IM_TG_STR_LANGUAGE_NOTE));
     cap_im_tg_language_keyboard(&keyboard);
     esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, keyboard);
 
@@ -365,7 +365,7 @@ esp_err_t cap_im_tg_cmd_language(const cap_im_tg_cmd_ctx_t *ctx)
     } else if (strcmp(arg, "en") == 0) {
         config.language = CAP_IM_TG_LANGUAGE_EN;
     } else {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "language_usage"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_LANGUAGE_USAGE));
     }
     esp_err_t err = cap_im_tg_ui_config_save(&config);
 
@@ -397,8 +397,8 @@ static void cap_im_tg_settings_keyboard(bool live_progress,
             char label[64];
 
             snprintf(label, sizeof(label), "%s: %s",
-                     cap_im_tg_tr(cap_im_tg_lang_current(), "btn_language"),
-                     cap_im_tg_tr(cap_im_tg_lang_current(), "language_auto"));
+                     cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_BTN_LANGUAGE),
+                     cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_LANGUAGE_AUTO));
             cJSON_AddStringToObject(button, "text", label);
             cJSON_AddStringToObject(button, "callback_data", "cfg:lang:auto");
             cJSON_AddItemToArray(row, button);
@@ -413,20 +413,20 @@ static void cap_im_tg_settings_keyboard(bool live_progress,
     {
         char quick_label[80];
         snprintf(quick_label, sizeof(quick_label), "%s: %s",
-                 cap_im_tg_tr(cap_im_tg_lang_current(), "settings_quick_actions"),
+                 cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_SETTINGS_QUICK_ACTIONS),
                  cap_im_tg_tr(cap_im_tg_lang_current(),
-                              quick_actions ? "settings_on" : "settings_off"));
+                              quick_actions ? CAP_IM_TG_STR_SETTINGS_ON : CAP_IM_TG_STR_SETTINGS_OFF));
         (void)cap_im_tg_kb_add(keyboard, quick_label,
                                quick_actions ? "cfg:qa:0" : "cfg:qa:1");
     }
     (void)cap_im_tg_kb_add(keyboard,
-                           cap_im_tg_tr(cap_im_tg_lang_current(), "btn_refresh"),
+                           cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_BTN_REFRESH),
                            "cfg:menu:refresh");
     (void)cap_im_tg_kb_add(keyboard,
-                           cap_im_tg_tr(cap_im_tg_lang_current(), "btn_sessions"),
+                           cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_BTN_SESSIONS),
                            "dlg:list");
     (void)cap_im_tg_kb_add(keyboard,
-                           cap_im_tg_tr(cap_im_tg_lang_current(), "btn_close"),
+                           cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_BTN_CLOSE),
                            "dlg:close");
     *out = cap_im_tg_kb_finish(keyboard);
 }
@@ -460,34 +460,34 @@ esp_err_t cap_im_tg_cmd_settings(const cap_im_tg_cmd_ctx_t *ctx)
         }
     }
 
-    snprintf(text, sizeof(text), "%s", cap_im_tg_tr(ctx->lang, "settings_title"));
+    snprintf(text, sizeof(text), "%s", cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SETTINGS_TITLE));
     used = strlen(text);
     char line[192];
 
     snprintf(line, sizeof(line), "\n%s: %s",
-             cap_im_tg_tr(ctx->lang, "settings_language"),
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SETTINGS_LANGUAGE),
              cap_im_tg_language_label(config.language, ctx->lang));
     cap_im_tg_append(text, sizeof(text), &used, line);
     snprintf(line, sizeof(line), "\n%s: %s",
-             cap_im_tg_tr(ctx->lang, "settings_progress"),
-             cap_im_tg_tr(ctx->lang, config.live_progress ? "settings_on" : "settings_off"));
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SETTINGS_PROGRESS),
+             cap_im_tg_tr(ctx->lang, config.live_progress ? CAP_IM_TG_STR_SETTINGS_ON : CAP_IM_TG_STR_SETTINGS_OFF));
     cap_im_tg_append(text, sizeof(text), &used, line);
     snprintf(line, sizeof(line), "\n%s: %s",
-             cap_im_tg_tr(ctx->lang, "settings_notifications"),
-             cap_im_tg_tr(ctx->lang, config.notifications ? "settings_on" : "settings_off"));
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SETTINGS_NOTIFICATIONS),
+             cap_im_tg_tr(ctx->lang, config.notifications ? CAP_IM_TG_STR_SETTINGS_ON : CAP_IM_TG_STR_SETTINGS_OFF));
     cap_im_tg_append(text, sizeof(text), &used, line);
     snprintf(line, sizeof(line), "\n%s: %s",
-             cap_im_tg_tr(ctx->lang, "settings_quick_actions"),
-             cap_im_tg_tr(ctx->lang, config.quick_actions ? "settings_on" : "settings_off"));
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SETTINGS_QUICK_ACTIONS),
+             cap_im_tg_tr(ctx->lang, config.quick_actions ? CAP_IM_TG_STR_SETTINGS_ON : CAP_IM_TG_STR_SETTINGS_OFF));
     cap_im_tg_append(text, sizeof(text), &used, line);
 
     const char *state_label = cap_im_tg_tr(ctx->lang,
-                                           strcmp(state, "ok") == 0 ? "menu_state_ok"
-                                           : strcmp(state, "failed") == 0 ? "menu_state_failed"
-                                           : strcmp(state, "disabled") == 0 ? "menu_state_disabled"
-                                           : "menu_state_pending");
+                                           strcmp(state, "ok") == 0 ? CAP_IM_TG_STR_MENU_STATE_OK
+                                           : strcmp(state, "failed") == 0 ? CAP_IM_TG_STR_MENU_STATE_FAILED
+                                           : strcmp(state, "disabled") == 0 ? CAP_IM_TG_STR_MENU_STATE_DISABLED
+                                           : CAP_IM_TG_STR_MENU_STATE_PENDING);
     snprintf(line, sizeof(line), "\n%s: %s (%d)",
-             cap_im_tg_tr(ctx->lang, "settings_menu"),
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SETTINGS_MENU),
              state_label,
              commands);
     cap_im_tg_append(text, sizeof(text), &used, line);
@@ -498,7 +498,7 @@ esp_err_t cap_im_tg_cmd_settings(const cap_im_tg_cmd_ctx_t *ctx)
             age_ms = 0;
         }
         cap_im_tg_format_duration((int64_t)(age_ms / 1000.0), age, sizeof(age));
-        cap_im_tg_fmt(last, sizeof(last), ctx->lang, "menu_ago", age);
+        cap_im_tg_fmt(last, sizeof(last), ctx->lang, CAP_IM_TG_STR_MENU_AGO, age);
         snprintf(line, sizeof(line), "\n%s", last);
         cap_im_tg_append(text, sizeof(text), &used, line);
     }

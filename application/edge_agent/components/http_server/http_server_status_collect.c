@@ -833,15 +833,11 @@ static void collect_memory(status_snapshot_t *snapshot)
     snapshot->psram_heap_available = snapshot->psram_registered > 0;
 
     /* Physical PSRAM capacity comes from the chip, not from the heap allocator.
-     * On this board 8 MiB are physically present but only ~5.19 MiB are registered
-     * as heap: with CONFIG_SPIRAM_XIP_FROM_PSRAM + CONFIG_SPIRAM_FETCH_INSTRUCTIONS
-     * the application .text (2 188 626 B, mapped at 0x42000020..0x4221656a) and with
-     * CONFIG_SPIRAM_RODATA the .rodata (691 528 B, 0x3c220020..0x3c2c8b68) live in
-     * PSRAM, and `.ext_ram.dummy` plus `.ext_ram.bss` push the heap start to
-     * _ext_ram_bss_end = 0x3c2d6388, i.e. 2 974 600 B below the 8 MiB end. That
-     * leaves 5 414 008 B (about 5.19 MiB once allocator metadata and alignment are
-     * accounted for) for the heap. The missing range holds real application
-     * segments, it is not vendor reserved memory. */
+     * With XIP, the page-aligned instruction/rodata reservations and external
+     * BSS reduce the heap region. ESP-IDF may return a rodata alignment gap as
+     * a separate pool. The layout changes with each build, so report measured
+     * heap values above instead of assuming a fixed amount remains from the
+     * physical chip capacity. See docs/development/ram-psram-accounting.md. */
 #if CONFIG_SPIRAM
     {
         size_t physical_size = esp_psram_get_size();

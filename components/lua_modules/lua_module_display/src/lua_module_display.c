@@ -11,18 +11,21 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "sdkconfig.h"
 #include "cap_lua.h"
+#include "display_text.h"
+#include "lauxlib.h"
+#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT || defined(__EMSCRIPTEN__)
 #include "display_bitmap.h"
 #include "display_core.h"
-#include "display_text.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "lauxlib.h"
 #include "lua_image.h"
 
 static const char *TAG = "lua_display";
+#endif
 #define DISPLAY_SCREEN_MT "display.screen"
 #define DISPLAY_FONT_MT "display.font"
 #define DISPLAY_OWNER "lua_display"
@@ -30,8 +33,9 @@ static const char *TAG = "lua_display";
 #define DISPLAY_EXIT_TASK_PRIORITY 5
 #define DISPLAY_EXIT_WAIT_MS 5000
 
-typedef struct { display_handle_t handle; display_service_session_handle_t pending_session; } lua_display_screen_t;
 typedef struct { display_font_handle_t handle; } lua_display_font_t;
+#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT || defined(__EMSCRIPTEN__)
+typedef struct { display_handle_t handle; display_service_session_handle_t pending_session; } lua_display_screen_t;
 typedef struct { char job_id[CAP_LUA_JOB_ID_LEN]; char output[256]; } lua_display_exit_ctx_t;
 
 static SemaphoreHandle_t s_guard;
@@ -39,6 +43,7 @@ static bool s_opened, s_exit_pending, s_recovering;
 static lua_display_screen_t s_orphan;
 static char s_job_id[CAP_LUA_JOB_ID_LEN];
 static char s_registry_screen_key;
+#endif
 
 static int lua_display_error(lua_State *L, const char *operation, esp_err_t err)
 {
@@ -75,6 +80,7 @@ static int lua_display_field_integer(lua_State *L, int table, const char *field,
     return value;
 }
 
+#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT || defined(__EMSCRIPTEN__)
 static bool lua_display_field_boolean(lua_State *L, int table, const char *field, bool fallback)
 {
     lua_display_raw_field(L, table, field);
@@ -318,6 +324,20 @@ static int lua_display_open(lua_State *L)
     screen->handle = handle;
     return 1;
 }
+#else
+static int lua_display_open(lua_State *L)
+{
+    int count = 1;
+    if (!lua_isnoneornil(L, 1)) {
+        luaL_checktype(L, 1, LUA_TTABLE);
+        count = lua_display_field_integer(L, 1, "framebuffer_count", 1);
+    }
+    if (count < 1 || count > 2) luaL_error(L, "display framebuffer_count must be 1 or 2");
+    /* The board service returns this before creating any display. Avoid
+     * retaining the renderer and allocating a doomed screen/guard here. */
+    return lua_display_error(L, "open", ESP_ERR_NOT_SUPPORTED);
+}
+#endif
 
 static int lua_display_pack_color(lua_State *L)
 {
@@ -327,6 +347,7 @@ static int lua_display_pack_color(lua_State *L)
     return 1;
 }
 
+#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT || defined(__EMSCRIPTEN__)
 static void lua_display_table_integer(lua_State *L, const char *field, lua_Integer value)
 {
     lua_pushinteger(L, value);
@@ -603,6 +624,8 @@ static int lua_display_image(lua_State *L)
     return err == ESP_OK ? 0 : lua_display_error(L, "image", err);
 }
 
+#endif
+
 static int lua_display_font_close(lua_State *L)
 {
     lua_display_font_t *font = luaL_checkudata(L, 1, DISPLAY_FONT_MT);
@@ -625,6 +648,7 @@ static int lua_display_load_font(lua_State *L)
     return 1;
 }
 
+#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT || defined(__EMSCRIPTEN__)
 static display_text_options_t lua_display_text_options(lua_State *L, int index)
 {
     display_text_options_t options = { .font_size = 24, .color = {.r = 255, .g = 255, .b = 255, .a = 255} };
@@ -681,23 +705,28 @@ static const luaL_Reg s_screen_methods[] = {
     {"text", lua_display_text}, {"measure_text", lua_display_measure_text},
     {NULL, NULL},
 };
+#endif
 
 int luaopen_display(lua_State *L)
 {
+#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT || defined(__EMSCRIPTEN__)
     lua_pushboolean(L, false);
     lua_rawsetp(L, LUA_REGISTRYINDEX, &s_registry_screen_key);
+#endif
     if (luaL_newmetatable(L, DISPLAY_FONT_MT)) {
         lua_pushcfunction(L, lua_display_font_close); lua_setfield(L, -2, "__gc");
         lua_pushcfunction(L, lua_display_font_close); lua_setfield(L, -2, "__close");
         lua_newtable(L); lua_pushcfunction(L, lua_display_font_close); lua_setfield(L, -2, "close"); lua_setfield(L, -2, "__index");
     }
     lua_pop(L, 1);
+#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT || defined(__EMSCRIPTEN__)
     if (luaL_newmetatable(L, DISPLAY_SCREEN_MT)) {
         lua_pushcfunction(L, lua_display_gc); lua_setfield(L, -2, "__gc");
         lua_pushcfunction(L, lua_display_close); lua_setfield(L, -2, "__close");
         lua_newtable(L); luaL_setfuncs(L, s_screen_methods, 0); lua_setfield(L, -2, "__index");
     }
     lua_pop(L, 1);
+#endif
     lua_createtable(L, 0, 3);
     lua_pushcfunction(L, lua_display_open); lua_setfield(L, -2, "open");
     lua_pushcfunction(L, lua_display_pack_color); lua_setfield(L, -2, "color");
@@ -707,8 +736,12 @@ int luaopen_display(lua_State *L)
 
 esp_err_t lua_module_display_register(void)
 {
+#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT || defined(__EMSCRIPTEN__)
     if (s_guard == NULL) s_guard = xSemaphoreCreateMutex();
     if (s_guard == NULL) return ESP_ERR_NO_MEM;
     esp_err_t err = cap_lua_register_module("display", luaopen_display);
     return err == ESP_OK ? cap_lua_register_exit_cleanup(lua_display_exit_cleanup) : err;
+#else
+    return cap_lua_register_module("display", luaopen_display);
+#endif
 }

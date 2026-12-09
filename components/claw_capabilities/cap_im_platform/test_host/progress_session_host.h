@@ -55,7 +55,7 @@ esp_err_t claw_core_cancel_session(claw_core_handle_t core, const char *session_
 const char *claw_agent_mgr_session_state(const char *session_id);
 typedef struct { const char *chat_id, *session_id, *source_cap; } claw_cap_call_context_t;
 esp_err_t cap_im_tg_history_action_token(uint32_t request, const char *session, char *out, size_t size);
-void cap_im_tg_fmt(char *buf, size_t size, cap_im_tg_lang_t lang, const char *key, ...);
+esp_err_t cap_im_tg_fmt(char *buf, size_t size, cap_im_tg_lang_t lang, cap_im_tg_i18n_id_t id, ...);
 void cap_im_tg_stop_typing(void);
 esp_err_t cap_im_tg_current_session(char *buf, size_t size);
 esp_err_t cap_im_tg_api_delete_message(const char *chat, const char *id);

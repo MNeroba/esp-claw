@@ -53,7 +53,7 @@ bool cap_im_tg_commands_handle(const char *chat_id,
     }
     cursor++;
     if (!cap_im_tg_read_command_token(&cursor, command, sizeof(command))) {
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "err_unknown_command"));
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_ERR_UNKNOWN_COMMAND));
         return true;
     }
 
@@ -72,7 +72,7 @@ bool cap_im_tg_commands_handle(const char *chat_id,
     if (strcmp(command, "cancel") == 0) {
         cap_im_tg_pending_clear();
         cap_im_tg_reply(&(cap_im_tg_cmd_ctx_t) { .chat_id = chat_id, .lang = lang },
-                        cap_im_tg_tr(lang, "pending_cancelled"));
+                        cap_im_tg_tr(lang, CAP_IM_TG_STR_PENDING_CANCELLED));
         return true;
     }
     return cap_im_tg_registry_dispatch(chat_id,

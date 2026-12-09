@@ -89,7 +89,7 @@ static bool cap_im_tg_llm_supports(cJSON *root, const char *name)
 
 static void cap_im_tg_llm_close_button(cJSON *keyboard)
 {
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_close"),
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_BTN_CLOSE),
                            "dlg:close");
 }
 
@@ -105,11 +105,11 @@ static esp_err_t cap_im_tg_model_menu(const cap_im_tg_cmd_ctx_t *ctx,
     cJSON *keyboard = NULL;
     int options = 0;
 
-    cap_im_tg_fmt(text, sizeof(text), ctx->lang, "model_title",
-                  model[0] ? model : cap_im_tg_tr(ctx->lang, "model_unknown"));
+    cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_MODEL_TITLE,
+                  model[0] ? model : cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_MODEL_UNKNOWN));
     used = strlen(text);
     if (backend[0]) {
-        cap_im_tg_fmt(line, sizeof(line), ctx->lang, "model_provider", backend);
+        cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_MODEL_PROVIDER, backend);
         snprintf(text + used, sizeof(text) - used, "\n%s", line);
         used = strlen(text);
     }
@@ -151,7 +151,7 @@ static esp_err_t cap_im_tg_model_menu(const cap_im_tg_cmd_ctx_t *ctx,
     }
     cJSON_Delete(keyboard);
     snprintf(text + used, sizeof(text) - used, "\n\n%s",
-             cap_im_tg_tr(ctx->lang, "model_usage"));
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_MODEL_USAGE));
     return cap_im_tg_ui_update(ctx, text, NULL);
 }
 
@@ -161,7 +161,7 @@ esp_err_t cap_im_tg_cmd_model(const cap_im_tg_cmd_ctx_t *ctx)
     cJSON *status = cap_im_tg_llm_status();
 
     if (!status) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_llm_unavailable"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_LLM_UNAVAILABLE));
     }
     if (!requested[0]) {
         esp_err_t err = cap_im_tg_model_menu(ctx, status, NULL);
@@ -175,7 +175,7 @@ esp_err_t cap_im_tg_cmd_model(const cap_im_tg_cmd_ctx_t *ctx)
     esp_err_t err = cap_im_tg_llm_apply("model %s", requested);
 
     if (err != ESP_OK) {
-        cap_im_tg_fmt(note, sizeof(note), ctx->lang, "model_failed", esp_err_to_name(err));
+        cap_im_tg_fmt(note, sizeof(note), ctx->lang, CAP_IM_TG_STR_MODEL_FAILED, esp_err_to_name(err));
         /* Keep the menu: the administrator can pick another model. */
         if (status) {
             esp_err_t render_err = cap_im_tg_model_menu(ctx, status, note);
@@ -187,7 +187,7 @@ esp_err_t cap_im_tg_cmd_model(const cap_im_tg_cmd_ctx_t *ctx)
     }
     cJSON_Delete(status);
     strlcpy(model, requested, sizeof(model));
-    cap_im_tg_fmt(note, sizeof(note), ctx->lang, "model_set_ok", model);
+    cap_im_tg_fmt(note, sizeof(note), ctx->lang, CAP_IM_TG_STR_MODEL_SET_OK, model);
     status = cap_im_tg_llm_status();
     if (!status) {
         return cap_im_tg_ui_close(ctx, note);
@@ -250,7 +250,7 @@ esp_err_t cap_im_tg_cmd_reasoning(const cap_im_tg_cmd_ctx_t *ctx)
     esp_err_t err;
 
     if (!status) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_llm_unavailable"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_LLM_UNAVAILABLE));
     }
     const char *current = cap_im_tg_llm_field(status, "reasoning_effort");
     char note[256] = {0};
@@ -287,31 +287,31 @@ esp_err_t cap_im_tg_cmd_reasoning(const cap_im_tg_cmd_ctx_t *ctx)
                 used_allowed += (size_t)written;
             }
             /* Keep the menu: the administrator can pick another level. */
-            cap_im_tg_fmt(note, sizeof(note), ctx->lang, "reasoning_invalid",
+            cap_im_tg_fmt(note, sizeof(note), ctx->lang, CAP_IM_TG_STR_REASONING_INVALID,
                           allowed[0] ? allowed : "none|low|medium|high");
         } else {
             err = cap_im_tg_llm_apply("reasoning %s", requested);
             cJSON_Delete(status);
             if (err != ESP_OK) {
-                cap_im_tg_fmt(text, sizeof(text), ctx->lang, "model_failed",
+                cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_MODEL_FAILED,
                               esp_err_to_name(err));
                 return cap_im_tg_ui_close(ctx, text);
             }
             status = cap_im_tg_llm_status();
             if (!status) {
-                return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "reasoning_ok"));
+                return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_REASONING_OK));
             }
-            cap_im_tg_fmt(note, sizeof(note), ctx->lang, "reasoning_ok", requested);
+            cap_im_tg_fmt(note, sizeof(note), ctx->lang, CAP_IM_TG_STR_REASONING_OK, requested);
             current = cap_im_tg_llm_field(status, "reasoning_effort");
         }
     }
 
-    cap_im_tg_fmt(text, sizeof(text), ctx->lang, "reasoning_title",
+    cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_REASONING_TITLE,
                   current[0] ? current : "-");
     size_t used = strlen(text);
 
     snprintf(text + used, sizeof(text) - used, "\n%s",
-             cap_im_tg_tr(ctx->lang, "reasoning_note"));
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_REASONING_NOTE));
     used = strlen(text);
     if (note[0]) {
         snprintf(text + used, sizeof(text) - used, "\n\n%s", note);
@@ -331,7 +331,7 @@ static esp_err_t cap_im_tg_llm_set_tokens(const cap_im_tg_cmd_ctx_t *ctx, uint32
     char value[16];
 
     if (tokens < CAP_IM_TG_MAX_TOKENS_MIN || tokens > CAP_IM_TG_MAX_TOKENS_MAX) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "tokens_invalid",
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_TOKENS_INVALID,
                       CAP_IM_TG_MAX_TOKENS_MIN, CAP_IM_TG_MAX_TOKENS_MAX);
         return cap_im_tg_ui_update(ctx, text, NULL);
     }
@@ -339,7 +339,7 @@ static esp_err_t cap_im_tg_llm_set_tokens(const cap_im_tg_cmd_ctx_t *ctx, uint32
     esp_err_t err = cap_im_tg_llm_apply("max-tokens %s", value);
 
     if (err != ESP_OK) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "model_failed", esp_err_to_name(err));
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_MODEL_FAILED, esp_err_to_name(err));
         return cap_im_tg_ui_close(ctx, text);
     }
     /* Re-render the tokens menu with the new current value. */
@@ -360,7 +360,7 @@ esp_err_t cap_im_tg_cmd_tokens(const cap_im_tg_cmd_ctx_t *ctx)
     esp_err_t err;
 
     if (!status) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_llm_unavailable"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_LLM_UNAVAILABLE));
     }
     if (requested[0]) {
         uint32_t tokens = 0;
@@ -369,7 +369,7 @@ esp_err_t cap_im_tg_cmd_tokens(const cap_im_tg_cmd_ctx_t *ctx)
                                  CAP_IM_TG_MAX_TOKENS_MIN,
                                  CAP_IM_TG_MAX_TOKENS_MAX,
                                  &tokens)) {
-            cap_im_tg_fmt(text, sizeof(text), ctx->lang, "tokens_invalid",
+            cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_TOKENS_INVALID,
                           CAP_IM_TG_MAX_TOKENS_MIN, CAP_IM_TG_MAX_TOKENS_MAX);
             cJSON_Delete(status);
             return cap_im_tg_ui_update(ctx, text, NULL);
@@ -383,12 +383,12 @@ esp_err_t cap_im_tg_cmd_tokens(const cap_im_tg_cmd_ctx_t *ctx)
     char current_text[24];
 
     snprintf(current_text, sizeof(current_text), "%d", current);
-    cap_im_tg_fmt(text, sizeof(text), ctx->lang, "tokens_title",
+    cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_TOKENS_TITLE,
                   current > 0 ? current_text : "-");
     size_t used = strlen(text);
 
     snprintf(text + used, sizeof(text) - used, "\n\n%s",
-             cap_im_tg_tr(ctx->lang, "tokens_choose"));
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_TOKENS_CHOOSE));
     keyboard = cap_im_tg_kb_new();
     if (keyboard) {
         static const uint32_t s_choices[] = { 8192, 16384, 32768 };
@@ -408,7 +408,7 @@ esp_err_t cap_im_tg_cmd_tokens(const cap_im_tg_cmd_ctx_t *ctx)
             }
         }
         if (cap_im_tg_kb_add(keyboard,
-                             cap_im_tg_tr(ctx->lang, "btn_manual"),
+                             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_MANUAL),
                              "llm:t:m") == ESP_OK) {
             count++;
         }
@@ -438,16 +438,16 @@ esp_err_t cap_im_tg_cmd_usage(const cap_im_tg_cmd_ctx_t *ctx)
 
     err = claw_llm_runtime_get_diagnostics(CLAW_LLM_SCOPE_PRODUCTION, &production);
     if (err != ESP_OK) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "usage_failed", esp_err_to_name(err));
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_USAGE_FAILED, esp_err_to_name(err));
         return cap_im_tg_reply(ctx, text);
     }
     (void)claw_llm_runtime_get_diagnostics(CLAW_LLM_SCOPE_DIAGNOSTIC, &diagnostic);
 
-    snprintf(text, sizeof(text), "%s", cap_im_tg_tr(ctx->lang, "usage_title"));
+    snprintf(text, sizeof(text), "%s", cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_USAGE_TITLE));
     used = strlen(text);
     char counters[320];
 
-    cap_im_tg_fmt(counters, sizeof(counters), ctx->lang, "usage_requests",
+    cap_im_tg_fmt(counters, sizeof(counters), ctx->lang, CAP_IM_TG_STR_USAGE_REQUESTS,
                   (unsigned)production.success_count,
                   (unsigned)production.failure_count,
                   (unsigned)production.timeout_count,
@@ -456,7 +456,7 @@ esp_err_t cap_im_tg_cmd_usage(const cap_im_tg_cmd_ctx_t *ctx)
     snprintf(text + used, sizeof(text) - used, "\n%s", counters);
     used = strlen(text);
 
-    cap_im_tg_fmt(line, sizeof(line), ctx->lang, "usage_tokens",
+    cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_USAGE_TOKENS,
                   (unsigned)production.input_tokens_total,
                   (unsigned)production.output_tokens_total,
                   (unsigned)production.reasoning_tokens_total);
@@ -469,18 +469,18 @@ esp_err_t cap_im_tg_cmd_usage(const cap_im_tg_cmd_ctx_t *ctx)
     } else {
         strlcpy(cached, "-", sizeof(cached));
     }
-    cap_im_tg_fmt(line, sizeof(line), ctx->lang, "usage_cached", cached);
+    cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_USAGE_CACHED, cached);
     snprintf(text + used, sizeof(text) - used, "\n%s", line);
     used = strlen(text);
 
-    cap_im_tg_fmt(line, sizeof(line), ctx->lang, "usage_last",
+    cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_USAGE_LAST,
                   (unsigned)production.last_prompt_tokens,
                   (unsigned)production.last_completion_tokens,
                   (unsigned)production.last_duration_ms);
     snprintf(text + used, sizeof(text) - used, "\n%s", line);
     used = strlen(text);
 
-    cap_im_tg_fmt(line, sizeof(line), ctx->lang, "usage_average",
+    cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_USAGE_AVERAGE,
                   (unsigned)production.average_duration_ms);
     snprintf(text + used, sizeof(text) - used, "\n%s", line);
     used = strlen(text);
@@ -488,15 +488,15 @@ esp_err_t cap_im_tg_cmd_usage(const cap_im_tg_cmd_ctx_t *ctx)
     if (production.total_cost_available) {
         snprintf(cost, sizeof(cost), "$%.4f", production.total_cost_usd);
     } else {
-        strlcpy(cost, cap_im_tg_tr(ctx->lang, "usage_cost_unknown"), sizeof(cost));
+        strlcpy(cost, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_USAGE_COST_UNKNOWN), sizeof(cost));
     }
-    cap_im_tg_fmt(line, sizeof(line), ctx->lang, "usage_cost", cost);
+    cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_USAGE_COST, cost);
     snprintf(text + used, sizeof(text) - used, "\n%s", line);
     used = strlen(text);
 
     if (diagnostic.success_count + diagnostic.failure_count + diagnostic.timeout_count +
             diagnostic.cancelled_count + diagnostic.incomplete_count > 0) {
-        cap_im_tg_fmt(line, sizeof(line), ctx->lang, "usage_diagnostics",
+        cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_USAGE_DIAGNOSTICS,
                       (unsigned)(diagnostic.success_count + diagnostic.failure_count +
                                  diagnostic.timeout_count + diagnostic.cancelled_count +
                                  diagnostic.incomplete_count));
@@ -516,7 +516,7 @@ void cap_im_tg_cmd_llm_callback(const cap_im_tg_cmd_ctx_t *ctx,
     }
     if (strcmp(verb, "m") == 0) {
         if (cap_im_tg_cb_lookup("model", arg, value, sizeof(value)) != CAP_IM_TG_CB_OK) {
-            (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pending_expired"));
+            (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PENDING_EXPIRED));
             return;
         }
         cap_im_tg_cmd_ctx_t model_ctx = *ctx;
@@ -536,7 +536,7 @@ void cap_im_tg_cmd_llm_callback(const cap_im_tg_cmd_ctx_t *ctx,
         if (strcmp(arg, "m") == 0) {
             char prompt[256];
 
-            cap_im_tg_fmt(prompt, sizeof(prompt), ctx->lang, "tokens_usage",
+            cap_im_tg_fmt(prompt, sizeof(prompt), ctx->lang, CAP_IM_TG_STR_TOKENS_USAGE,
                           CAP_IM_TG_MAX_TOKENS_MIN, CAP_IM_TG_MAX_TOKENS_MAX);
             cap_im_tg_pending_set(CAP_IM_TG_PENDING_TOKENS);
             (void)cap_im_tg_ui_update(ctx, prompt, NULL);

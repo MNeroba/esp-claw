@@ -116,22 +116,22 @@ static const char *cap_im_tg_progress_stage_text(cap_im_tg_lang_t lang,
     switch (phase) {
     case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_BUILD_ITERATION_CONTEXT:
     case CLAW_CORE_AGENT_LOOP_PHASE_BUILDING_ITERATION_CONTEXT:
-        return cap_im_tg_tr(lang, "progress_preparing");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_PREPARING);
     case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_LLM_HTTP:
     case CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP:
-        return cap_im_tg_tr(lang, "progress_llm");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_LLM);
     case CLAW_CORE_AGENT_LOOP_PHASE_AFTER_LLM_BEFORE_TOOL:
-        return cap_im_tg_tr(lang, "progress_result");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_RESULT);
     case CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL:
         if (tool && tool[0]) {
-            cap_im_tg_fmt(buf, size, lang, "progress_tool", tool);
+            cap_im_tg_fmt(buf, size, lang, CAP_IM_TG_STR_PROGRESS_TOOL, tool);
             return buf;
         }
-        return cap_im_tg_tr(lang, "progress_tool_generic");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_TOOL_GENERIC);
     case CLAW_CORE_AGENT_LOOP_PHASE_FINALIZING:
-        return cap_im_tg_tr(lang, "progress_finalizing");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_FINALIZING);
     default:
-        return cap_im_tg_tr(lang, "progress_preparing");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_PREPARING);
     }
 }
 
@@ -140,8 +140,8 @@ static void cap_im_tg_progress_format_elapsed(char *buf, size_t size,
                                                cap_im_tg_lang_t lang)
 {
     int64_t seconds = elapsed_ms / 1000;
-    const char *sec = cap_im_tg_tr(lang, "progress_second_short");
-    const char *min = cap_im_tg_tr(lang, "progress_minute_short");
+    const char *sec = cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_SECOND_SHORT);
+    const char *min = cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_MINUTE_SHORT);
 
     if (seconds < 60) {
         snprintf(buf, size, "%lld %s", (long long)seconds, sec);
@@ -171,13 +171,13 @@ static void cap_im_tg_progress_render(char *buf,
                                       cap_im_tg_progress_now_ms() - run->started_ms, lang);
     if (run->stage_label[0]) {
         written = snprintf(buf, size, "⏳ %s\n%s\n⏱️ %s: %s",
-                           cap_im_tg_tr(lang, "progress_title"), stage,
-                           cap_im_tg_tr(lang, "progress_elapsed"), elapsed);
+                           cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_TITLE), stage,
+                           cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_ELAPSED), elapsed);
     } else {
         written = snprintf(buf, size, "⏳ %s\n%s %s\n⏱️ %s: %s",
-                           cap_im_tg_tr(lang, "progress_title"),
+                           cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_TITLE),
                            phase_icon, stage,
-                           cap_im_tg_tr(lang, "progress_elapsed"), elapsed);
+                           cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_ELAPSED), elapsed);
     }
     if (written < 0 || (size_t)written >= size) {
         return;
@@ -186,7 +186,7 @@ static void cap_im_tg_progress_render(char *buf,
 
     if (diag && diag->model[0]) {
         written = snprintf(buf + used, size - used, "\n🤖 %s: %s",
-                           cap_im_tg_tr(lang, "progress_label_model"), diag->model);
+                           cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_LABEL_MODEL), diag->model);
         if (written > 0 && (size_t)written < size - used) {
             used += (size_t)written;
         }
@@ -194,7 +194,7 @@ static void cap_im_tg_progress_render(char *buf,
     if (diag) {
         unsigned active_tools = (unsigned)diag->active_tool_calls;
         written = snprintf(buf + used, size - used, "\n🛠️ %s: %u",
-                           cap_im_tg_tr(lang, "progress_label_tools"), active_tools);
+                           cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_LABEL_TOOLS), active_tools);
         if (written > 0 && (size_t)written < size - used) {
             used += (size_t)written;
         }
@@ -217,7 +217,7 @@ static void cap_im_tg_progress_send_stop_button(char *out, size_t size, uint32_t
         return;
     }
     snprintf(data, sizeof(data), "prg:stop:%" PRIu32, request_id);
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_stop"), data);
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_BTN_STOP), data);
     char *json = cap_im_tg_kb_finish(keyboard);
 
     if (!json) {

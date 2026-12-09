@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #pragma once
+#include "i18n_test_keys.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -63,7 +64,7 @@ const char *cap_im_tg_bot_token(void);
 bool cap_im_tg_chat_is_admin(const char *chat_id);
 cap_im_tg_ui_config_t cap_im_tg_ui_config(void);
 int cap_im_tg_lang_current(void);
-const char *cap_im_tg_tr(int lang, const char *key);
+const char *cap_im_tg_tr(int lang, cap_im_tg_i18n_id_t id);
 cJSON *cap_im_tg_kb_new(void);
 esp_err_t cap_im_tg_kb_add(cJSON *keyboard, const char *text, const char *data);
 char *cap_im_tg_kb_finish(cJSON *keyboard);

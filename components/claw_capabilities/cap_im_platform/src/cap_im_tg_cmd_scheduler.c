@@ -39,22 +39,22 @@ static const char *cap_im_tg_sched_status_name(cap_im_tg_lang_t lang, const char
         return "-";
     }
     if (strcmp(status, "scheduled") == 0) {
-        return cap_im_tg_tr(lang, "tasks_status_scheduled");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_TASKS_STATUS_SCHEDULED);
     }
     if (strcmp(status, "paused") == 0) {
-        return cap_im_tg_tr(lang, "tasks_status_paused");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_TASKS_STATUS_PAUSED);
     }
     if (strcmp(status, "running") == 0) {
-        return cap_im_tg_tr(lang, "tasks_status_running");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_TASKS_STATUS_RUNNING);
     }
     if (strcmp(status, "completed") == 0) {
-        return cap_im_tg_tr(lang, "tasks_status_completed");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_TASKS_STATUS_COMPLETED);
     }
     if (strcmp(status, "error") == 0) {
-        return cap_im_tg_tr(lang, "tasks_status_error");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_TASKS_STATUS_ERROR);
     }
     if (strcmp(status, "disabled") == 0) {
-        return cap_im_tg_tr(lang, "tasks_status_disabled");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_TASKS_STATUS_DISABLED);
     }
     return status;
 }
@@ -164,12 +164,12 @@ static void cap_im_tg_sched_send_details(const cap_im_tg_cmd_ctx_t *ctx,
     char next[32];
 
     if (!id || !id[0]) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "task_missing"));
+        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_TASK_MISSING));
         return;
     }
     snapshot = cap_im_tg_sched_get(id);
     if (!snapshot) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "task_missing"));
+        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_TASK_MISSING));
         return;
     }
     const char *status = cJSON_GetStringValue(cJSON_GetObjectItem(snapshot, "status"));
@@ -182,7 +182,7 @@ static void cap_im_tg_sched_send_details(const cap_im_tg_cmd_ctx_t *ctx,
     } else {
         strlcpy(next, "-", sizeof(next));
     }
-    cap_im_tg_fmt(text, sizeof(text), ctx->lang, "task_details",
+    cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_TASK_DETAILS,
                   id,
                   cJSON_IsString(item_text) ? item_text->valuestring : "",
                   cap_im_tg_sched_status_name(ctx->lang, status),
@@ -200,11 +200,11 @@ static void cap_im_tg_sched_send_details(const cap_im_tg_cmd_ctx_t *ctx,
     if (keyboard) {
         static const struct {
             const char *verb;
-            const char *label;
+            cap_im_tg_i18n_id_t label;
         } actions[] = {
-            { "p", "btn_pause" },
-            { "r", "btn_resume" },
-            { "del", "btn_delete" },
+            { "p", CAP_IM_TG_STR_BTN_PAUSE },
+            { "r", CAP_IM_TG_STR_BTN_RESUME },
+            { "del", CAP_IM_TG_STR_BTN_DELETE },
         };
         for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]); i++) {
             char token[16];
@@ -217,8 +217,8 @@ static void cap_im_tg_sched_send_details(const cap_im_tg_cmd_ctx_t *ctx,
             snprintf(data, sizeof(data), "sch:%s:%s", actions[i].verb, token);
             (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, actions[i].label), data);
         }
-        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_back"), "sch:list");
-        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_close"), "dlg:close");
+        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_BACK), "sch:list");
+        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CLOSE), "dlg:close");
     }
     char *markup = keyboard ? cap_im_tg_kb_finish(keyboard) : NULL;
 
@@ -260,13 +260,13 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
                               claw_automation_resume(id);
 
             if (err != ESP_OK) {
-                cap_im_tg_fmt(text, sizeof(text), ctx->lang, "task_action_failed",
+                cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_TASK_ACTION_FAILED,
                               esp_err_to_name(err));
                 return cap_im_tg_reply(ctx, text);
             }
             return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang,
                                                      strcmp(action, "pause") == 0 ?
-                                                     "task_paused" : "task_resumed"));
+                                                     CAP_IM_TG_STR_TASK_PAUSED : CAP_IM_TG_STR_TASK_RESUMED));
         }
         if (strcmp(action, "delete") == 0) {
             if (!ctx->confirmed) {
@@ -280,15 +280,15 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
                 if (!keyboard || cap_im_tg_confirm_create("tasks", payload, token,
                                                           sizeof(token)) != ESP_OK) {
                     cJSON_Delete(keyboard);
-                    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+                    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
                 }
                 snprintf(data, sizeof(data), "cfm:%s", token);
-                (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_delete"), data);
-                (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_cancel"),
+                (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_DELETE), data);
+                (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CANCEL),
                                        "dlg:cancel");
                 char *markup = cap_im_tg_kb_finish(keyboard);
 
-                cap_im_tg_fmt(question, sizeof(question), ctx->lang, "task_delete_confirm", id);
+                cap_im_tg_fmt(question, sizeof(question), ctx->lang, CAP_IM_TG_STR_TASK_DELETE_CONFIRM, id);
                 esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM, question, markup);
 
                 free(markup);
@@ -297,11 +297,11 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
             esp_err_t err = claw_automation_remove(id);
 
             if (err != ESP_OK) {
-                cap_im_tg_fmt(text, sizeof(text), ctx->lang, "task_action_failed",
+                cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_TASK_ACTION_FAILED,
                               esp_err_to_name(err));
                 return cap_im_tg_ui_close(ctx, text);
             }
-            return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "task_deleted"));
+            return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_TASK_DELETED));
         }
         return cap_im_tg_cmd_automations(ctx);
     }
@@ -318,7 +318,7 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
                                        id, output, sizeof(output));
 
         if (!ok) {
-            cap_im_tg_fmt(text, sizeof(text), ctx->lang, "task_action_failed", output);
+            cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_TASK_ACTION_FAILED, output);
             /* Keep the menu: the action can be retried from it. */
             cap_im_tg_sched_send_details(ctx, id, text);
             return ESP_OK;
@@ -329,7 +329,7 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
     }
     if (action[0] && strcmp(action, "delete") == 0) {
         if (!id[0]) {
-            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "task_missing"));
+            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_TASK_MISSING));
         }
         if (!ctx->confirmed) {
             char token[16];
@@ -342,14 +342,14 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
             if (!keyboard ||
                     cap_im_tg_confirm_create("tasks", payload, token, sizeof(token)) != ESP_OK) {
                 cJSON_Delete(keyboard);
-                return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+                return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
             }
             snprintf(data, sizeof(data), "cfm:%s", token);
-            (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_delete"), data);
-            (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_cancel"), "dlg:cancel");
+            (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_DELETE), data);
+            (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CANCEL), "dlg:cancel");
             char *markup = cap_im_tg_kb_finish(keyboard);
 
-            cap_im_tg_fmt(question, sizeof(question), ctx->lang, "task_delete_confirm", id);
+            cap_im_tg_fmt(question, sizeof(question), ctx->lang, CAP_IM_TG_STR_TASK_DELETE_CONFIRM, id);
             esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM,
                                               question, markup);
 
@@ -360,10 +360,10 @@ esp_err_t cap_im_tg_cmd_tasks(const cap_im_tg_cmd_ctx_t *ctx)
         char text[192];
 
         if (!cap_im_tg_sched_call("scheduler_remove", id, output, sizeof(output))) {
-            cap_im_tg_fmt(text, sizeof(text), ctx->lang, "task_action_failed", output);
+            cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_TASK_ACTION_FAILED, output);
             return cap_im_tg_ui_close(ctx, text);
         }
-        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "task_deleted"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_TASK_DELETED));
     }
 
     return cap_im_tg_cmd_automations(ctx);
@@ -378,11 +378,11 @@ esp_err_t cap_im_tg_cmd_remind(const cap_im_tg_cmd_ctx_t *ctx)
     bool wall_clock;
 
     if (!cap_im_tg_ui_config().notifications) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "remind_disabled"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_REMIND_DISABLED));
     }
     if (!cursor[0]) {
         cap_im_tg_pending_set(CAP_IM_TG_PENDING_REMIND);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "remind_prompt"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_REMIND_PROMPT));
     }
     if (strncasecmp(cursor, "in ", 3) == 0) {
         cursor = cap_im_tg_trim(cursor + 3);
@@ -393,10 +393,10 @@ esp_err_t cap_im_tg_cmd_remind(const cap_im_tg_cmd_ctx_t *ctx)
     cursor = cap_im_tg_trim(cursor);
     if (!cursor[0]) {
         cap_im_tg_pending_set(CAP_IM_TG_PENDING_REMIND);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "remind_prompt"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_REMIND_PROMPT));
     }
     if (strlen(cursor) > 250) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "err_too_long", 250);
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_ERR_TOO_LONG, 250);
         return cap_im_tg_reply(ctx, text);
     }
     (void)cap_im_tg_scheduler_setup();
@@ -452,7 +452,7 @@ esp_err_t cap_im_tg_cmd_remind(const cap_im_tg_cmd_ctx_t *ctx)
 
     free(input_json);
     if (err != ESP_OK) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "remind_failed", esp_err_to_name(err));
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_REMIND_FAILED, esp_err_to_name(err));
         return cap_im_tg_reply(ctx, text);
     }
     char when[48];
@@ -462,7 +462,7 @@ esp_err_t cap_im_tg_cmd_remind(const cap_im_tg_cmd_ctx_t *ctx)
     } else {
         cap_im_tg_format_duration(delay_ms / 1000, when, sizeof(when));
     }
-    cap_im_tg_fmt(text, sizeof(text), ctx->lang, "remind_created", when);
+    cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_REMIND_CREATED, when);
     return cap_im_tg_reply(ctx, text);
 }
 
@@ -477,7 +477,7 @@ void cap_im_tg_cmd_sched_callback(const cap_im_tg_cmd_ctx_t *ctx,
     }
     if (strcmp(verb, "det") == 0) {
         if (cap_im_tg_cb_lookup("task", arg, id, sizeof(id)) != CAP_IM_TG_CB_OK) {
-            (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pending_expired"));
+            (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PENDING_EXPIRED));
             return;
         }
         cap_im_tg_sched_send_details(ctx, id, NULL);
@@ -488,7 +488,7 @@ void cap_im_tg_cmd_sched_callback(const cap_im_tg_cmd_ctx_t *ctx,
         char action[96];
 
         if (cap_im_tg_cb_lookup("task", arg, id, sizeof(id)) != CAP_IM_TG_CB_OK) {
-            (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pending_expired"));
+            (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PENDING_EXPIRED));
             return;
         }
         snprintf(action, sizeof(action), "%s %s",

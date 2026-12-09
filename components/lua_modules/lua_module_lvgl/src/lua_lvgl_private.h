@@ -6,6 +6,7 @@
 #pragma once
 
 #include "lua_module_lvgl.h"
+#include "lua_lvgl_module_config.h"
 
 #include <stdbool.h>
 #include <stdatomic.h>
@@ -58,19 +59,10 @@ static inline void lua_lvgl_web_tabview_set_tab_text(lv_obj_t *tv, uint32_t inde
 #define lv_tabview_set_tab_text lua_lvgl_web_tabview_set_tab_text
 #endif
 
-#define LUA_MODULE_LVGL_NAME "lvgl"
-#define LUA_MODULE_LVGL_DEFAULT_BUFFER_LINES 40
-#define LUA_MODULE_LVGL_DEFAULT_TICK_MS 5
-#define LUA_MODULE_LVGL_DEFAULT_TASK_PERIOD_MS 10
 #define LUA_MODULE_LVGL_TASK_STACK 8192
 #define LUA_MODULE_LVGL_TASK_PRIO 5
 #define LUA_MODULE_LVGL_TASK_STOP_TIMEOUT_MS 5000
-#define LUA_MODULE_LVGL_PANEL_IF_IO 0
-#define LUA_MODULE_LVGL_PANEL_IF_RGB 1
-#define LUA_MODULE_LVGL_PANEL_IF_MIPI_DSI 2
 #define LUA_MODULE_LVGL_FS_LETTER 'D'
-#define LUA_MODULE_LVGL_PATH_MAX 256
-#define LUA_LVGL_FONT_MT "lvgl.font"
 #define LUA_MODULE_LVGL_DEFAULT_FONT_PATH "fonts/NotoSansSC-Regular-sub.ttf"
 
 typedef enum {

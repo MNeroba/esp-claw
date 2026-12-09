@@ -3,7 +3,19 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+#include "sdkconfig.h"
+#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT || defined(__EMSCRIPTEN__)
 #include "lua_lvgl_private.h"
+#define LUA_LVGL_DEMO_ENTRY(name, entry) {name, entry}
+#else
+#include "lua_module_lvgl.h"
+#include "lauxlib.h"
+#include "lvgl.h"
+#include <string.h>
+/* Enumeration works before init. Keep its exact configured names without
+ * taking references to screen-only demo implementations on headless boards. */
+#define LUA_LVGL_DEMO_ENTRY(name, entry) {name, NULL}
+#endif
 
 #include "demos/lv_demos.h"
 
@@ -16,23 +28,23 @@ typedef struct {
 
 static const lua_lvgl_demo_entry_t s_lua_lvgl_demo_entries[] = {
 #if LV_USE_DEMO_WIDGETS
-    {"widgets", lv_demo_widgets},
+    LUA_LVGL_DEMO_ENTRY("widgets", lv_demo_widgets),
 #endif
 #if LV_USE_DEMO_MUSIC
-    {"music", lv_demo_music},
+    LUA_LVGL_DEMO_ENTRY("music", lv_demo_music),
 #endif
 #if LV_USE_DEMO_STRESS
-    {"stress", lv_demo_stress},
+    LUA_LVGL_DEMO_ENTRY("stress", lv_demo_stress),
 #endif
 #if LV_USE_DEMO_KEYPAD_AND_ENCODER
-    {"keypad_encoder", lv_demo_keypad_encoder},
+    LUA_LVGL_DEMO_ENTRY("keypad_encoder", lv_demo_keypad_encoder),
 #endif
 #if LV_USE_DEMO_BENCHMARK
-    {"benchmark", lv_demo_benchmark},
+    LUA_LVGL_DEMO_ENTRY("benchmark", lv_demo_benchmark),
 #endif
 #if LV_USE_DEMO_VECTOR_GRAPHIC && LV_USE_VECTOR_GRAPHIC
-    {"vector_graphic_buffered", lv_demo_vector_graphic_buffered},
-    {"vector_graphic_not_buffered", lv_demo_vector_graphic_not_buffered},
+    LUA_LVGL_DEMO_ENTRY("vector_graphic_buffered", lv_demo_vector_graphic_buffered),
+    LUA_LVGL_DEMO_ENTRY("vector_graphic_not_buffered", lv_demo_vector_graphic_not_buffered),
 #endif
     {NULL, NULL},
 };
@@ -66,13 +78,15 @@ static int lua_lvgl_demo(lua_State *L)
 {
     const char *name = luaL_checkstring(L, 1);
     const lua_lvgl_demo_entry_t *entry = lua_lvgl_find_demo(name);
-    esp_err_t err;
-
-    if (!entry || !entry->entry) {
+    if (!entry) {
         return luaL_error(L, "lvgl demo unavailable: %s", name);
     }
 
-    err = lua_lvgl_lock();
+#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT || defined(__EMSCRIPTEN__)
+    if (!entry->entry) {
+        return luaL_error(L, "lvgl demo unavailable: %s", name);
+    }
+    esp_err_t err = lua_lvgl_lock();
     if (err != ESP_OK) {
         return lua_lvgl_error_esp(L, "lock", err);
     }
@@ -86,6 +100,9 @@ static int lua_lvgl_demo(lua_State *L)
     lua_lvgl_unlock();
     lua_pushboolean(L, 1);
     return 1;
+#else
+    return luaL_error(L, "lvgl runtime is not initialized");
+#endif
 }
 
 const luaL_Reg lua_lvgl_demo_module_funcs[] = {

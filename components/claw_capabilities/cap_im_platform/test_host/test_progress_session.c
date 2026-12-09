@@ -51,15 +51,15 @@ esp_err_t cap_im_tg_send_answer_bound(const char *chat, const char *text, const 
 { (void)token; return cap_im_tg_send_answer(chat, text, false); }
 cap_im_tg_ui_config_t cap_im_tg_ui_config(void) { return (cap_im_tg_ui_config_t){.live_progress = true}; }
 int cap_im_tg_lang_current(void) { return 0; }
-const char *cap_im_tg_tr(int lang, const char *key)
+const char *cap_im_tg_tr(int lang, cap_im_tg_i18n_id_t id)
 {
     (void)lang;
-    if (strcmp(key, "progress_minute_short") == 0) return "min";
-    if (strcmp(key, "progress_second_short") == 0) return "sec";
-    return key;
+    if (id == CAP_IM_TG_STR_PROGRESS_MINUTE_SHORT) return "min";
+    if (id == CAP_IM_TG_STR_PROGRESS_SECOND_SHORT) return "sec";
+    return host_i18n_key(id);
 }
-void cap_im_tg_fmt(char *buf, size_t size, cap_im_tg_lang_t lang, const char *key, ...)
-{ (void)lang; strlcpy(buf, key, size); }
+esp_err_t cap_im_tg_fmt(char *buf, size_t size, cap_im_tg_lang_t lang, cap_im_tg_i18n_id_t id, ...)
+{ (void)lang; strlcpy(buf, host_i18n_key(id), size); return ESP_OK; }
 void cap_im_tg_stop_typing(void) {}
 esp_err_t cap_im_tg_current_session(char *buf, size_t size)
 { strlcpy(buf, s_selected_session, size); return ESP_OK; }

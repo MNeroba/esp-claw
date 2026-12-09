@@ -201,16 +201,16 @@ static void cap_im_tg_files_send_page(const cap_im_tg_cmd_ctx_t *ctx,
     if (err != ESP_OK) {
         (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang,
                                                    err == ESP_ERR_INVALID_ARG ?
-                                                   "files_denied" : "err_generic"));
+                                                   CAP_IM_TG_STR_FILES_DENIED : CAP_IM_TG_STR_ERR_GENERIC));
         return;
     }
     err = cap_im_tg_files_collect(dir, &entries, &count);
     if (err == ESP_ERR_NOT_FOUND) {
-        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "download_missing"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_DOWNLOAD_MISSING));
         return;
     }
     if (err != ESP_OK) {
-        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "files_failed"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_FILES_FAILED));
         return;
     }
     size_t pages = count ? (count + CAP_IM_TG_FILES_PAGE - 1) / CAP_IM_TG_FILES_PAGE : 1;
@@ -222,16 +222,16 @@ static void cap_im_tg_files_send_page(const cap_im_tg_cmd_ctx_t *ctx,
 
     snprintf(title, sizeof(title), "/%s", relative && relative[0] ? relative : "");
     if (pages > 1) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "files_page",
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_FILES_PAGE,
                       title, (int)(page + 1), (int)pages);
     } else {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "files_title", title);
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_FILES_TITLE, title);
     }
     used = strlen(text);
 
     if (count == 0) {
         snprintf(text + used, sizeof(text) - used, "\n%s",
-                 cap_im_tg_tr(ctx->lang, "files_empty"));
+                 cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_FILES_EMPTY));
     }
     size_t start = page * CAP_IM_TG_FILES_PAGE;
     size_t end = start + CAP_IM_TG_FILES_PAGE;
@@ -274,7 +274,7 @@ static void cap_im_tg_files_send_page(const cap_im_tg_cmd_ctx_t *ctx,
         }
     }
     if (keyboard && pages > 1) {
-        static const char *const labels[] = { "btn_prev", "btn_next" };
+        static const cap_im_tg_i18n_id_t labels[] = { CAP_IM_TG_STR_BTN_PREV, CAP_IM_TG_STR_BTN_NEXT };
         size_t targets[] = { page > 0 ? page - 1 : 0,
                              page + 1 < pages ? page + 1 : page };
 
@@ -312,16 +312,16 @@ static void cap_im_tg_files_send_page(const cap_im_tg_cmd_ctx_t *ctx,
             char data[32];
 
             snprintf(data, sizeof(data), "fil:up:%s", token);
-            (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_back"), data);
+            (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_BACK), data);
         }
         if (cap_im_tg_cb_store("path", relative ? relative : "", CAP_IM_TG_MENU_TTL_MS,
                                false, token, sizeof(token)) == ESP_OK) {
             char data[32];
 
             snprintf(data, sizeof(data), "fil:ref:%s", token);
-            (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_refresh"), data);
+            (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_REFRESH), data);
         }
-        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_close"), "dlg:close");
+        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CLOSE), "dlg:close");
         char *markup = cap_im_tg_kb_finish(keyboard);
 
         (void)cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_MENU, text, markup);
@@ -346,31 +346,31 @@ static esp_err_t cap_im_tg_files_download(const cap_im_tg_cmd_ctx_t *ctx, const 
     esp_err_t err = cap_im_tg_files_resolve(relative, path, sizeof(path), NULL, 0);
 
     if (err != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "download_denied"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_DOWNLOAD_DENIED));
     }
     if (stat(path, &st) != 0) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "download_missing"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_DOWNLOAD_MISSING));
     }
     if (S_ISDIR(st.st_mode)) {
         char relative_dir[CAP_IM_TG_FILES_PATH_MAX];
 
         strlcpy(relative_dir, cap_im_tg_trim(relative), sizeof(relative_dir));
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "download_dir", relative_dir);
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_DOWNLOAD_DIR, relative_dir);
         return cap_im_tg_reply(ctx, text);
     }
     if (!S_ISREG(st.st_mode)) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "download_missing"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_DOWNLOAD_MISSING));
     }
     if (st.st_size <= 0 || (size_t)st.st_size > CAP_IM_TG_DOWNLOAD_MAX) {
         char size_text[24];
 
         cap_im_tg_format_bytes((uint64_t)st.st_size, size_text, sizeof(size_text));
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "download_too_large", size_text);
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_DOWNLOAD_TOO_LARGE, size_text);
         return cap_im_tg_reply(ctx, text);
     }
     err = cap_im_tg_send_file(ctx->chat_id, path, NULL);
     if (err != ESP_OK) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "download_failed", esp_err_to_name(err));
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_DOWNLOAD_FAILED, esp_err_to_name(err));
         return cap_im_tg_reply(ctx, text);
     }
     return ESP_OK;
@@ -381,7 +381,7 @@ esp_err_t cap_im_tg_cmd_download(const cap_im_tg_cmd_ctx_t *ctx)
     const char *relative = cap_im_tg_trim(ctx->args);
 
     if (!relative[0]) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "download_usage"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_DOWNLOAD_USAGE));
     }
     return cap_im_tg_files_download(ctx, relative);
 }
@@ -401,7 +401,7 @@ void cap_im_tg_cmd_files_callback(const cap_im_tg_cmd_ctx_t *ctx,
         char *separator;
 
         if (cap_im_tg_cb_lookup("page", arg, value, sizeof(value)) != CAP_IM_TG_CB_OK) {
-            (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pending_expired"));
+            (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PENDING_EXPIRED));
             return;
         }
         separator = strchr(value, '|');
@@ -416,7 +416,7 @@ void cap_im_tg_cmd_files_callback(const cap_im_tg_cmd_ctx_t *ctx,
         return;
     }
     if (cap_im_tg_cb_lookup("path", arg, relative, sizeof(relative)) != CAP_IM_TG_CB_OK) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "pending_expired"));
+        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PENDING_EXPIRED));
         return;
     }
     if (strcmp(verb, "o") == 0 || strcmp(verb, "ref") == 0) {
@@ -431,7 +431,7 @@ void cap_im_tg_cmd_files_callback(const cap_im_tg_cmd_ctx_t *ctx,
         esp_err_t err = cap_im_tg_files_download(ctx, relative);
 
         if (err != ESP_OK) {
-            cap_im_tg_fmt(text, sizeof(text), ctx->lang, "download_failed", esp_err_to_name(err));
+            cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_DOWNLOAD_FAILED, esp_err_to_name(err));
             (void)cap_im_tg_reply(ctx, text);
         }
         return;

@@ -322,7 +322,7 @@ static void test_continue_origin_and_staleness(void)
     completed(0, 201, "Answer A", token);
     append(0, "user", "Newer question");
     assert(cap_im_tg_history_continue(&ctx, token) == ESP_OK && s_publishes == 1);
-    assert(strcmp(s_reply, cap_im_tg_tr(ctx.lang, "history_action_stale")) == 0);
+    assert(strcmp(s_reply, cap_im_tg_tr(ctx.lang, CAP_IM_TG_STR_HISTORY_ACTION_STALE)) == 0);
 }
 
 static void test_retry_revalidates_saved_record(void)
@@ -335,7 +335,7 @@ static void test_retry_revalidates_saved_record(void)
     confirm(&ctx, args, sizeof(args));
     replace(&s_sessions[0].text[0], "Record replaced after confirmation");
     assert(cap_im_tg_history_retry(&ctx, NULL) == ESP_OK && s_publishes == 0);
-    assert(strcmp(s_reply, cap_im_tg_tr(ctx.lang, "history_action_expired")) == 0);
+    assert(strcmp(s_reply, cap_im_tg_tr(ctx.lang, CAP_IM_TG_STR_HISTORY_ACTION_EXPIRED)) == 0);
     ctx.args = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:999:00000000";
     assert(cap_im_tg_history_retry(&ctx, NULL) == ESP_OK && s_publishes == 0);
     ctx.args = "malformed";
@@ -352,7 +352,7 @@ static void test_expiration_capacity_and_busy(void)
     assert(cap_im_tg_history_continue(&ctx, tokens[0]) == ESP_OK && s_publishes == 0);
     s_sessions[0].busy = true;
     assert(cap_im_tg_history_continue(&ctx, tokens[8]) == ESP_OK && s_publishes == 0);
-    assert(strcmp(s_reply, cap_im_tg_tr(ctx.lang, "history_action_busy")) == 0);
+    assert(strcmp(s_reply, cap_im_tg_tr(ctx.lang, CAP_IM_TG_STR_HISTORY_ACTION_BUSY)) == 0);
     s_sessions[0].busy = false;
     s_now += INT64_C(700000000);
     assert(cap_im_tg_history_continue(&ctx, tokens[7]) == ESP_OK && s_publishes == 0);

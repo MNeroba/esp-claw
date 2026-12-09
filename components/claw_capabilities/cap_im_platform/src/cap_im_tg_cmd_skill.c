@@ -73,16 +73,16 @@ esp_err_t cap_im_tg_cmd_skills(const cap_im_tg_cmd_ctx_t *ctx)
 
     if (err != ESP_OK) {
         free(text);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skills_failed"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILLS_FAILED));
     }
     if (collect.count == 0) {
         free(text);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skills_empty"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILLS_EMPTY));
     }
     /* Replace the leading per-item marker with a clean bullet list header. */
     char header[96];
 
-    cap_im_tg_fmt(header, sizeof(header), ctx->lang, "skills_title", (int)collect.count);
+    cap_im_tg_fmt(header, sizeof(header), ctx->lang, CAP_IM_TG_STR_SKILLS_TITLE, (int)collect.count);
     char *document = calloc(1, strlen(text) + 160);
 
     if (!document) {
@@ -201,24 +201,24 @@ esp_err_t cap_im_tg_cmd_skill_save(const cap_im_tg_cmd_ctx_t *ctx)
     esp_err_t err;
 
     if (!skill_id[0]) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_save_usage"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_SAVE_USAGE));
     }
     if (!claw_skill_id_is_valid(skill_id)) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_save_invalid"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_SAVE_INVALID));
     }
     err = cap_im_tg_skill_exists(skill_id, &exists);
     if (err != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_catalog_unavailable"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_CATALOG_UNAVAILABLE));
     }
     if (exists) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_save_exists"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_SAVE_EXISTS));
     }
     err = cap_im_tg_skill_draft_dir(skill_id, draft_dir, sizeof(draft_dir));
     if (err != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_save_failed"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_SAVE_FAILED));
     }
     if (stat(draft_dir, &st) == 0) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_save_draft_exists"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_SAVE_DRAFT_EXISTS));
     }
 
     static const char *prompt_format =
@@ -233,10 +233,10 @@ esp_err_t cap_im_tg_cmd_skill_save(const cap_im_tg_cmd_ctx_t *ctx)
     char *prompt = needed > 0 ? calloc(1, (size_t)needed + 1) : NULL;
 
     if (!prompt) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
     }
     snprintf(prompt, (size_t)needed + 1, prompt_format, skill_id, skill_id, skill_id, skill_id);
-    cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "skill_save_prompt", skill_id);
+    cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, CAP_IM_TG_STR_SKILL_SAVE_PROMPT, skill_id);
     esp_err_t reply_err = cap_im_tg_reply(ctx, reply);
 
     cap_im_tg_progress_begin(ctx->chat_id);
@@ -244,7 +244,7 @@ esp_err_t cap_im_tg_cmd_skill_save(const cap_im_tg_cmd_ctx_t *ctx)
     free(prompt);
     if (err != ESP_OK) {
         cap_im_tg_progress_finish(ctx->chat_id, true, true);
-        cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "skill_save_busy", esp_err_to_name(err));
+        cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, CAP_IM_TG_STR_SKILL_SAVE_BUSY, esp_err_to_name(err));
         return cap_im_tg_reply(ctx, reply);
     }
     return reply_err;
@@ -260,11 +260,11 @@ esp_err_t cap_im_tg_cmd_skill_list(const cap_im_tg_cmd_ctx_t *ctx)
     size_t count = 0;
 
     if (claw_paths_join(CLAW_PATH_DATA, "skill-drafts", root, sizeof(root)) != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_list_failed"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_LIST_FAILED));
     }
     dir = opendir(root);
     if (!dir) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_list_empty"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_LIST_EMPTY));
     }
     text = calloc(1, CAP_IM_TG_SKILLS_MAX * 88 + 192);
     if (!text) {
@@ -294,11 +294,11 @@ esp_err_t cap_im_tg_cmd_skill_list(const cap_im_tg_cmd_ctx_t *ctx)
     closedir(dir);
     if (count == 0) {
         free(text);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_list_empty"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_LIST_EMPTY));
     }
     char header[96];
 
-    cap_im_tg_fmt(header, sizeof(header), ctx->lang, "skill_list_title", (int)count);
+    cap_im_tg_fmt(header, sizeof(header), ctx->lang, CAP_IM_TG_STR_SKILL_LIST_TITLE, (int)count);
     char *document = calloc(1, strlen(text) + 160);
 
     if (!document) {
@@ -323,17 +323,17 @@ esp_err_t cap_im_tg_cmd_skill_show(const cap_im_tg_cmd_ctx_t *ctx)
     esp_err_t err;
 
     if (!skill_id[0]) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_show_usage"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_SHOW_USAGE));
     }
     if (cap_im_tg_skill_draft_dir(skill_id, draft_dir, sizeof(draft_dir)) != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_save_invalid"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_SAVE_INVALID));
     }
     int written = snprintf(path, sizeof(path), "%s/SKILL.md", draft_dir);
 
     if (written < 0 || (size_t)written >= sizeof(path) ||
             stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
             (size_t)st.st_size > CAP_IM_TG_SKILL_MAX_BYTES) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_show_missing"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_SHOW_MISSING));
     }
     contents = calloc(1, (size_t)st.st_size + 1);
     if (!contents) {
@@ -345,19 +345,19 @@ esp_err_t cap_im_tg_cmd_skill_show(const cap_im_tg_cmd_ctx_t *ctx)
             fclose(file);
         }
         free(contents);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_show_missing"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_SHOW_MISSING));
     }
     fclose(file);
 
     char caption[96];
     char filename[80];
 
-    cap_im_tg_fmt(caption, sizeof(caption), ctx->lang, "skill_show_title", skill_id);
+    cap_im_tg_fmt(caption, sizeof(caption), ctx->lang, CAP_IM_TG_STR_SKILL_SHOW_TITLE, skill_id);
     snprintf(filename, sizeof(filename), "%s.md", skill_id);
     if (strlen(contents) > CAP_IM_TG_SKILL_DOC_TEXT) {
         err = cap_im_tg_api_send_text_document(ctx->chat_id, filename, contents, caption);
         if (err != ESP_OK) {
-            err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+            err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
         }
     } else {
         char *document = calloc(1, strlen(contents) + strlen(caption) + 8);
@@ -386,13 +386,13 @@ esp_err_t cap_im_tg_cmd_skill_approve(const cap_im_tg_cmd_ctx_t *ctx)
     esp_err_t err;
 
     if (!skill_id[0]) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_approve_usage"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_APPROVE_USAGE));
     }
     if (!claw_skill_id_is_valid(skill_id)) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_save_invalid"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_SAVE_INVALID));
     }
     if (cap_im_tg_skill_draft_dir(skill_id, draft_dir, sizeof(draft_dir)) != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
     }
 
     if (!ctx->confirmed) {
@@ -403,15 +403,15 @@ esp_err_t cap_im_tg_cmd_skill_approve(const cap_im_tg_cmd_ctx_t *ctx)
         if (!keyboard ||
                 cap_im_tg_confirm_create("skill_approve", skill_id, token, sizeof(token)) != ESP_OK) {
             cJSON_Delete(keyboard);
-            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
         }
         snprintf(data, sizeof(data), "cfm:%s", token);
-        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_confirm"), data);
-        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_cancel"), "dlg:cancel");
+        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CONFIRM), data);
+        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CANCEL), "dlg:cancel");
         char *markup = cap_im_tg_kb_finish(keyboard);
         char question[256];
 
-        cap_im_tg_fmt(question, sizeof(question), ctx->lang, "skill_approve_confirm", skill_id);
+        cap_im_tg_fmt(question, sizeof(question), ctx->lang, CAP_IM_TG_STR_SKILL_APPROVE_CONFIRM, skill_id);
         err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM, question, markup);
         free(markup);
         return err;
@@ -419,25 +419,25 @@ esp_err_t cap_im_tg_cmd_skill_approve(const cap_im_tg_cmd_ctx_t *ctx)
 
     err = cap_im_tg_skill_validate_draft(draft_dir);
     if (err != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_approve_layout"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_APPROVE_LAYOUT));
     }
     err = cap_im_tg_skill_exists(skill_id, &exists);
     if (err != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_catalog_unavailable"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_CATALOG_UNAVAILABLE));
     }
     if (exists) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_approve_exists"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_APPROVE_EXISTS));
     }
     if (claw_paths_join(CLAW_PATH_DATA, "skills", skills_root, sizeof(skills_root)) != ESP_OK ||
             cap_im_tg_skill_ensure_dir(skills_root) != ESP_OK ||
             snprintf(published, sizeof(published), "%s/%s", skills_root, skill_id) < 0) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_approve_publish_path"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_APPROVE_PUBLISH_PATH));
     }
     if (stat(published, &st) == 0) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_approve_exists"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_APPROVE_EXISTS));
     }
     if (rename(draft_dir, published) != 0) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_approve_move"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_APPROVE_MOVE));
     }
     err = cap_skill_mgr_publish_admin_approved(skill_id);
     if (err != ESP_OK) {
@@ -445,9 +445,9 @@ esp_err_t cap_im_tg_cmd_skill_approve(const cap_im_tg_cmd_ctx_t *ctx)
             ESP_LOGE(TAG, "Skill draft rollback failed: id=%s", skill_id);
         }
         (void)claw_skill_reload_registry();
-        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "skill_approve_failed"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_APPROVE_FAILED));
     }
-    cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "skill_approve_ok", skill_id);
+    cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, CAP_IM_TG_STR_SKILL_APPROVE_OK, skill_id);
     return cap_im_tg_ui_close(ctx, reply);
 }
 
@@ -460,11 +460,11 @@ esp_err_t cap_im_tg_cmd_skill_discard(const cap_im_tg_cmd_ctx_t *ctx)
     esp_err_t err;
 
     if (!skill_id[0]) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_discard_usage"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_DISCARD_USAGE));
     }
     if (!claw_skill_id_is_valid(skill_id) ||
             cap_im_tg_skill_draft_dir(skill_id, draft_dir, sizeof(draft_dir)) != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_save_invalid"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_SAVE_INVALID));
     }
 
     if (!ctx->confirmed) {
@@ -475,15 +475,15 @@ esp_err_t cap_im_tg_cmd_skill_discard(const cap_im_tg_cmd_ctx_t *ctx)
         if (!keyboard ||
                 cap_im_tg_confirm_create("skill_discard", skill_id, token, sizeof(token)) != ESP_OK) {
             cJSON_Delete(keyboard);
-            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+            return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
         }
         snprintf(data, sizeof(data), "cfm:%s", token);
-        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_delete"), data);
-        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_cancel"), "dlg:cancel");
+        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_DELETE), data);
+        (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CANCEL), "dlg:cancel");
         char *markup = cap_im_tg_kb_finish(keyboard);
         char question[256];
 
-        cap_im_tg_fmt(question, sizeof(question), ctx->lang, "skill_discard_confirm", skill_id);
+        cap_im_tg_fmt(question, sizeof(question), ctx->lang, CAP_IM_TG_STR_SKILL_DISCARD_CONFIRM, skill_id);
         err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM, question, markup);
         free(markup);
         return err;
@@ -497,9 +497,9 @@ esp_err_t cap_im_tg_cmd_skill_discard(const cap_im_tg_cmd_ctx_t *ctx)
               unlink(path) == 0 && rmdir(draft_dir) == 0 ? ESP_OK : ESP_FAIL;
     }
     if (err != ESP_OK) {
-        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "skill_discard_failed"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_DISCARD_FAILED));
     }
-    cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "skill_discard_ok", skill_id);
+    cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, CAP_IM_TG_STR_SKILL_DISCARD_OK, skill_id);
     return cap_im_tg_ui_close(ctx, reply);
 }
 
@@ -522,7 +522,7 @@ static esp_err_t cap_im_tg_skill_route(const cap_im_tg_cmd_ctx_t *ctx, const cha
     if (strcmp(subcommand, "discard") == 0) {
         return cap_im_tg_cmd_skill_discard(&sub);
     }
-    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_usage"));
+    return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_USAGE));
 }
 
 esp_err_t cap_im_tg_cmd_skill(const cap_im_tg_cmd_ctx_t *ctx)
@@ -535,10 +535,10 @@ esp_err_t cap_im_tg_cmd_skill(const cap_im_tg_cmd_ctx_t *ctx)
         len++;
     }
     if (len == 0) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_usage"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_USAGE));
     }
     if (len >= sizeof(subcommand)) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "skill_usage"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_SKILL_USAGE));
     }
     memcpy(subcommand, cursor, len);
     subcommand[len] = '\0';

@@ -3,7 +3,9 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-#include "lua_lvgl_private.h"
+#include "lua_module_lvgl.h"
+#include "lauxlib.h"
+#include "lvgl.h"
 
 typedef struct {
     const char *name;

@@ -428,7 +428,7 @@ static esp_err_t cap_im_tg_run_command(const char *chat_id,
     esp_err_t err;
 
     if (!cap_im_tg_command_available(cmd)) {
-        return cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "err_not_available"));
+        return cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_ERR_NOT_AVAILABLE));
     }
     /* Telegram caps the command name, so an argument is required when the
      * registry says the command cannot work without one. Handlers still get
@@ -438,9 +438,9 @@ static esp_err_t cap_im_tg_run_command(const char *chat_id,
         ESP_LOGW(TAG, "command /%s failed: %s", cmd->id, esp_err_to_name(err));
         hint = cap_im_tg_command_args_hint(cmd, lang);
         if (hint && hint[0]) {
-            cap_im_tg_fmt(usage, sizeof(usage), lang, "err_args", hint);
+            cap_im_tg_fmt(usage, sizeof(usage), lang, CAP_IM_TG_STR_ERR_ARGS, hint);
         } else {
-            cap_im_tg_fmt(usage, sizeof(usage), lang, "err_generic");
+            cap_im_tg_fmt(usage, sizeof(usage), lang, CAP_IM_TG_STR_ERR_GENERIC);
         }
         (void)cap_im_tg_api_send_text(chat_id, usage);
     }
@@ -573,17 +573,17 @@ static void cap_im_tg_cb_confirm(const cap_im_tg_cmd_ctx_t *ctx,
     int result = cap_im_tg_confirm_take(token, action, sizeof(action), args, sizeof(args));
 
     if (result == CAP_IM_TG_CB_EXPIRED) {
-        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "pending_expired"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_PENDING_EXPIRED));
         return;
     }
     if (result != CAP_IM_TG_CB_OK || !action[0]) {
-        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
         return;
     }
     const cap_im_tg_command_t *cmd = cap_im_tg_command_find(action);
 
     if (!cmd) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
         return;
     }
     (void)cap_im_tg_run_command(ctx->chat_id,
@@ -642,7 +642,7 @@ void cap_im_tg_registry_handle_callback(const char *chat_id,
     (void)cap_im_tg_api_answer_callback(callback_id, NULL, false);
 
     if (cap_im_tg_ui_callback_expired(&ctx)) {
-        (void)cap_im_tg_ui_close(&ctx, cap_im_tg_tr(lang, "pending_expired"));
+        (void)cap_im_tg_ui_close(&ctx, cap_im_tg_tr(lang, CAP_IM_TG_STR_PENDING_EXPIRED));
         return;
     }
     if (strcmp(ns, "prg") == 0) {
@@ -741,7 +741,7 @@ bool cap_im_tg_registry_continue_pending(const char *chat_id,
     }
     if (!text || !text[0]) {
         cap_im_tg_reply(&(cap_im_tg_cmd_ctx_t){ .chat_id = chat_id, .lang = lang },
-                        cap_im_tg_tr(lang, "pending_cancelled"));
+                        cap_im_tg_tr(lang, CAP_IM_TG_STR_PENDING_CANCELLED));
         cap_im_tg_pending_clear();
         return true;
     }

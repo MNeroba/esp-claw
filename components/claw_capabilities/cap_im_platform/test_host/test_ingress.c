@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cJSON.h"
+#include "i18n_test_keys.h"
 
 typedef int esp_err_t;
 typedef int claw_session_policy_t;
@@ -170,7 +171,8 @@ static esp_err_t claw_session_mgr_catalog_get(const char *public_id, claw_sessio
 static int64_t cap_im_tg_now_ms(void) { return 123456; }
 static int64_t claw_utils_time_now_ms(void) { return 1700000000000LL; }
 static cap_im_tg_lang_t cap_im_tg_lang_current(void) { return 0; }
-static const char *cap_im_tg_tr(cap_im_tg_lang_t lang, const char *key) { (void)lang; return key; }
+static const char *cap_im_tg_tr(cap_im_tg_lang_t lang, cap_im_tg_i18n_id_t id)
+{ (void)lang; return host_i18n_key(id); }
 
 static esp_err_t cap_im_tg_api_send_text(const char *chat, const char *text)
 {
@@ -393,13 +395,13 @@ static void check_session_capture(void)
     capture_error = ESP_ERR_INVALID_STATE;
     assert(cap_im_tg_publish_text("123", "123", "101", "must not fall back") == ESP_ERR_INVALID_STATE);
     assert(publish_calls == published);
-    assert(!queue_photo() && !queued_job && strcmp(last_notice, "err_no_session") == 0);
+    assert(!queue_photo() && !queued_job && strcmp(last_notice, host_i18n_key(CAP_IM_TG_STR_ERR_NO_SESSION)) == 0);
     capture_error = ESP_OK;
     queue_full = true;
-    assert(!queue_photo() && !queued_job && strcmp(last_notice, "attachment_queue_full") == 0);
+    assert(!queue_photo() && !queued_job && strcmp(last_notice, host_i18n_key(CAP_IM_TG_STR_ATTACHMENT_QUEUE_FULL)) == 0);
     queue_full = false;
     s_tg.enable_inbound_attachments = false;
-    assert(!queue_photo() && strcmp(last_notice, "attachments_unavailable") == 0);
+    assert(!queue_photo() && strcmp(last_notice, host_i18n_key(CAP_IM_TG_STR_ATTACHMENTS_UNAVAILABLE)) == 0);
     s_tg.enable_inbound_attachments = true;
     assert(live_allocations == 0);
 }

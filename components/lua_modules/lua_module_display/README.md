@@ -2,6 +2,8 @@
 
 `display` is an immediate-mode 2D drawing API for the device's built-in screen. Use it to render games, dashboards, camera overlays, and custom interfaces. It does not provide widgets or an external-screen API. One Lua job owns the screen at a time, and the returned screen must only be used by the Lua job that opened it.
 
+On boards without built-in LCD support, `require("display")`, `display.color(...)`, and `display.load_font(...)` remain available. `display.open(...)` validates its options, then reports `ESP_ERR_NOT_SUPPORTED`. These builds omit unreachable screen drawing and lifecycle code while retaining the real color packing and DFN1 font reader. Image decoding and Vision use their existing independent modules.
+
 Signatures below use `->` to show return values. Functions without `->` return no values.
 
 ## Quick start

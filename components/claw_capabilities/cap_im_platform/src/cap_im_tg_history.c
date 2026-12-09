@@ -314,11 +314,11 @@ static esp_err_t history_session_ready(const cap_im_tg_cmd_ctx_t *ctx,
     claw_core_handle_t core = claw_agent_mgr_get_root_core();
 
     if (!core) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_no_core"));
+        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_NO_CORE));
         return ESP_ERR_INVALID_STATE;
     }
     if (strcmp(claw_core_session_state(core, info->session_id), "idle") != 0) {
-        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "history_action_busy"));
+        (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HISTORY_ACTION_BUSY));
         return ESP_ERR_INVALID_STATE;
     }
     return ESP_OK;
@@ -327,7 +327,7 @@ static esp_err_t history_session_ready(const cap_im_tg_cmd_ctx_t *ctx,
 static esp_err_t history_unavailable(const cap_im_tg_cmd_ctx_t *ctx, esp_err_t err)
 {
     return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang,
-                           err == ESP_ERR_NOT_FOUND ? "history_action_expired" : "history_failed"));
+                           err == ESP_ERR_NOT_FOUND ? CAP_IM_TG_STR_HISTORY_ACTION_EXPIRED : CAP_IM_TG_STR_HISTORY_FAILED));
 }
 
 static bool history_parse_confirmation(const char *args, cap_im_tg_history_receipt_t *receipt)
@@ -355,8 +355,8 @@ static esp_err_t history_confirm_retry(const cap_im_tg_cmd_ctx_t *ctx,
     esp_err_t err = cap_im_tg_confirm_create("retry", args, token, sizeof(token));
     if (err != ESP_OK) { cJSON_Delete(kb); return err; }
     snprintf(data, sizeof(data), "cfm:%s", token);
-    err = cap_im_tg_kb_add(kb, cap_im_tg_tr(ctx->lang, "btn_confirm"), data);
-    if (err == ESP_OK) err = cap_im_tg_kb_add(kb, cap_im_tg_tr(ctx->lang, "btn_cancel"), "dlg:cancel");
+    err = cap_im_tg_kb_add(kb, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CONFIRM), data);
+    if (err == ESP_OK) err = cap_im_tg_kb_add(kb, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CANCEL), "dlg:cancel");
     if (err != ESP_OK) { cJSON_Delete(kb); return err; }
     char *keyboard = cap_im_tg_kb_finish(kb);
     if (!keyboard) return ESP_ERR_NO_MEM;
@@ -367,11 +367,11 @@ static esp_err_t history_confirm_retry(const cap_im_tg_cmd_ctx_t *ctx,
     memcpy(preview, text, preview_len);
     strlcpy(preview + preview_len, text[preview_len] ? "…" : "", preview_size - preview_len);
     const char *title = info->title[0] ? info->title : info->alias;
-    const char *format = cap_im_tg_tr(ctx->lang, "retry_bound_confirm");
+    const char *format = cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_RETRY_BOUND_CONFIRM);
     size_t size = strlen(format) + strlen(title) + strlen(preview) + 1;
     char *message = history_alloc(size);
     if (!message) { free(preview); free(keyboard); return ESP_ERR_NO_MEM; }
-    cap_im_tg_fmt(message, size, ctx->lang, "retry_bound_confirm", title, preview);
+    cap_im_tg_fmt(message, size, ctx->lang, CAP_IM_TG_STR_RETRY_BOUND_CONFIRM, title, preview);
     free(preview);
     /* The source may be an answer's keyboard; never replace the answer itself. */
     cap_im_tg_cmd_ctx_t menu = *ctx;
@@ -409,7 +409,7 @@ esp_err_t cap_im_tg_history_retry(const cap_im_tg_cmd_ctx_t *ctx, const char *to
         err = history_current(ctx, info);
         if (err == ESP_OK) err = history_capture(info, NULL, &receipt);
         if (err == ESP_ERR_NOT_FOUND) {
-            err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "retry_none"));
+            err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_RETRY_NONE));
             goto cleanup;
         }
     }
@@ -426,14 +426,14 @@ esp_err_t cap_im_tg_history_retry(const cap_im_tg_cmd_ctx_t *ctx, const char *to
                                          info->session_id, info->id);
     if (err != ESP_OK) {
         cap_im_tg_progress_finish_generation(generation);
-        err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+        err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
         goto cleanup;
     }
     const char *title = info->title[0] ? info->title : info->alias;
-    size_t size = strlen(cap_im_tg_tr(ctx->lang, "retry_bound_sent")) + strlen(title) + 1;
+    size_t size = strlen(cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_RETRY_BOUND_SENT)) + strlen(title) + 1;
     char *message = history_alloc(size);
     if (message) {
-        cap_im_tg_fmt(message, size, ctx->lang, "retry_bound_sent", title);
+        cap_im_tg_fmt(message, size, ctx->lang, CAP_IM_TG_STR_RETRY_BOUND_SENT, title);
         err = ctx->from_callback ? cap_im_tg_ui_close(ctx, message) : cap_im_tg_reply(ctx, message);
         free(message);
     } /* The request was accepted even if its optional acknowledgement could not allocate. */
@@ -462,7 +462,7 @@ esp_err_t cap_im_tg_history_continue(const cap_im_tg_cmd_ctx_t *ctx, const char 
     const char *text = history_text(last, "assistant");
     bool unchanged = text && history_seq(last) == receipt.assistant_seq &&
                      history_hash(text) == receipt.assistant_hash;
-    if (!unchanged) { err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "history_action_stale")); goto cleanup; }
+    if (!unchanged) { err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HISTORY_ACTION_STALE)); goto cleanup; }
     cJSON_Delete(page);
     page = NULL;
     uint32_t generation = cap_im_tg_progress_begin_session(ctx->chat_id, info->session_id);
@@ -470,7 +470,7 @@ esp_err_t cap_im_tg_history_continue(const cap_im_tg_cmd_ctx_t *ctx, const char 
                                          info->session_id, info->id);
     if (err != ESP_OK) {
         cap_im_tg_progress_finish_generation(generation);
-        err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+        err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
     }
 cleanup:
     cJSON_Delete(page);
@@ -512,12 +512,12 @@ esp_err_t cap_im_tg_cmd_resend(const cap_im_tg_cmd_ctx_t *ctx)
                                                 CAP_IM_TG_HISTORY_SCAN, &page);
     }
     if (err != ESP_OK) { err = history_unavailable(ctx, err); goto cleanup; }
-    if (!text) { err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "resend_none")); goto cleanup; }
+    if (!text) { err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_RESEND_NONE)); goto cleanup; }
     (void)claw_session_mgr_set_delivery(info->session_id, "pending");
-    err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "resend_header"));
+    err = cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_RESEND_HEADER));
     if (err == ESP_OK) err = cap_im_tg_send_answer(ctx->chat_id, text, false);
     (void)claw_session_mgr_set_delivery(info->session_id, err == ESP_OK ? "submitted" : "failed");
-    if (err != ESP_OK) (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "resend_failed"));
+    if (err != ESP_OK) (void)cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_RESEND_FAILED));
 cleanup:
     cJSON_Delete(page);
     cJSON_free(text);

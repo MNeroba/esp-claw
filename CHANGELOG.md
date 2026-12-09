@@ -2,6 +2,27 @@
 
 ## 2026-12-09
 
+### XIP footprint and no-display bindings
+
+* Replace private Telegram localization keys with enum IDs and a bounds-checked
+  constant-table lookup. All 497 EN/RU pairs and formatting strings remain
+  byte-identical to the previous firmware; commands, callbacks and NVS are unchanged.
+* Exclude unreachable screen implementations from builds without a configured
+  built-in LCD. Keep the Lua module names, 43 LVGL functions, symbols/constants,
+  pre-init utilities and working display color/font operations. LCD builds keep
+  their original source set; display service, Image/JPEG/Vision and app registration
+  are unchanged. Invalid pre-init message boxes report an explicit error.
+* Add an ELF/map XIP report with explicit PSRAM capacity, page-boundary and
+  rodata-gap accounting, plus host regressions for localization, Lua contracts
+  and report arithmetic. Host tests are excluded from SYSTEM resources.
+* Preserve the sdkconfig byte-for-byte, including `-Og`, XIP and 64 KiB pages.
+  N16R8 firmware is 2,863,808 bytes (-500,336); frontend gzip stays at 217,270.
+  XIP reserves nine fewer pages (576 KiB), increasing the combined geometric
+  PSRAM heap budget by 532,320 bytes (519.84 KiB) before allocator overhead.
+  Static DRAM/IRAM usage also falls. Firmware and host checks pass; hardware
+  heap, stack and latency measurements remain pending. See the runtime memory
+  development notes for the complete before/after accounting and limitations.
+
 ### Telegram conversation identity and delivery recovery
 
 * Capture sessions before queued text/attachment work, validate their ownership

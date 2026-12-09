@@ -63,27 +63,27 @@ esp_err_t cap_im_tg_cmd_memory(const cap_im_tg_cmd_ctx_t *ctx)
     int shown = 0;
 
     if (err != ESP_OK) {
-        cap_im_tg_fmt(line, sizeof(line), ctx->lang, "memory_failed", esp_err_to_name(err));
+        cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_MEMORY_FAILED, esp_err_to_name(err));
         return cap_im_tg_reply(ctx, line);
     }
     root = cJSON_Parse(json);
     free(json);
     if (!cJSON_IsArray(root)) {
         cJSON_Delete(root);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "memory_unavailable"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_MEMORY_UNAVAILABLE));
     }
     int total = cJSON_GetArraySize(root);
 
     if (total == 0) {
         cJSON_Delete(root);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "memory_empty"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_MEMORY_EMPTY));
     }
     text = calloc(1, CAP_IM_TG_MEMORY_BUF);
     if (!text) {
         cJSON_Delete(root);
         return ESP_ERR_NO_MEM;
     }
-    cap_im_tg_fmt(text, CAP_IM_TG_MEMORY_BUF, ctx->lang, "memory_title", total);
+    cap_im_tg_fmt(text, CAP_IM_TG_MEMORY_BUF, ctx->lang, CAP_IM_TG_STR_MEMORY_TITLE, total);
     used = strlen(text);
 
     cJSON *item = NULL;
@@ -97,7 +97,7 @@ esp_err_t cap_im_tg_cmd_memory(const cap_im_tg_cmd_ctx_t *ctx)
         char snippet[CAP_IM_TG_MEMORY_LINE];
 
         snprintf(snippet, sizeof(snippet), "%s", content);
-        cap_im_tg_fmt(line, sizeof(line), ctx->lang, "memory_item", snippet);
+        cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_MEMORY_ITEM, snippet);
         if (used + strlen(line) + 8 >= CAP_IM_TG_MEMORY_BUF) {
             break;
         }
@@ -108,7 +108,7 @@ esp_err_t cap_im_tg_cmd_memory(const cap_im_tg_cmd_ctx_t *ctx)
     cJSON_Delete(root);
     if (used + 120 < CAP_IM_TG_MEMORY_BUF) {
         snprintf(text + used, CAP_IM_TG_MEMORY_BUF - used, "\n\n%s",
-                 cap_im_tg_tr(ctx->lang, "memory_hint"));
+                 cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_MEMORY_HINT));
     }
     err = cap_im_tg_reply(ctx, text);
     free(text);
@@ -123,13 +123,13 @@ esp_err_t cap_im_tg_cmd_remember(const cap_im_tg_cmd_ctx_t *ctx)
     esp_err_t err;
 
     if (!value[0]) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "remember_prompt",
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_REMEMBER_PROMPT,
                       (int)(sizeof(item.content) - 1));
         cap_im_tg_pending_set(CAP_IM_TG_PENDING_REMEMBER);
         return cap_im_tg_reply(ctx, text);
     }
     if (strlen(value) >= sizeof(item.content)) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "err_too_long",
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_ERR_TOO_LONG,
                       (int)(sizeof(item.content) - 1));
         return cap_im_tg_reply(ctx, text);
     }
@@ -138,10 +138,10 @@ esp_err_t cap_im_tg_cmd_remember(const cap_im_tg_cmd_ctx_t *ctx)
     strlcpy(item.tags, "telegram", sizeof(item.tags));
     err = claw_memory_store(&item);
     if (err != ESP_OK) {
-        cap_im_tg_fmt(text, sizeof(text), ctx->lang, "remember_failed", esp_err_to_name(err));
+        cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_REMEMBER_FAILED, esp_err_to_name(err));
         return cap_im_tg_reply(ctx, text);
     }
-    cap_im_tg_fmt(text, sizeof(text), ctx->lang, "remember_ok", value);
+    cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_REMEMBER_OK, value);
     return cap_im_tg_reply(ctx, text);
 }
 
@@ -155,18 +155,18 @@ esp_err_t cap_im_tg_cmd_forget(const cap_im_tg_cmd_ctx_t *ctx)
         esp_err_t err = claw_memory_forget(needle);
 
         if (err != ESP_OK) {
-            cap_im_tg_fmt(text, sizeof(text), ctx->lang, "forget_failed", esp_err_to_name(err));
+            cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_FORGET_FAILED, esp_err_to_name(err));
             return cap_im_tg_ui_close(ctx, text);
         }
-        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "forget_done"));
+        return cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_FORGET_DONE));
     }
 
     if (!needle[0]) {
         cap_im_tg_pending_set(CAP_IM_TG_PENDING_FORGET);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "forget_prompt"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_FORGET_PROMPT));
     }
     if (cap_im_tg_memory_list_json(&json) != ESP_OK) {
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "memory_unavailable"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_MEMORY_UNAVAILABLE));
     }
     cJSON *root = cJSON_Parse(json);
     cJSON *matches = cJSON_CreateArray();
@@ -175,7 +175,7 @@ esp_err_t cap_im_tg_cmd_forget(const cap_im_tg_cmd_ctx_t *ctx)
     if (!cJSON_IsArray(root) || !matches) {
         cJSON_Delete(root);
         cJSON_Delete(matches);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "memory_unavailable"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_MEMORY_UNAVAILABLE));
     }
     cJSON *item = NULL;
 
@@ -191,7 +191,7 @@ esp_err_t cap_im_tg_cmd_forget(const cap_im_tg_cmd_ctx_t *ctx)
     if (count == 0) {
         cJSON_Delete(root);
         cJSON_Delete(matches);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "forget_none"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_FORGET_NONE));
     }
     cJSON *first = cJSON_GetArrayItem(matches, 0);
     const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(first, "id"));
@@ -205,14 +205,14 @@ esp_err_t cap_im_tg_cmd_forget(const cap_im_tg_cmd_ctx_t *ctx)
         cJSON_Delete(keyboard);
         cJSON_Delete(root);
         cJSON_Delete(matches);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "err_generic"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_ERR_GENERIC));
     }
     snprintf(data, sizeof(data), "cfm:%s", token);
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_confirm"), data);
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, "btn_cancel"), "dlg:cancel");
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CONFIRM), data);
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_BTN_CANCEL), "dlg:cancel");
     char *markup = cap_im_tg_kb_finish(keyboard);
 
-    cap_im_tg_fmt(text, sizeof(text), ctx->lang, "forget_found",
+    cap_im_tg_fmt(text, sizeof(text), ctx->lang, CAP_IM_TG_STR_FORGET_FOUND,
                   content ? content : "");
     esp_err_t err = cap_im_tg_ui_open(ctx, CAP_IM_TG_UI_CONFIRM, text, markup);
 

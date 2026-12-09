@@ -16,6 +16,7 @@
 
 #include "cJSON.h"
 #include "cap_im_tg.h"
+#include "cap_im_tg_i18n_ids.h"
 #include "claw_core.h"
 #include "esp_err.h"
 
@@ -138,14 +139,16 @@ void cap_im_tg_lang_note_client(const char *telegram_language_code);
 /* Localization (cap_im_tg_i18n.c)                                          */
 /* ------------------------------------------------------------------------ */
 
-const char *cap_im_tg_tr(cap_im_tg_lang_t lang, const char *key);
-/* The format string is looked up by key, so the key must carry exactly the
+/* Invalid IDs resolve to an empty string. Languages other than RU use EN. */
+const char *cap_im_tg_tr(cap_im_tg_lang_t lang, cap_im_tg_i18n_id_t id);
+/* The format string is looked up by ID, so the ID must carry exactly the
  * placeholders the caller passes. There is deliberately no printf attribute:
- * the compiler cannot see through the lookup. */
+ * the compiler cannot see through the lookup. An invalid ID returns
+ * ESP_ERR_INVALID_ARG and clears a valid, nonempty output buffer. */
 esp_err_t cap_im_tg_fmt(char *buf,
                         size_t size,
                         cap_im_tg_lang_t lang,
-                        const char *key,
+                        cap_im_tg_i18n_id_t id,
                         ...);
 const char *cap_im_tg_command_description(const cap_im_tg_command_t *cmd,
                                           cap_im_tg_lang_t lang);

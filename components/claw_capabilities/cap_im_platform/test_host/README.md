@@ -1,5 +1,31 @@
 # Telegram host tests
 
+## Localization IDs and unchanged RU/EN text
+
+```bash
+python3 run_i18n_tests.py --cjson-dir "$IDF_PATH/components/json/cJSON"
+```
+
+This compiles the complete production localization module with its real internal
+header. The expected table is the unchanged `cap_im_tg_i18n_strings.inc` from
+commit `c9aa25adce39aeba15e938cb5309487ff00a819b`, frozen in
+`fixtures/i18n_c9aa25a.inc` and checked by SHA-256. It is not regenerated from the
+table being tested. Every one of the 497 ID mappings and both language strings
+must match the baseline byte for byte, including printf placeholders, precision,
+escaped percent signs, newlines and UTF-8 bytes.
+
+The tests also cover negative/out-of-range IDs, EN fallback for unknown
+language value, stable read-only string pointers, string/signed/unsigned/mixed
+formatting, exact-fit and truncated outputs, zero-sized and NULL buffers.
+The same ASan/UBSan and warnings-as-errors settings as the other runners apply.
+
+Production lookup uses an immutable `{en, ru}` table indexed by a private enum,
+without a key string, linear search or heap allocation. IDs are generated from
+the same X-macro list as the translations and are local to the build: they must
+never be persisted or used in commands, callbacks or external APIs. Transport,
+progress and ingress mocks use enum names only as test markers; history and this
+parity test exercise the actual translations.
+
 ## HTTP transport reliability
 
 The runner compiles the complete production `cap_im_tg_http.c` and Markdown
@@ -98,6 +124,6 @@ same-chat/forwarded/caption replies, UTF-8 quote boundaries and an untruncated
 and sequential allocation failures are covered. An allocation ledger checks
 cleanup even when the host prevents LeakSanitizer from running.
 
-All four runners use ASan/UBSan and warnings as errors. They exercise deterministic
+All five runners use ASan/UBSan and warnings as errors. They exercise deterministic
 host scenarios, not real FreeRTOS scheduling, Telegram delivery, Wi-Fi or hardware
 heap/stack measurements.

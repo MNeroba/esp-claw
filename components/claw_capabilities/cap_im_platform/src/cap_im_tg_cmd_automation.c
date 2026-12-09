@@ -32,17 +32,17 @@ esp_err_t cap_im_tg_send_automation_draft(const char *chat_id,
     cap_im_tg_lang_t lang = cap_im_tg_lang_resolve(NULL);
 
     snprintf(text, sizeof(text), "%s\n\n%s\n\n%s",
-             cap_im_tg_tr(lang, "auto_draft_title"),
+             cap_im_tg_tr(lang, CAP_IM_TG_STR_AUTO_DRAFT_TITLE),
              summary && summary[0] ? summary : "",
-             cap_im_tg_tr(lang, "auto_draft_prompt"));
+             cap_im_tg_tr(lang, CAP_IM_TG_STR_AUTO_DRAFT_PROMPT));
     keyboard = cap_im_tg_kb_new();
     if (!keyboard) {
         return ESP_ERR_NO_MEM;
     }
     snprintf(data, sizeof(data), "auto:ok:%s", draft_id);
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, "btn_confirm"), data);
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, CAP_IM_TG_STR_BTN_CONFIRM), data);
     snprintf(data, sizeof(data), "auto:no:%s", draft_id);
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, "btn_cancel"), data);
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(lang, CAP_IM_TG_STR_BTN_CANCEL), data);
     markup = cap_im_tg_kb_finish(keyboard);
 
     cap_im_tg_cmd_ctx_t ctx = {
@@ -74,24 +74,24 @@ void cap_im_tg_cmd_automation_callback(const cap_im_tg_cmd_ctx_t *ctx,
         esp_err_t err = claw_automation_confirm_draft(arg, ctx->chat_id, id, sizeof(id));
 
         if (err != ESP_OK) {
-            cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "auto_create_failed",
+            cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, CAP_IM_TG_STR_AUTO_CREATE_FAILED,
                           esp_err_to_name(err));
             (void)cap_im_tg_ui_close(ctx, reply);
             return;
         }
-        cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, "auto_created", id);
+        cap_im_tg_fmt(reply, sizeof(reply), ctx->lang, CAP_IM_TG_STR_AUTO_CREATED, id);
         size_t used = strlen(reply);
 
         if (used + 80 < sizeof(reply)) {
             snprintf(reply + used, sizeof(reply) - used, "\n%s",
-                     cap_im_tg_tr(ctx->lang, "auto_created_hint"));
+                     cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_AUTO_CREATED_HINT));
         }
         (void)cap_im_tg_ui_close(ctx, reply);
         return;
     }
     if (strcmp(verb, "no") == 0) {
         (void)claw_automation_discard_draft(arg, ctx->chat_id);
-        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, "auto_cancelled"));
+        (void)cap_im_tg_ui_close(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_AUTO_CANCELLED));
         return;
     }
     ESP_LOGW(TAG, "unknown automation callback '%s'", verb);
@@ -113,14 +113,14 @@ esp_err_t cap_im_tg_cmd_automations(const cap_im_tg_cmd_ctx_t *ctx)
 
     if (err != ESP_OK) {
         free(text);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "tasks_failed"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_TASKS_FAILED));
     }
     root = cJSON_Parse(json);
     free(json);
     if (!cJSON_IsArray(root)) {
         cJSON_Delete(root);
         free(text);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "tasks_failed"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_TASKS_FAILED));
     }
     cJSON_ArrayForEach(item, root) {
         if (count >= 12) {
@@ -147,11 +147,11 @@ esp_err_t cap_im_tg_cmd_automations(const cap_im_tg_cmd_ctx_t *ctx)
     cJSON_Delete(root);
     if (count == 0) {
         free(text);
-        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, "auto_empty"));
+        return cap_im_tg_reply(ctx, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_AUTO_EMPTY));
     }
     char header[96];
 
-    cap_im_tg_fmt(header, sizeof(header), ctx->lang, "auto_list_title", count);
+    cap_im_tg_fmt(header, sizeof(header), ctx->lang, CAP_IM_TG_STR_AUTO_LIST_TITLE, count);
     char *final = calloc(1, 1600 + 96);
 
     if (!final) {
@@ -159,7 +159,7 @@ esp_err_t cap_im_tg_cmd_automations(const cap_im_tg_cmd_ctx_t *ctx)
         return ESP_ERR_NO_MEM;
     }
     snprintf(final, 1600 + 96, "%s%s\n\n%s", header, text,
-             cap_im_tg_tr(ctx->lang, "auto_created_hint"));
+             cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_AUTO_CREATED_HINT));
     err = cap_im_tg_reply(ctx, final);
     free(final);
     free(text);

@@ -2,6 +2,8 @@
 
 This document is an API guide for building LVGL UIs from Lua with the `lvgl` module.
 
+On boards without built-in LCD support (`CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT` is off), `require("lvgl")`, the panel constants, `SYMBOL`, `demos()`, and `deinit()` remain available. `init()` validates its options and asynchronous job context, then reports `ESP_ERR_NOT_SUPPORTED`. Screen and widget operations remain unavailable; the firmware does not retain their unreachable renderer. Boards with LCD support and the web simulator use the full implementation.
+
 ## Core Rules
 
 - Import the module with `local lvgl = require("lvgl")`.
@@ -11,6 +13,18 @@ This document is an API guide for building LVGL UIs from Lua with the `lvgl` mod
 - Call `lvgl.deinit()` before the script exits. The module also cleans up automatically if the owner script exits unexpectedly.
 - Object handles become invalid after `obj:delete()`, after a parent object is deleted, or after `lvgl.deinit()`.
 - After registering events, call `lvgl.run()` or repeatedly call `lvgl.process_events(...)`; otherwise Lua callbacks will not run.
+
+## Host contract check for boards without a screen
+
+After fetching the IDF managed components, run from the repository root:
+
+```sh
+python3 tools/tests/headless_display/run_tests.py --sanitize
+```
+
+Use `--managed-components /path/to/managed_components` when the dependencies are in a separate build checkout. The check needs host `cc` and `cmake`. It compiles the production bindings with the real Lua VM and LVGL headers, checks the LCD/headless CMake source selection and public API names, exercises validation and unavailable-operation errors, and loads/closes a real DFN1 font through `display.load_font`. Two configurations cover enabled/disabled TinyTTF, a disabled widget, and configured demo enumeration. No renderer or display service is linked. This host check does not replace firmware compilation or hardware validation.
+
+If the host's ptrace/container policy prevents LeakSanitizer from running, prefix the command with `ASAN_OPTIONS=detect_leaks=0`; ASan and UBSan remain enabled. Other hosts retain the sanitizer defaults.
 
 ## Minimal Example
 

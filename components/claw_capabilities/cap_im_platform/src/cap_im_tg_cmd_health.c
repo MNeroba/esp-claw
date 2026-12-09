@@ -92,65 +92,65 @@ esp_err_t cap_im_tg_cmd_health(const cap_im_tg_cmd_ctx_t *ctx)
     if (!text) {
         return ESP_ERR_NO_MEM;
     }
-    snprintf(text, CAP_IM_TG_HEALTH_BUF, "%s", cap_im_tg_tr(ctx->lang, "health_title"));
+    snprintf(text, CAP_IM_TG_HEALTH_BUF, "%s", cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HEALTH_TITLE));
     used = strlen(text);
 
     cap_im_tg_format_duration(esp_timer_get_time() / 1000000LL, value, sizeof(value));
-    cap_im_tg_fmt(line, sizeof(line), ctx->lang, "health_uptime", value);
+    cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_HEALTH_UPTIME, value);
     cap_im_tg_health_line(text, CAP_IM_TG_HEALTH_BUF, &used, line);
 
     cap_im_tg_format_bytes(heap_caps_get_free_size(MALLOC_CAP_INTERNAL), value, sizeof(value));
-    cap_im_tg_fmt(line, sizeof(line), ctx->lang, "health_ram", value);
+    cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_HEALTH_RAM, value);
     cap_im_tg_health_line(text, CAP_IM_TG_HEALTH_BUF, &used, line);
     if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0) {
         cap_im_tg_format_bytes(heap_caps_get_free_size(MALLOC_CAP_SPIRAM), value, sizeof(value));
-        cap_im_tg_fmt(line, sizeof(line), ctx->lang, "health_psram", value);
+        cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_HEALTH_PSRAM, value);
         cap_im_tg_health_line(text, CAP_IM_TG_HEALTH_BUF, &used, line);
     }
 
     wifi_ap_record_t ap = {0};
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         snprintf(line, sizeof(line), "%s (%d dBm)",
-                 cap_im_tg_tr(ctx->lang, "health_connected"), ap.rssi);
+                 cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HEALTH_CONNECTED), ap.rssi);
     } else {
-        strlcpy(line, cap_im_tg_tr(ctx->lang, "status_wifi_none"), sizeof(line));
+        strlcpy(line, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_STATUS_WIFI_NONE), sizeof(line));
         warning = true;
     }
     char wifi_line[128];
 
-    cap_im_tg_fmt(wifi_line, sizeof(wifi_line), ctx->lang, "health_wifi", line);
+    cap_im_tg_fmt(wifi_line, sizeof(wifi_line), ctx->lang, CAP_IM_TG_STR_HEALTH_WIFI, line);
     cap_im_tg_health_line(text, CAP_IM_TG_HEALTH_BUF, &used, wifi_line);
 
     char phase[96];
 
-    strlcpy(phase, cap_im_tg_tr(ctx->lang, "health_phase_idle"), sizeof(phase));
+    strlcpy(phase, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HEALTH_PHASE_IDLE), sizeof(phase));
     if (core && claw_core_get_diagnostics(core, &diag) == ESP_OK) {
         switch (diag.phase) {
         case CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP:
         case CLAW_CORE_AGENT_LOOP_PHASE_BEFORE_LLM_HTTP:
-            strlcpy(phase, cap_im_tg_tr(ctx->lang, "health_phase_llm"), sizeof(phase));
+            strlcpy(phase, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HEALTH_PHASE_LLM), sizeof(phase));
             break;
         case CLAW_CORE_AGENT_LOOP_PHASE_RUNNING_TOOL:
-            cap_im_tg_fmt(phase, sizeof(phase), ctx->lang, "health_phase_tool",
+            cap_im_tg_fmt(phase, sizeof(phase), ctx->lang, CAP_IM_TG_STR_HEALTH_PHASE_TOOL,
                           diag.current_tool[0] ? diag.current_tool : "-");
             break;
         case CLAW_CORE_AGENT_LOOP_PHASE_FINALIZING:
-            strlcpy(phase, cap_im_tg_tr(ctx->lang, "health_phase_finalizing"), sizeof(phase));
+            strlcpy(phase, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HEALTH_PHASE_FINALIZING), sizeof(phase));
             break;
         case CLAW_CORE_AGENT_LOOP_PHASE_IDLE:
             break;
         default:
-            strlcpy(phase, cap_im_tg_tr(ctx->lang, "health_phase_context"), sizeof(phase));
+            strlcpy(phase, cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HEALTH_PHASE_CONTEXT), sizeof(phase));
             break;
         }
     }
-    cap_im_tg_fmt(line, sizeof(line), ctx->lang, "health_agent", phase);
+    cap_im_tg_fmt(line, sizeof(line), ctx->lang, CAP_IM_TG_STR_HEALTH_AGENT, phase);
     cap_im_tg_health_line(text, CAP_IM_TG_HEALTH_BUF, &used, line);
 
     if (claw_llm_runtime_get_diagnostics(CLAW_LLM_SCOPE_PRODUCTION, &llm) == ESP_OK) {
         const char *status = llm.has_request
                              ? claw_llm_request_status_name(llm.last_status)
-                             : cap_im_tg_tr(ctx->lang, "health_never");
+                             : cap_im_tg_tr(ctx->lang, CAP_IM_TG_STR_HEALTH_NEVER);
 
         snprintf(line, sizeof(line), "%s (%llu ok, %llu failed)",
                  status,
@@ -164,7 +164,7 @@ esp_err_t cap_im_tg_cmd_health(const cap_im_tg_cmd_ctx_t *ctx)
     }
     char llm_line[160];
 
-    cap_im_tg_fmt(llm_line, sizeof(llm_line), ctx->lang, "health_llm", line);
+    cap_im_tg_fmt(llm_line, sizeof(llm_line), ctx->lang, CAP_IM_TG_STR_HEALTH_LLM, line);
     cap_im_tg_health_line(text, CAP_IM_TG_HEALTH_BUF, &used, llm_line);
 
     int tasks = cap_im_tg_health_scheduler_counts();
@@ -173,7 +173,7 @@ esp_err_t cap_im_tg_cmd_health(const cap_im_tg_cmd_ctx_t *ctx)
     } else {
         snprintf(line, sizeof(line), "%d", tasks);
     }
-    cap_im_tg_fmt(llm_line, sizeof(llm_line), ctx->lang, "health_scheduler", line);
+    cap_im_tg_fmt(llm_line, sizeof(llm_line), ctx->lang, CAP_IM_TG_STR_HEALTH_SCHEDULER, line);
     cap_im_tg_health_line(text, CAP_IM_TG_HEALTH_BUF, &used, llm_line);
 
     cap_im_tg_skill_count_t skills = {0};
@@ -181,7 +181,7 @@ esp_err_t cap_im_tg_cmd_health(const cap_im_tg_cmd_ctx_t *ctx)
     if (claw_skill_foreach_catalog_entry(cap_im_tg_health_count_skill, &skills) != ESP_OK) {
         skills.count = 0;
     }
-    cap_im_tg_fmt(llm_line, sizeof(llm_line), ctx->lang, "health_skills",
+    cap_im_tg_fmt(llm_line, sizeof(llm_line), ctx->lang, CAP_IM_TG_STR_HEALTH_SKILLS,
                   (int)skills.count);
     cap_im_tg_health_line(text, CAP_IM_TG_HEALTH_BUF, &used, llm_line);
 
@@ -199,12 +199,12 @@ esp_err_t cap_im_tg_cmd_health(const cap_im_tg_cmd_ctx_t *ctx)
         }
         cJSON_Delete(menu);
     }
-    cap_im_tg_fmt(llm_line, sizeof(llm_line), ctx->lang, "health_menu", menu_state);
+    cap_im_tg_fmt(llm_line, sizeof(llm_line), ctx->lang, CAP_IM_TG_STR_HEALTH_MENU, menu_state);
     cap_im_tg_health_line(text, CAP_IM_TG_HEALTH_BUF, &used, llm_line);
 
     cap_im_tg_health_line(text, CAP_IM_TG_HEALTH_BUF, &used, "");
     cap_im_tg_health_line(text, CAP_IM_TG_HEALTH_BUF, &used,
-                          cap_im_tg_tr(ctx->lang, warning ? "health_warn" : "health_ok"));
+                          cap_im_tg_tr(ctx->lang, warning ? CAP_IM_TG_STR_HEALTH_WARN : CAP_IM_TG_STR_HEALTH_OK));
     err = cap_im_tg_reply(ctx, text);
     free(text);
     return err;

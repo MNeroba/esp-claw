@@ -795,15 +795,15 @@ static char *cap_im_tg_get_file_path(const char *file_id, char *unique_id, size_
  * supports vision; voice messages require a configured STT backend. */
 static void cap_im_tg_photo_send_error(const char *chat_id,
                                        cap_im_tg_lang_t lang,
-                                       const char *key,
+                                       cap_im_tg_i18n_id_t id,
                                        const char *detail)
 {
     char message[256];
 
     if (detail && detail[0]) {
-        cap_im_tg_fmt(message, sizeof(message), lang, "photo_analysis_failed", detail);
+        cap_im_tg_fmt(message, sizeof(message), lang, CAP_IM_TG_STR_PHOTO_ANALYSIS_FAILED, detail);
     } else {
-        strlcpy(message, cap_im_tg_tr(lang, key), sizeof(message));
+        strlcpy(message, cap_im_tg_tr(lang, id), sizeof(message));
     }
     (void)cap_im_tg_api_send_text(chat_id, message);
 }
@@ -947,12 +947,12 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
         char *transcript = NULL;
 
         if (!stt) {
-            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "voice_no_stt"));
+            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_VOICE_NO_STT));
             return false;
         }
         if (stt->transcribe(saved_path, "audio/ogg", &transcript, stt->user_ctx) != ESP_OK ||
                 !transcript || !transcript[0]) {
-            cap_im_tg_fmt(prompt, sizeof(prompt), lang, "voice_failed", "transcription failed");
+            cap_im_tg_fmt(prompt, sizeof(prompt), lang, CAP_IM_TG_STR_VOICE_FAILED, "transcription failed");
             (void)cap_im_tg_api_send_text(chat_id, prompt);
             free(transcript);
             return false;
@@ -961,7 +961,7 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
                                                              transcript, session_id, public_session_id);
         free(transcript);
         if (published != ESP_OK) {
-            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "attachment_publish_failed"));
+            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_ATTACHMENT_PUBLISH_FAILED));
             return true;
         }
         return false;
@@ -975,12 +975,12 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
 
         if (!vision || !cap_im_tg_command_has_capability("inspect_image")) {
             cap_im_tg_progress_finish_generation(progress_generation);
-            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "photo_vision_off"));
+            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_PHOTO_VISION_OFF));
             return false;
         }
         if (!core) {
             cap_im_tg_progress_finish_generation(progress_generation);
-            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_core", NULL);
+            cap_im_tg_photo_send_error(chat_id, lang, CAP_IM_TG_STR_PHOTO_ANALYSIS_CORE, NULL);
             return true;
         }
 
@@ -991,7 +991,7 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
 
         if (!input) {
             cap_im_tg_progress_finish_generation(progress_generation);
-            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_too_large", NULL);
+            cap_im_tg_photo_send_error(chat_id, lang, CAP_IM_TG_STR_PHOTO_ANALYSIS_TOO_LARGE, NULL);
             return true;
         }
         cJSON_AddStringToObject(input, "path", saved_path);
@@ -1001,7 +1001,7 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
         cJSON_Delete(input);
         if (!input_json) {
             cap_im_tg_progress_finish_generation(progress_generation);
-            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_too_large", NULL);
+            cap_im_tg_photo_send_error(chat_id, lang, CAP_IM_TG_STR_PHOTO_ANALYSIS_TOO_LARGE, NULL);
             return true;
         }
 
@@ -1010,15 +1010,15 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
         if (!analysis) {
             free(input_json);
             cap_im_tg_progress_finish_generation(progress_generation);
-            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_too_large", NULL);
+            cap_im_tg_photo_send_error(chat_id, lang, CAP_IM_TG_STR_PHOTO_ANALYSIS_TOO_LARGE, NULL);
             return true;
         }
 
         int64_t image_started_us = esp_timer_get_time();
-        cap_im_tg_progress_set_label_generation(progress_generation, cap_im_tg_tr(lang, "progress_analyzing_image"));
+        cap_im_tg_progress_set_label_generation(progress_generation, cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_ANALYZING_IMAGE));
         esp_err_t err = cap_im_tg_inspect_image_session(core, chat_id, session_id, public_session_id,
                                                        input_json, analysis, analysis_cap);
-        cap_im_tg_progress_set_label_generation(progress_generation, cap_im_tg_tr(lang, "progress_forming_answer"));
+        cap_im_tg_progress_set_label_generation(progress_generation, cap_im_tg_tr(lang, CAP_IM_TG_STR_PROGRESS_FORMING_ANSWER));
         cap_im_tg_progress_finish_generation(progress_generation);
         ESP_LOGI(TAG,
                  "image_diag source=telegram quality=%d result=%s duration_ms=%lld "
@@ -1033,33 +1033,33 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
         free(input_json);
 
         if (err != ESP_OK || !analysis[0]) {
-            const char *key = (err == ESP_ERR_TIMEOUT) ? "photo_analysis_timeout"
-                              : (err == ESP_ERR_INVALID_SIZE) ? "photo_analysis_too_large"
-                              : (err == ESP_ERR_INVALID_STATE) ? "photo_analysis_session"
-                              : (err == ESP_ERR_NOT_SUPPORTED || err == ESP_ERR_INVALID_ARG)
-                                  ? "image_document_unsupported"
-                              : NULL;
+            cap_im_tg_i18n_id_t id = (err == ESP_ERR_TIMEOUT) ? CAP_IM_TG_STR_PHOTO_ANALYSIS_TIMEOUT
+                                    : (err == ESP_ERR_INVALID_SIZE) ? CAP_IM_TG_STR_PHOTO_ANALYSIS_TOO_LARGE
+                                    : (err == ESP_ERR_INVALID_STATE) ? CAP_IM_TG_STR_PHOTO_ANALYSIS_SESSION
+                                    : (err == ESP_ERR_NOT_SUPPORTED || err == ESP_ERR_INVALID_ARG)
+                                      ? CAP_IM_TG_STR_IMAGE_DOCUMENT_UNSUPPORTED
+                                    : CAP_IM_TG_STR_COUNT;
             free(analysis);
-            if (key) {
-                cap_im_tg_photo_send_error(chat_id, lang, key, NULL);
+            if (id != CAP_IM_TG_STR_COUNT) {
+                cap_im_tg_photo_send_error(chat_id, lang, id, NULL);
             } else {
-                cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_failed",
+                cap_im_tg_photo_send_error(chat_id, lang, CAP_IM_TG_STR_PHOTO_ANALYSIS_FAILED,
                                             esp_err_to_name(err));
             }
             return true;
         }
 
-        const char *fmt = cap_im_tg_tr(lang, "photo_analysis_result");
+        const char *fmt = cap_im_tg_tr(lang, CAP_IM_TG_STR_PHOTO_ANALYSIS_RESULT);
         int needed = snprintf(NULL, 0, fmt, analysis);
         if (needed < 0) {
             free(analysis);
-            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_too_large", NULL);
+            cap_im_tg_photo_send_error(chat_id, lang, CAP_IM_TG_STR_PHOTO_ANALYSIS_TOO_LARGE, NULL);
             return true;
         }
         char *message = malloc((size_t)needed + 1);
         if (!message) {
             free(analysis);
-            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_too_large", NULL);
+            cap_im_tg_photo_send_error(chat_id, lang, CAP_IM_TG_STR_PHOTO_ANALYSIS_TOO_LARGE, NULL);
             return true;
         }
         snprintf(message, (size_t)needed + 1, fmt, analysis);
@@ -1071,7 +1071,7 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
         esp_err_t published = cap_im_tg_publish_text_session(chat_id, sender_id,
                                                              message_id, message, session_id, public_session_id);
         if (published != ESP_OK) {
-            cap_im_tg_photo_send_error(chat_id, lang, "photo_analysis_failed",
+            cap_im_tg_photo_send_error(chat_id, lang, CAP_IM_TG_STR_PHOTO_ANALYSIS_FAILED,
                                         esp_err_to_name(published));
         }
         *consumed = recorded && published == ESP_OK;
@@ -1092,7 +1092,7 @@ static bool cap_im_tg_forward_saved_attachment(const char *chat_id,
     }
     if (cap_im_tg_publish_text_session(chat_id, sender_id, message_id, prompt,
                                        session_id, public_session_id) != ESP_OK) {
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "attachment_publish_failed"));
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_ATTACHMENT_PUBLISH_FAILED));
         return true;
     }
     return false;
@@ -1173,7 +1173,7 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
     if (photo_progress) {
         progress_generation = cap_im_tg_progress_begin_session(chat_id, session_id);
         cap_im_tg_progress_set_label_generation(progress_generation,
-            cap_im_tg_tr(cap_im_tg_lang_current(), "progress_receiving_photo"));
+            cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_PROGRESS_RECEIVING_PHOTO));
     }
     /* Download the selected variant; on an unknown-size limit overflow retry
      * at most the two smaller candidates selected from the same Telegram
@@ -1223,7 +1223,7 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
     }
     if (photo_progress) {
         cap_im_tg_progress_set_label_generation(progress_generation,
-            cap_im_tg_tr(cap_im_tg_lang_current(), "progress_preparing_image"));
+            cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_PROGRESS_PREPARING_IMAGE));
     }
 
     payload_json = cap_im_attachment_build_payload_json(
@@ -1248,7 +1248,7 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
                  message_id, saved_path);
         ESP_LOGI(TAG, "Saved Telegram %s to %s (%u bytes)", attachment_kind, saved_path, (unsigned int)bytes);
         (void)cap_im_tg_api_send_text(chat_id,
-            cap_im_tg_tr(cap_im_tg_lang_current(), "attachment_publish_failed"));
+            cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_ATTACHMENT_PUBLISH_FAILED));
         return ESP_OK;
     }
 
@@ -1287,7 +1287,7 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
                      saved_path,
                      esp_err_to_name(err));
             (void)cap_im_tg_api_send_text(chat_id,
-                cap_im_tg_tr(cap_im_tg_lang_current(), "attachment_publish_failed"));
+                cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_ATTACHMENT_PUBLISH_FAILED));
         }
     }
     if (handled_by_specialized_path && consumed && disposable_photo) {
@@ -1332,17 +1332,17 @@ static void cap_im_tg_attachment_task(void *arg)
                              job->message_id,
                              esp_err_to_name(err));
                     if (strcmp(job->attachment_kind, "photo") == 0) {
-                        const char *key = err == ESP_ERR_INVALID_SIZE
-                                          ? "image_too_large_document"
-                                          : err == ESP_ERR_NO_MEM
-                                            ? "image_storage_unavailable"
-                                            : "image_download_failed";
+                        cap_im_tg_i18n_id_t id = err == ESP_ERR_INVALID_SIZE
+                                               ? CAP_IM_TG_STR_IMAGE_TOO_LARGE_DOCUMENT
+                                               : err == ESP_ERR_NO_MEM
+                                                 ? CAP_IM_TG_STR_IMAGE_STORAGE_UNAVAILABLE
+                                                 : CAP_IM_TG_STR_IMAGE_DOWNLOAD_FAILED;
                         (void)cap_im_tg_api_send_text(
                             job->chat_id,
-                            cap_im_tg_tr(cap_im_tg_lang_current(), key));
+                            cap_im_tg_tr(cap_im_tg_lang_current(), id));
                     } else {
                         (void)cap_im_tg_api_send_text(job->chat_id,
-                            cap_im_tg_tr(cap_im_tg_lang_current(), "attachment_failed"));
+                            cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_ATTACHMENT_FAILED));
                     }
                 }
                 cap_im_tg_free_attachment_job(job);
@@ -1379,13 +1379,13 @@ static bool cap_im_tg_queue_attachment(const char *chat_id,
     char public_session_id[CLAW_SESSION_PUBLIC_ID_SIZE];
 
     if (!s_tg.enable_inbound_attachments || !s_tg.attachment_queue || !file_id || !file_id[0]) {
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "attachments_unavailable"));
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_ATTACHMENTS_UNAVAILABLE));
         return false;
     }
     esp_err_t err = cap_im_tg_capture_session(&session_id, public_session_id);
     if (err != ESP_OK) {
         (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang,
-            err == ESP_ERR_NO_MEM ? "attachment_queue_failed" : "err_no_session"));
+            err == ESP_ERR_NO_MEM ? CAP_IM_TG_STR_ATTACHMENT_QUEUE_FAILED : CAP_IM_TG_STR_ERR_NO_SESSION));
         return false;
     }
 
@@ -1406,7 +1406,7 @@ static bool cap_im_tg_queue_attachment(const char *chat_id,
     free(session_id);
     if (!job) {
         ESP_LOGW(TAG, "Telegram attachment queue alloc failed message=%s", message_id);
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "attachment_queue_failed"));
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_ATTACHMENT_QUEUE_FAILED));
         return false;
     }
 
@@ -1416,7 +1416,7 @@ static bool cap_im_tg_queue_attachment(const char *chat_id,
                  message_id,
                  attachment_kind);
         cap_im_tg_free_attachment_job(job);
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "attachment_queue_full"));
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_ATTACHMENT_QUEUE_FULL));
         return false;
     }
     return true;
@@ -1477,11 +1477,11 @@ static void cap_im_tg_handle_voice(cJSON *voice_json,
     const char *mime = cJSON_GetStringValue(cJSON_GetObjectItem(voice_json, "mime_type"));
 
     if (!cap_im_tg_stt_provider()) {
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "voice_no_stt"));
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_VOICE_NO_STT));
         return;
     }
     if (!file_id || !file_id[0] || !s_tg.enable_inbound_attachments) {
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "attachments_unavailable"));
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_ATTACHMENTS_UNAVAILABLE));
         return;
     }
     if (cap_im_tg_queue_attachment(chat_id,
@@ -1536,14 +1536,14 @@ static bool cap_im_tg_queue_photo_message(cJSON *source, const char *chat_id,
     if (!s_tg.enable_inbound_attachments ||
             !cJSON_IsArray(cJSON_GetObjectItem(source, "photo"))) return false;
     if (!cap_im_tg_effective_image_limit()) {
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "image_storage_unavailable"));
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_IMAGE_STORAGE_UNAVAILABLE));
         return true;
     }
     cJSON *fallback1 = NULL, *fallback2 = NULL;
     cJSON *photo = cap_im_tg_select_best_photo(source, &fallback1, &fallback2);
     const char *file_id = photo ? cJSON_GetStringValue(cJSON_GetObjectItem(photo, "file_id")) : NULL;
     if (!file_id || !file_id[0]) {
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "image_too_large_document"));
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_IMAGE_TOO_LARGE_DOCUMENT));
         return true;
     }
     if (cap_im_tg_queue_attachment(chat_id, sender_id, message_id, "photo",
@@ -1652,7 +1652,7 @@ static void cap_im_tg_handle_message(cJSON *message_json)
     if (!s_tg.enable_inbound_attachments &&
             (cJSON_IsArray(cJSON_GetObjectItem(message_json, "photo")) ||
              cJSON_IsObject(document_json))) {
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "attachments_unavailable"));
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_ATTACHMENTS_UNAVAILABLE));
         return;
     }
     if (cap_im_tg_queue_photo_message(message_json, chat_id, sender_id, message_id,
@@ -1667,24 +1667,24 @@ static void cap_im_tg_handle_message(cJSON *message_json)
                            ? (size_t)file_size_json->valuedouble : 0;
 
         if (!file_id || !file_id[0]) {
-            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "attachment_failed"));
+            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_ATTACHMENT_FAILED));
             return;
         }
         ESP_LOGI(TAG, "Telegram document message=%s chat=%s filename=%s",
                  message_id, chat_id, file_name ? file_name : "");
         if (cap_im_tg_image_document_heic(mime, file_name)) {
-            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "image_heic_unsupported"));
+            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_IMAGE_HEIC_UNSUPPORTED));
             return;
         }
         if (mime && strncasecmp(mime, "image/", 6) == 0 &&
                 !cap_im_tg_image_document_mime(mime, file_name)) {
-            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "image_document_unsupported"));
+            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_IMAGE_DOCUMENT_UNSUPPORTED));
             return;
         }
         if (cap_im_tg_image_document_mime(mime, file_name)) {
             size_t limit = cap_im_tg_effective_image_limit();
             if (!limit || (file_size && file_size > limit)) {
-                (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "image_too_large_document"));
+                (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_IMAGE_TOO_LARGE_DOCUMENT));
                 return;
             }
             if (file_id && file_id[0] &&
@@ -1738,7 +1738,7 @@ static void cap_im_tg_handle_message(cJSON *message_json)
     if (text[0] == '/') {
         cap_im_tg_pending_clear();
         if (!cap_im_tg_commands_handle(chat_id, sender_id, message_id, text, lang)) {
-            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "err_unknown_command"));
+            (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_ERR_UNKNOWN_COMMAND));
         } else {
             if (strncmp(text, "/stop", 5) == 0 &&
                     (text[5] == '\0' || text[5] == ' ' || text[5] == '@')) {
@@ -1764,13 +1764,13 @@ static void cap_im_tg_handle_message(cJSON *message_json)
     esp_err_t session_err = cap_im_tg_capture_session(&session_id, public_session_id);
     if (session_err != ESP_OK) {
         (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang,
-            session_err == ESP_ERR_NO_MEM ? "message_submit_failed" : "err_no_session"));
+            session_err == ESP_ERR_NO_MEM ? CAP_IM_TG_STR_MESSAGE_SUBMIT_FAILED : CAP_IM_TG_STR_ERR_NO_SESSION));
         return;
     }
     char *reply_text = NULL;
     if (cap_im_tg_build_reply_context(message_json, text, &reply_text) != ESP_OK) {
         free(session_id);
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "reply_context_failed"));
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_REPLY_CONTEXT_FAILED));
         return;
     }
     cap_im_tg_start_typing();
@@ -1784,7 +1784,7 @@ static void cap_im_tg_handle_message(cJSON *message_json)
     } else {
         cap_im_tg_stop_typing();
         cap_im_tg_progress_finish_generation(progress_generation);
-        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, "message_submit_failed"));
+        (void)cap_im_tg_api_send_text(chat_id, cap_im_tg_tr(lang, CAP_IM_TG_STR_MESSAGE_SUBMIT_FAILED));
         ESP_LOGW(TAG, "Failed to publish Telegram inbound message");
     }
     free(reply_text);
@@ -2419,7 +2419,7 @@ static esp_err_t cap_im_tg_send_message_execute(const char *input_json,
     bool is_final = event_type && strcmp(event_type, "out_message") == 0;
     bool is_rejected = event_type && strcmp(event_type, "agent_rejected") == 0 &&
                        ctx && ctx->source_cap && strcmp(ctx->source_cap, "claw_event_router") == 0;
-    if (is_rejected) message = cap_im_tg_tr(cap_im_tg_lang_current(), "message_submit_failed");
+    if (is_rejected) message = cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_MESSAGE_SUBMIT_FAILED);
     char action_token[16] = {0};
     cJSON *request = cJSON_GetObjectItemCaseSensitive(root, "request_id");
     if (is_final && ctx && ctx->session_id && ctx->source_cap &&

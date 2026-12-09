@@ -849,10 +849,10 @@ static char *cap_im_tg_answer_markup(const char *action_token)
         return NULL;
     }
     snprintf(data, sizeof(data), "dlg:retry:%s", action_token);
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_retry"), data);
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_BTN_RETRY), data);
     snprintf(data, sizeof(data), "dlg:cont:%s", action_token);
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_continue"), data);
-    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), "btn_save_skill"),
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_BTN_CONTINUE), data);
+    (void)cap_im_tg_kb_add(keyboard, cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_BTN_SAVE_SKILL),
                            "dlg:skill");
     json = cap_im_tg_kb_finish(keyboard);
     return json;

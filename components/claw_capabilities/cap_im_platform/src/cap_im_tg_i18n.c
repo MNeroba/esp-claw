@@ -15,15 +15,13 @@
 
 #include <stdarg.h>
 #include <stdio.h>
-#include <string.h>
 
 typedef struct {
-    const char *key;
     const char *en;
     const char *ru;
 } cap_im_tg_i18n_entry_t;
 
-#define X(key, en, ru) { (key), (en), (ru) },
+#define X(id, en, ru) [CAP_IM_TG_STR_##id] = { (en), (ru) },
 
 static const cap_im_tg_i18n_entry_t s_strings[] = {
 #include "cap_im_tg_i18n_strings.inc"
@@ -31,35 +29,19 @@ static const cap_im_tg_i18n_entry_t s_strings[] = {
 
 #undef X
 
-static const cap_im_tg_i18n_entry_t *caps_im_tg_i18n_find(const char *key)
+const char *cap_im_tg_tr(cap_im_tg_lang_t lang, cap_im_tg_i18n_id_t id)
 {
-    size_t i;
-
-    if (!key) {
-        return NULL;
+    if ((unsigned)id >= CAP_IM_TG_STR_COUNT) {
+        return "";
     }
-    for (i = 0; i < sizeof(s_strings) / sizeof(s_strings[0]); i++) {
-        if (strcmp(s_strings[i].key, key) == 0) {
-            return &s_strings[i];
-        }
-    }
-    return NULL;
-}
-
-const char *cap_im_tg_tr(cap_im_tg_lang_t lang, const char *key)
-{
-    const cap_im_tg_i18n_entry_t *entry = caps_im_tg_i18n_find(key);
-
-    if (!entry) {
-        return key ? key : "";
-    }
+    const cap_im_tg_i18n_entry_t *entry = &s_strings[id];
     return lang == CAP_IM_TG_LANG_RU ? entry->ru : entry->en;
 }
 
 esp_err_t cap_im_tg_fmt(char *buf,
                         size_t size,
                         cap_im_tg_lang_t lang,
-                        const char *key,
+                        cap_im_tg_i18n_id_t id,
                         ...)
 {
     const char *format;
@@ -69,8 +51,12 @@ esp_err_t cap_im_tg_fmt(char *buf,
     if (!buf || size == 0) {
         return ESP_ERR_INVALID_ARG;
     }
-    format = cap_im_tg_tr(lang, key);
-    va_start(args, key);
+    if ((unsigned)id >= CAP_IM_TG_STR_COUNT) {
+        buf[0] = '\0';
+        return ESP_ERR_INVALID_ARG;
+    }
+    format = cap_im_tg_tr(lang, id);
+    va_start(args, id);
     written = vsnprintf(buf, size, format, args);
     va_end(args);
     if (written < 0) {
@@ -104,21 +90,21 @@ const char *cap_im_tg_category_name(cap_im_tg_cmd_category_t category,
 {
     switch (category) {
     case CAP_IM_TG_CMD_CAT_CORE:
-        return cap_im_tg_tr(lang, "cat_core");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_CAT_CORE);
     case CAP_IM_TG_CMD_CAT_DIALOG:
-        return cap_im_tg_tr(lang, "cat_dialog");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_CAT_DIALOG);
     case CAP_IM_TG_CMD_CAT_LLM:
-        return cap_im_tg_tr(lang, "cat_llm");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_CAT_LLM);
     case CAP_IM_TG_CMD_CAT_MEMORY:
-        return cap_im_tg_tr(lang, "cat_memory");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_CAT_MEMORY);
     case CAP_IM_TG_CMD_CAT_SKILLS:
-        return cap_im_tg_tr(lang, "cat_skills");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_CAT_SKILLS);
     case CAP_IM_TG_CMD_CAT_SCHEDULER:
-        return cap_im_tg_tr(lang, "cat_scheduler");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_CAT_SCHEDULER);
     case CAP_IM_TG_CMD_CAT_FILES:
-        return cap_im_tg_tr(lang, "cat_files");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_CAT_FILES);
     case CAP_IM_TG_CMD_CAT_SYSTEM:
-        return cap_im_tg_tr(lang, "cat_system");
+        return cap_im_tg_tr(lang, CAP_IM_TG_STR_CAT_SYSTEM);
     default:
         return "";
     }

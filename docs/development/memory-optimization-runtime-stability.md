@@ -661,3 +661,127 @@ Device validation remains open in `TODO.md`: compare minimum free heap and the
 largest free block during concurrent Web Chat/Telegram/automation activity,
 exercise multiple tool rounds and cancellation, and verify recovery from failed
 allocations with the same limits and configuration.
+
+## 10. XIP footprint cleanup (baseline `c9aa25a`, 2026-12-09)
+
+This package keeps the ESP32-S3 N16R8 configuration, ESP-IDF 5.5.3, `-Og`,
+instruction/rodata XIP and 64 KiB MMU pages. It changes what must remain linked
+into this board's firmware. No new runtime task, poll, model request, storage
+schema or frontend dependency is introduced. The board was unavailable; the
+measurements below come from the compiled application and linker layout.
+
+### Telegram localization
+
+The 497 private string keys become build-local enum IDs generated from the same
+X-macro list as the immutable EN/RU table. Each entry holds only its two texts;
+lookup checks the ID range and indexes the table without a linear string search
+or heap allocation. IDs are never persisted or sent as commands/callbacks.
+All 994 localized texts and their printf formats match a frozen `c9aa25a`
+fixture byte-for-byte. The existing language fallback and formatting behavior
+are retained. Invalid internal IDs return an empty translation or an explicit
+formatting error, without indexing outside the table.
+
+An intermediate localization-only build reduced `.flash.text` by 2,076 bytes
+and `.flash.rodata` by 10,272 bytes. It reclaimed one rodata page for the main
+region, but increased the combined geometric heap budget by 10,272 bytes,
+because the old rodata tail was already a separate heap pool.
+
+### Boards without a built-in LCD
+
+`CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT` selects the Lua binding sources.
+The LCD build keeps its original implementation source set and dependency list.
+The no-LCD binding retains `require("lvgl")`, all 43 module functions, panel
+constants, the original SYMBOL table, configured demo enumeration and deinit.
+Valid `lvgl.init()` and `display.open()` requests still report
+`ESP_ERR_NOT_SUPPORTED`. Argument validation and async-job checks precede that
+error as before. Screen/widget calls remain unavailable without initialization.
+
+`display.color()` and `display.load_font()` keep their real implementations,
+including font close and garbage collection. Image/JPEG/Vision, `display_service`,
+`system_ui` and app registration are unchanged. No native screen mutex, renderer
+or display task is created for the no-LCD path. A pre-init `msgbox(nil, ...)`
+call now returns an explicit runtime-uninitialized error instead of attempting
+to enter LVGL without a default display.
+
+Host-only C/Python/Lua regression assets live in `tools/tests/headless_display`,
+outside the module's device-facing `test/` resource tree. They are not bundled
+into SYSTEM.
+
+### Reproducible accounting
+
+`tools/xip_footprint.py` reads ELF symbols/sections, checks an optional matching
+map and requires the physical PSRAM capacity explicitly. It reports page
+counts, boundary distances, external static storage, the main region and the
+reclaimable rodata tail, with optional JSON baseline comparison. It rejects
+unsupported targets, SDK versions, ECC and one-sided XIP configurations.
+See [the tool guide](../../tools/README.md) and
+[PSRAM accounting](ram-psram-accounting.md).
+
+These are geometric region budgets before allocator metadata and boot/runtime
+allocations. They do not measure free heap, its low watermark, fragmentation,
+largest free block or execution latency on a running device. The separate
+rodata pool cannot satisfy a single allocation spanning it and the main region.
+
+### Build result
+
+The final sdkconfig is byte-identical to the saved `c9aa25a` build. All 32
+changed production source/header/CMake inputs were compared byte-for-byte
+between the source checkout and the successful firmware build checkout.
+
+| Measurement | `c9aa25a` | Updated | Change |
+| --- | ---: | ---: | ---: |
+| Application binary | 3,364,144 B | 2,863,808 B | -500,336 B (-14.87%) |
+| Embedded Web UI gzip | 217,270 B | 217,270 B | Unchanged |
+| `.flash.text` | 2,362,206 B | 1,937,842 B | -424,364 B |
+| `.flash.rodata` | 853,544 B | 780,808 B | -72,736 B |
+| Instruction / rodata MMU pages | 37 / 14 | 30 / 12 | -7 / -2 |
+| Whole-page XIP reservation | 3,342,336 B | 2,752,512 B | -589,824 B (576 KiB) |
+| External BSS | 25,544 B | 24,712 B | -832 B |
+| Main geometric PSRAM region | 5,020,728 B | 5,611,384 B | +590,656 B |
+| Reclaimable rodata tail pool | 63,672 B | 5,336 B | -58,336 B |
+| Combined geometric PSRAM budget | 5,084,400 B | 5,616,720 B | +532,320 B (519.84 KiB) |
+| Internal `.dram0.data` | 27,580 B | 27,500 B | -80 B |
+| Internal `.dram0.bss` | 46,568 B | 45,368 B | -1,200 B |
+| Sum of `.iram0.*` sections | 120,576 B | 117,504 B | -3,072 B |
+
+The total PSRAM increase is also independently expressible as seven freed
+instruction pages plus the rodata and external-BSS reductions:
+`7 * 65536 + 72736 + 832 = 532320 B`. The main region grows by nine pages
+plus 832 bytes, but the previously returned rodata pool shrinks; those pages
+must not be counted again as additional total heap. The application partition
+has 45% free space. Internal section reductions are static measurements, not
+measurements of the running internal allocator.
+
+### Validation
+
+- The five Telegram host suites and Markdown renderer pass with ASan/UBSan.
+  The localization suite executes the actual production lookup/formatter and
+  checks every baseline translation, ID mapping, language fallback, formatting
+  and invalid/boundary inputs. Existing ingress, history, HTTP and progress
+  behavior remains covered.
+- The no-LCD contract executes production bindings, the real Lua VM and the
+  real DFN1 font reader. It checks both CMake source selections, public exports,
+  symbols, argument/error ordering, registration, font loading/closing/GC and
+  failure paths. Two configurations cover TinyTTF and a widget enabled/disabled
+  plus configured demo enumeration. Linking omits the native renderer, display
+  service and FreeRTOS implementations, so leftover references fail the test.
+- Eight footprint arithmetic/parser tests cover page boundaries, gap recovery,
+  stale maps, baseline compatibility and unsupported configurations.
+- ESP-IDF 5.5.3 N16R8 firmware compilation and partition-size checks pass with
+  the preserved configuration. Only existing unused-symbol and duplicate/unknown
+  Kconfig warnings remain. Frontend typecheck/build pass; gzip SHA-256 remains
+  `6fd815034e807d6381c0576718e4b812f9ef2c861ecb934b7ecf203527819abc`.
+- Independent ELF/map comparison confirms the screen runtime is no longer linked,
+  while all 35 Lua module entry points and the Image/JPEG/Vision paths remain.
+  All 29 dependency versions match the baseline build logs; 2,884 shared input
+  code sections from the reviewed libraries retain their pre-relaxation sizes.
+- The documentation alignment checker and production site build pass. The checker
+  uses `node --import tsx` because the CLI IPC socket is restricted on this host.
+- LeakSanitizer cannot run under this executor's ptrace restrictions. The host
+  commands explicitly use `ASAN_OPTIONS=detect_leaks=0`; ASan/UBSan remain active
+  and the runners retain normal sanitizer defaults on other hosts.
+
+Hardware follow-up remains in `TODO.md`: minimum/free/largest PSRAM and internal
+heap, image/context peaks, cancellation, Wi-Fi recovery, stack watermarks and
+latencies. No device or user DATA/NVS/SYSTEM partition was written. `-Os` remains
+a separate experiment requiring comparison on the board.
