@@ -22,6 +22,15 @@ Before flashing, prepare a computer with Chrome or Edge installed. Web flashing 
 
 ## Web flash
 
+<Aside type="caution" title="Updating the N16R8 fork">
+  For this fork's build and data-preserving update procedure, use the
+  [repository instructions](https://github.com/MNeroba/esp-claw#install-or-update).
+  Flashing all generated partitions writes `storage.bin` and replaces DATA,
+  including sessions, memory and user files, even without a full-chip erase.
+  Preserving NVS is not the same as preserving DATA. Back up the device and
+  verify the installed partition layout before choosing an update procedure.
+</Aside>
+
 <Steps>
 
 1. **Connect the board with a data cable**
@@ -37,7 +46,7 @@ Before flashing, prepare a computer with Chrome or Edge installed. Web flashing 
    The web flasher will detect the chip model on the board. Select the matching board (vendor/brand and board model), then click Flash to start programming.
 
    <Aside type="tip" title="Advanced options">
-      By default, the web flasher programs all partitions but does not erase the entire Flash. As a result, NVS configuration is usually preserved when updating firmware.
+      By default, the web flasher programs all partitions but does not erase the entire Flash. NVS configuration may be preserved, but a written storage image replaces existing DATA files.
       If you have special requirements, such as erasing the entire Flash, you can adjust this in Advanced options.
    </Aside>
 

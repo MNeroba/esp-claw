@@ -2,6 +2,30 @@
 
 ## 2026-12-09
 
+### Preflash review and bilingual project guide
+
+* Re-review the six main changesets since 08:00 Europe/Riga, including Web UI,
+  Vision, Telegram identity/delivery, memory lifetimes, history safety and XIP.
+* Fix Lua/Capability selection when saved unavailable IDs collide with the count
+  of compiled entries: default-all now requires matching membership, and summary
+  counts reflect available enabled entries. Preserve saved IDs and NVS format.
+* Check required OpenAI-compatible Chat JSON construction and ownership transfers.
+  Allocation failures now clean up instead of leaking message/image/tool trees
+  or sending an incomplete request. Also release the model string if backend
+  reasoning configuration allocation fails.
+* Add targeted selection, Chat OOM and backend-init regressions, and a repeatable
+  browser review runner. Successful Chat payloads are byte-identical; production
+  frontend gzip grows by 25 bytes to 217,295 bytes, with no new dependencies.
+* Replace stale README claims with matching English/Russian guides and real UI
+  previews using demo data. Document verified first-build bootstrap and separate
+  first installation from updates preserving DATA/NVS, including explicit OTA
+  selection. Full flash writes the DATA seed and is not a preserving update.
+* Record review evidence and an ordered device test plan. Hardware validation
+  remains pending; host/build/browser checks do not replace board measurements.
+* Final N16R8 firmware build passes at 2,740,160 bytes (+96). XIP remains
+  29 instruction and 12 rodata pages; internal static sections and the main
+  PSRAM region are unchanged. The returned rodata gap is 16 bytes smaller.
+
 ### Board-only N16R8 profile and transient memory safety
 
 * Make the N16R8 defaults exclude raw Lua peripheral drivers and external

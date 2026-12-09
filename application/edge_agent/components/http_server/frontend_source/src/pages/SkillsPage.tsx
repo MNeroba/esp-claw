@@ -29,7 +29,7 @@ function parseModules(serialized: string, items: LuaModuleItem[], fallbackAll: b
 function serializeModules(selected: string[], items: LuaModuleItem[]): string {
   if (items.length === 0) return '';
   const set = new Set(selected);
-  if (set.size === items.length) return '';
+  if (set.size === items.length && items.every((item) => set.has(item.module_id))) return '';
   if (set.size === 0) return SENTINEL_NONE;
   return Array.from(set).join(',');
 }
@@ -103,7 +103,7 @@ export const SkillsPage: Component<{ onRestartRequest: () => void }> = (props) =
 
   const summary = () =>
     tf('luaModulesSummary', {
-      enabled: tab.form.enabled.length,
+      enabled: appLuaModules().filter((item) => enabledSet().has(item.module_id)).length,
       total: appLuaModules().length,
     });
 

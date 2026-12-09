@@ -20,6 +20,12 @@ deadlines, media serialization and response cleanup. A 300 KiB response shrinks
 from 524,288 to 307,201 requested bytes before parsing, saving 217,087 bytes in
 that phase; a failed shrink keeps the original response.
 
+Ordinary and Web Chat image requests are checked for exact successful JSON and
+every allocation failure before HTTP (43 and 62 positions in the fixtures).
+Failed required fields and object-key ownership transfers must send no partial
+request and leave no unowned JSON allocations. Serialized string handoffs are
+accounted for explicitly; the original message trees remain caller-owned.
+
 The JSON test compiles the exact current production definitions of the context
 array helpers and capability tool builder. The registry/authorization/lock
 boundary is mocked; real cJSON allocations are tracked and fault-injected.
@@ -28,6 +34,11 @@ gate, balanced ownership/locks and all allocation positions of its raw/wrapped
 tool fixtures. Context array assembly allocates only its parsed tree; wrapping
 does not allocate another copy of a schema's large string. The existing fallback
 for a malformed descriptor schema is retained.
+
+The same allocation ledger checks the actual backend init/deinit definitions,
+including failure to allocate the context, model and optional reasoning string.
+Configuration values survive successful initialization; every failed allocation
+releases the partial context, including the already copied model.
 
 These are native allocation/behavior checks, not FreeRTOS contention, firmware
 timing or actual ESP heap measurements. Test sources stay outside device-facing

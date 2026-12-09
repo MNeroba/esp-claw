@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,7 @@
 #include "cJSON.h"
 #include "claw_cap.h"
 #include "esp_log.h"
+#include "llm/backends/claw_llm_backend_openai_compatible.h"
 
 typedef union {
     max_align_t alignment;
@@ -56,6 +58,77 @@ static void reset_events(void)
 static void assert_empty(void)
 {
     assert(live_count == 0 && live_bytes == 0);
+}
+
+static void *tracked_calloc(size_t count, size_t size)
+{
+    assert(!size || count <= SIZE_MAX / size);
+    void *result = tracked_malloc(count * size);
+    if (result) memset(result, 0, count * size);
+    return result;
+}
+
+static char *tracked_strdup(const char *text)
+{
+    size_t size = strlen(text) + 1;
+    char *result = tracked_malloc(size);
+    if (result) memcpy(result, text, size);
+    return result;
+}
+
+#define calloc tracked_calloc
+#define strdup tracked_strdup
+#define free tracked_free
+#include "backend_init_functions.inc"
+#undef calloc
+#undef strdup
+#undef free
+
+static void test_backend_init_ownership(void)
+{
+    claw_llm_backend_config_t config = {
+        .model = "test", .timeout_ms = 100, .max_tokens = 512,
+        .image_max_bytes = 512 * 1024, .opencode_go = true,
+    };
+    claw_llm_model_profile_t profile = {0};
+    claw_endpoint_handle_t endpoint = (claw_endpoint_handle_t)&config;
+    for (unsigned with_reasoning = 0; with_reasoning < 2; with_reasoning++) {
+        config.reasoning_effort = with_reasoning ? "low" : NULL;
+        void *context = NULL;
+        char *error = NULL;
+        reset_events();
+        assert(openai_compatible_init(&config, &profile, endpoint, &context, &error) == ESP_OK);
+        size_t allocations = attempts;
+        openai_compatible_backend_ctx_t *ctx = context;
+        assert(ctx && !error && ctx->endpoint == endpoint);
+        assert(ctx->model != config.model && !strcmp(ctx->model, config.model));
+        if (with_reasoning) {
+            assert(ctx->reasoning_effort != config.reasoning_effort &&
+                   !strcmp(ctx->reasoning_effort, config.reasoning_effort));
+        } else {
+            assert(!ctx->reasoning_effort);
+        }
+        assert(ctx->timeout_ms == config.timeout_ms && ctx->max_tokens == config.max_tokens &&
+               ctx->image_max_bytes == config.image_max_bytes && ctx->opencode_go == config.opencode_go);
+        openai_compatible_deinit(context);
+        assert_empty();
+        for (size_t failure = 1; failure <= allocations; failure++) {
+            context = NULL;
+            reset_events();
+            fail_at = failure;
+            assert(openai_compatible_init(&config, &profile, endpoint, &context, &error) == ESP_ERR_NO_MEM);
+            assert(!context);
+            fail_at = 0;
+            tracked_free(error);
+            error = NULL;
+            if (live_count || live_bytes) {
+                fprintf(stderr, "Backend init reasoning=%u allocation=%zu: live=%zu bytes=%zu\n",
+                        with_reasoning, failure, live_count, live_bytes);
+            }
+            assert_empty();
+        }
+    }
+    puts("PASS: backend init configuration parity; context/model/reasoning OOM cleanup is balanced");
 }
 
 #include "context_functions.inc"
@@ -271,6 +344,7 @@ int main(void)
     check_context_transfer(append_tool_array_json);
     puts("PASS: context messages/tools move without deep copies; input caches and OOM cleanup intact");
     test_tool_wrapper();
+    test_backend_init_ownership();
     assert_empty();
     cJSON_InitHooks(NULL);
     return 0;

@@ -46,7 +46,7 @@ function serializeSelection(
 ): string {
   if (items.length === 0) return '';
   const set = new Set(selected);
-  if (mode === 'all' && set.size === items.length) return '';
+  if (mode === 'all' && set.size === items.length && items.every((item) => set.has(item.group_id))) return '';
   if (mode === 'default' && defaultPredicate) {
     const defaults = items.filter(defaultPredicate).map((item) => item.group_id);
     if (defaults.length === set.size && defaults.every((id) => set.has(id))) {
@@ -165,8 +165,8 @@ export const CapabilitiesPage: Component<{ onRestartRequest: () => void }> = (pr
 
   const summary = () =>
     tf('capSummary', {
-      enabled: tab.form.enabled.length,
-      llm: tab.form.llmVisible.length,
+      enabled: appCapabilities().filter((item) => enabledSet().has(item.group_id)).length,
+      llm: appCapabilities().filter((item) => enabledSet().has(item.group_id) && llmSet().has(item.group_id)).length,
       total: appCapabilities().length,
     });
 

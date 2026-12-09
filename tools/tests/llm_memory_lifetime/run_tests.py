@@ -60,10 +60,18 @@ def main() -> None:
         temp = Path(temporary)
         context = MODULES / "claw_core/src/claw_core_context.c"
         cap = MODULES / "claw_cap/src/claw_cap.c"
+        backend = MODULES / "claw_core/src/llm/backends/claw_llm_backend_openai_compatible.c"
         (temp / "context_functions.inc").write_text(definitions(context, [
             "append_message_array_json", "append_tool_array_json"]))
         (temp / "cap_functions.inc").write_text(definitions(cap, [
             "claw_cap_add_capped_description", "claw_cap_build_llm_tools_json"]))
+        backend_context = re.search(
+            r"^typedef struct \{[^}]*\} openai_compatible_backend_ctx_t;",
+            backend.read_text(), re.M)
+        if not backend_context:
+            raise RuntimeError("Missing production backend context")
+        (temp / "backend_init_functions.inc").write_text(backend_context[0] + "\n" +
+            definitions(backend, ["dup_printf", "openai_compatible_init", "openai_compatible_deinit"]))
         # Keep the production constant rather than duplicating a test value.
         description_limit = re.search(r"^#define CLAW_CAP_TOOL_DESCRIPTION_MAX .+$",
                                       cap.read_text(), re.M)

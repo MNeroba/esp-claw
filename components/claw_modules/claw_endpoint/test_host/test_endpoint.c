@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "claw_endpoint.h"
 #include "claw_http.h"
@@ -12,6 +14,7 @@
 #include "llm/claw_llm_http_transport.h"
 #include "llm/claw_llm_reservation.h"
 #include "llm/media/claw_media_pipeline.h"
+#include "claw_paths.h"
 
 static int64_t now_ms;
 static int64_t cancel_at;
@@ -28,6 +31,9 @@ static bool capture_body;
 static char *last_body;
 static size_t json_allocations, json_fail_at, json_request_allocations;
 static size_t image_string_allocation_size, image_string_allocations;
+static bool track_json_ownership;
+static void *json_owned[512];
+static size_t json_owned_count;
 static enum { NORMAL, STALL_OPEN, STALL_WRITE, STALL_HEADERS, STALL_READ } stall;
 
 struct mock_http_client {
@@ -41,12 +47,34 @@ struct mock_http_client {
     size_t body_size, body_written;
 };
 
+static bool json_forget_owned(const void *pointer)
+{
+    for (size_t i = 0; pointer && i < json_owned_count; i++) {
+        if (json_owned[i] == pointer) {
+            json_owned[i] = json_owned[--json_owned_count];
+            return true;
+        }
+    }
+    return false;
+}
+
+static void json_test_free(void *pointer)
+{
+    (void)json_forget_owned(pointer);
+    free(pointer);
+}
+
 static void *json_test_allocate(size_t size)
 {
     json_allocations++;
     if (size == image_string_allocation_size) image_string_allocations++;
     if (json_fail_at && json_allocations == json_fail_at) return NULL;
-    return malloc(size);
+    void *pointer = malloc(size);
+    if (pointer && track_json_ownership) {
+        assert(json_owned_count < sizeof(json_owned) / sizeof(json_owned[0]));
+        json_owned[json_owned_count++] = pointer;
+    }
+    return pointer;
 }
 
 int64_t esp_timer_get_time(void) { return now_ms * 1000; }
@@ -125,6 +153,10 @@ esp_err_t esp_http_client_close(esp_http_client_handle_t c)
 }
 int esp_http_client_write(esp_http_client_handle_t c, const char *data, int size)
 {
+    /* A serialized request is deliberately handed to the transport and freed
+     * by its caller with free(), outside cJSON's hooks. Track that transfer
+     * separately from tree nodes, which must already have been deleted. */
+    if (track_json_ownership) (void)json_forget_owned(data);
     int written = stall == STALL_WRITE ? 0 : (size > 13 ? 13 : size);
     if (c->body) {
         assert(written >= 0 && c->body_written + (size_t)written <= c->body_size);
@@ -540,6 +572,96 @@ static void test_media_request_ownership(void)
            request_allocations);
 }
 
+/* Ordinary and Web Chat requests share one body builder. A failed field or
+ * ownership transfer must never send a partial request or leak its JSON tree. */
+static void test_chat_request_ownership(void)
+{
+    const char *success_reply = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"hello\"}}]}";
+    const char *tools = "[{\"type\":\"function\",\"function\":{\"name\":\"test_tool\",\"parameters\":{\"type\":\"object\"}}}]";
+    const char *expected_plain = "{\"model\":\"test\",\"max_tokens\":128,\"reasoning_effort\":\"low\","
+        "\"messages\":[{\"role\":\"system\",\"content\":\"System\"},{\"role\":\"user\",\"content\":\"Hello\"}],"
+        "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"test_tool\",\"parameters\":{\"type\":\"object\"}}}]}";
+    const char *expected_image = "{\"model\":\"test\",\"max_tokens\":128,\"reasoning_effort\":\"low\","
+        "\"messages\":[{\"role\":\"system\",\"content\":\"System\"},{\"role\":\"user\",\"content\":["
+        "{\"type\":\"text\",\"text\":\"Describe the image\"},{\"type\":\"image_url\",\"image_url\":{"
+        "\"url\":\"data:image/png;base64,iVBORw0KGgo=\"}}]}],"
+        "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"test_tool\",\"parameters\":{\"type\":\"object\"}}}]}";
+    claw_llm_runtime_config_t config = {
+        .backend_type = "openai_compatible", .endpoint_provider = "test-dynamic",
+        .model = "test", .timeout_ms = 100, .max_tokens = 512,
+        .reasoning_effort = "low", .supports_tools = true, .supports_vision = true,
+        .image_max_bytes = 512 * 1024,
+    };
+    claw_llm_runtime_t *runtime = NULL;
+    char *error = NULL;
+    assert(claw_llm_runtime_init(&runtime, &config, &error) == ESP_OK);
+    char directory[] = "/tmp/claw-chat-XXXXXX";
+    assert(mkdtemp(directory));
+    assert(claw_paths_set(CLAW_PATH_DATA, directory) == ESP_OK);
+    char inbox[96], images[96], path[128];
+    snprintf(inbox, sizeof(inbox), "%s/inbox", directory);
+    snprintf(images, sizeof(images), "%s/inbox/webim", directory);
+    snprintf(path, sizeof(path), "%s/test.png", images);
+    assert(mkdir(inbox, 0700) == 0 && mkdir(images, 0700) == 0);
+    FILE *file = fopen(path, "wb");
+    assert(file && fwrite(TEST_PNG, 1, sizeof(TEST_PNG), file) == sizeof(TEST_PNG));
+    assert(fclose(file) == 0);
+    cJSON *image_input = cJSON_CreateObject();
+    cJSON *paths = cJSON_AddArrayToObject(image_input, "paths");
+    assert(paths && cJSON_AddItemToArray(paths, cJSON_CreateString(path)));
+    assert(cJSON_AddStringToObject(image_input, "prompt", "Describe the image"));
+    claw_llm_chat_request_t request = {
+        .system_prompt = "System", .messages = cJSON_Parse("[{\"role\":\"user\",\"content\":\"Hello\"}]"),
+        .session_id = "test-chat", .max_output_tokens = 128, .tools_json = tools,
+        .image_message_index = 0,
+    };
+    assert(request.messages);
+    cJSON_Hooks hooks = {.malloc_fn = json_test_allocate, .free_fn = json_test_free};
+    size_t positions[2] = {0};
+
+    for (unsigned with_image = 0; with_image < 2; with_image++) {
+        request.image_input = with_image ? image_input : NULL;
+        reset(); capture_body = true; reply = success_reply;
+        track_json_ownership = true;
+        cJSON_InitHooks(&hooks);
+        claw_llm_response_t response = {0};
+        assert(claw_llm_runtime_chat(runtime, &request, &response, &error) == ESP_OK);
+        positions[with_image] = json_request_allocations;
+        assert(last_body && !strcmp(last_body, with_image ? expected_image : expected_plain));
+        assert(response.text && !strcmp(response.text, "hello") && !error);
+        /* raw_message_json is the other documented cJSON string handoff. */
+        if (response.raw_message_json) assert(json_forget_owned(response.raw_message_json));
+        claw_llm_response_free(&response);
+        assert(json_owned_count == 0);
+        cJSON_InitHooks(NULL);
+        track_json_ownership = false;
+
+        for (size_t fail_at = 1; fail_at <= positions[with_image]; fail_at++) {
+            reset(); reply = success_reply; json_fail_at = fail_at;
+            track_json_ownership = true;
+            cJSON_InitHooks(&hooks);
+            esp_err_t err = claw_llm_runtime_chat(runtime, &request, &response, &error);
+            if (err == ESP_OK || http_attempts || json_owned_count) {
+                fprintf(stderr, "Chat image=%u allocation=%zu: err=%d HTTP=%u JSON live=%zu\n",
+                        with_image, fail_at, err, http_attempts, json_owned_count);
+            }
+            assert(err != ESP_OK && !response.text && error);
+            assert(http_attempts == 0 && json_owned_count == 0);
+            assert(!claw_llm_heavy_owned_by_current_task());
+            cJSON_InitHooks(NULL);
+            track_json_ownership = false;
+            free(error); error = NULL;
+        }
+    }
+    cJSON_Delete(request.messages);
+    cJSON_Delete(image_input);
+    claw_llm_runtime_deinit(runtime);
+    reset();
+    assert(unlink(path) == 0 && rmdir(images) == 0 && rmdir(inbox) == 0 && rmdir(directory) == 0);
+    printf("PASS: plain/Web Chat JSON parity, %zu/%zu allocation failures, no partial HTTP and balanced tree ownership\n",
+           positions[0], positions[1]);
+}
+
 /* --- response ownership: every nested allocation is released ---------------- */
 
 static void test_response_lifecycle(void)
@@ -575,6 +697,7 @@ int main(void)
     test_retry_cancel_and_cleanup();
     test_media_pipeline();
     test_media_request_ownership();
+    test_chat_request_ownership();
     test_response_lifecycle();
     puts("PASS: static auth, all three protocols with dynamic credentials, bounded retry/redirects, cancellation, shared deadline, ownership, media pipeline, response lifecycle");
     return 0;

@@ -436,97 +436,111 @@ static esp_err_t build_chat_body(const openai_compatible_backend_ctx_t *ctx,
     cJSON *body = NULL;
     cJSON *messages = NULL;
     cJSON *system_msg = NULL;
+    cJSON *message = NULL;
+    cJSON *tools = NULL;
     cJSON *item;
     char *post_data = NULL;
+    const char *failure = "Out of memory building request";
+    esp_err_t err = ESP_ERR_NO_MEM;
 
     body = cJSON_CreateObject();
     messages = cJSON_CreateArray();
     system_msg = cJSON_CreateObject();
     if (!body || !messages || !system_msg) {
-        *out_error_message = dup_printf("Out of memory building request");
-        cJSON_Delete(body);
-        cJSON_Delete(messages);
-        cJSON_Delete(system_msg);
-        return ESP_ERR_NO_MEM;
+        goto cleanup;
     }
 
-    cJSON_AddStringToObject(body, "model", ctx->model);
     uint32_t max_tokens = ctx->max_tokens;
 
     if (request->max_output_tokens && request->max_output_tokens < max_tokens) {
         max_tokens = request->max_output_tokens;
     }
-    cJSON_AddNumberToObject(body, profile->max_tokens_field, max_tokens);
-    if (ctx->reasoning_effort && ctx->reasoning_effort[0]) {
-        cJSON_AddStringToObject(body, "reasoning_effort", ctx->reasoning_effort);
+    if (!cJSON_AddStringToObject(body, "model", ctx->model) ||
+            !cJSON_AddNumberToObject(body, profile->max_tokens_field, max_tokens)) {
+        goto cleanup;
+    }
+    if (ctx->reasoning_effort && ctx->reasoning_effort[0] &&
+            !cJSON_AddStringToObject(body, "reasoning_effort", ctx->reasoning_effort)) {
+        goto cleanup;
     }
 
-    cJSON_AddStringToObject(system_msg, "role", "system");
-    cJSON_AddStringToObject(system_msg, "content", request->system_prompt);
-    cJSON_AddItemToArray(messages, system_msg);
+    if (!cJSON_AddStringToObject(system_msg, "role", "system") ||
+            !cJSON_AddStringToObject(system_msg, "content", request->system_prompt) ||
+            !cJSON_AddItemToArray(messages, system_msg)) {
+        goto cleanup;
+    }
     system_msg = NULL;
 
     int message_index = 0;
     bool images_attached = false;
     cJSON_ArrayForEach(item, request->messages) {
-        cJSON *dup = cJSON_Duplicate(item, true);
-        if (!dup) {
-            *out_error_message = dup_printf("Out of memory copying messages");
-            cJSON_Delete(body);
-            cJSON_Delete(messages);
-            return ESP_ERR_NO_MEM;
+        message = cJSON_Duplicate(item, true);
+        if (!message) {
+            failure = "Out of memory copying messages";
+            goto cleanup;
         }
         if (request->image_input && message_index == request->image_message_index) {
-            esp_err_t err = attach_web_images(ctx, profile, request, dup, out_error_message);
-            if (err != ESP_OK) {
-                cJSON_Delete(dup); cJSON_Delete(body); cJSON_Delete(messages);
-                return err;
+            esp_err_t image_err = attach_web_images(ctx, profile, request, message, out_error_message);
+            if (image_err != ESP_OK) {
+                err = image_err;
+                goto cleanup;
             }
             images_attached = true;
         }
         message_index++;
-        if (!cJSON_AddItemToArray(messages, dup)) {
-            cJSON_Delete(dup); cJSON_Delete(body); cJSON_Delete(messages);
-            *out_error_message = dup_printf("Out of memory appending message");
-            return ESP_ERR_NO_MEM;
+        if (!cJSON_AddItemToArray(messages, message)) {
+            failure = "Out of memory appending message";
+            goto cleanup;
         }
+        message = NULL;
     }
     if (request->image_input && !images_attached) {
-        cJSON_Delete(body); cJSON_Delete(messages);
-        *out_error_message = dup_printf("Image attachment message is missing");
-        return ESP_ERR_INVALID_ARG;
+        failure = "Image attachment message is missing";
+        err = ESP_ERR_INVALID_ARG;
+        goto cleanup;
     }
 
-    cJSON_AddItemToObject(body, "messages", messages);
+    /* A failed object-key allocation leaves ownership with the caller. */
+    if (!cJSON_AddItemToObject(body, "messages", messages)) goto cleanup;
     messages = NULL;
 
     if (request->tools_json && request->tools_json[0]) {
         if (!profile->supports_tools) {
-            cJSON_Delete(body);
-            *out_error_message = dup_printf("Selected backend does not support tool calls");
-            return ESP_ERR_NOT_SUPPORTED;
+            failure = "Selected backend does not support tool calls";
+            err = ESP_ERR_NOT_SUPPORTED;
+            goto cleanup;
         }
-        cJSON *tools = cJSON_Parse(request->tools_json);
+        tools = cJSON_Parse(request->tools_json);
 
         if (!tools || !cJSON_IsArray(tools)) {
-            cJSON_Delete(tools);
-            cJSON_Delete(body);
-            *out_error_message = dup_printf("Invalid tools JSON");
-            return ESP_ERR_INVALID_ARG;
+            failure = "Invalid tools JSON";
+            err = ESP_ERR_INVALID_ARG;
+            goto cleanup;
         }
-        cJSON_AddItemToObject(body, "tools", tools);
+        if (!cJSON_AddItemToObject(body, "tools", tools)) goto cleanup;
+        tools = NULL;
     }
 
     post_data = cJSON_PrintUnformatted(body);
-    cJSON_Delete(body);
     if (!post_data) {
-        *out_error_message = dup_printf("Out of memory serializing request");
-        return ESP_ERR_NO_MEM;
+        failure = "Out of memory serializing request";
+        goto cleanup;
     }
 
     claw_llm_diag_checkpoint(41, strlen(post_data) > UINT32_MAX ? UINT32_MAX : (uint32_t)strlen(post_data)); /* serialized */
     *out_post_data = post_data;
-    return ESP_OK;
+    post_data = NULL;
+    err = ESP_OK;
+
+cleanup:
+    cJSON_Delete(message);
+    cJSON_Delete(tools);
+    cJSON_Delete(system_msg);
+    cJSON_Delete(messages);
+    cJSON_Delete(body);
+    free(post_data);
+    if (err != ESP_OK && !*out_error_message) *out_error_message = dup_printf("%s", failure);
+    return err;
 }
 
 static esp_err_t openai_compatible_init(const claw_llm_backend_config_t *config,
@@ -560,6 +574,7 @@ static esp_err_t openai_compatible_init(const claw_llm_backend_config_t *config,
     ctx->opencode_go = config->opencode_go;
     if (!ctx->model || (config->reasoning_effort && !ctx->reasoning_effort)) {
         *out_error_message = dup_printf("Out of memory copying backend config");
+        free(ctx->model);
         free(ctx->reasoning_effort);
         free(ctx);
         return ESP_ERR_NO_MEM;
