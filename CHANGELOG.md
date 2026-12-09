@@ -2,6 +2,35 @@
 
 ## 2026-12-09
 
+### Web UI 2.2.1 build verification and N16R8 hardware validation
+
+* Root cause of the 128,704-byte growth: the ignored local `sdkconfig` had
+  re-enabled nine Lua peripheral driver wrappers and `lua_module_lvgl`
+  (board-only profile disables them), while the reported 2,741,088-byte
+  baseline was a board-only build. A controlled board-only Debug build of
+  `7e780fe3` measures 2,745,568 bytes, within 4,480 bytes of that baseline
+  (the embedded Web UI is 4,514 bytes larger); the full-module Debug build was
+  2,869,792 bytes. The application commit itself adds only the gzip delta.
+* Restore the board-only profile: disable ADC/GPIO/I2C/MCPWM/PCNT/RMT/Touch/
+  UART/LEDC Lua wrappers and LVGL, keep LED Strip, BLE, Display, Button and the
+  software/network modules. Select size optimization in tracked defaults and
+  fix a CPU-label format-truncation error exposed by `-Os`.
+* Rebuild the embedded frontend with the standard `pnpm build`. The committed
+  gzip was not reproducible from the checked-in sources (221,809 vs 218,372
+  bytes), so the firmware now embeds the regenerated bundle. Browser review:
+  129/129 checks pass, including all 13 workspace routes, RU/EN, 320/390/768/
+  1280/1920 widths, expanded/compact sidebar, login and the setup wizard.
+* Firmware is 2,513,840 bytes (previously 2,869,792); .text 1,780,420,
+  .rodata 722,540, IRAM 104,192 and PSRAM heap-region budget 5,873,544 bytes.
+* Installed on `ota_0` while preserving `ota_1` with the verified `f081ba18`
+  rollback. DATA hashes for identity/soul/user, memory records/index are
+  unchanged. Wi-Fi is connected; Telegram gateway is idle/configured; Lua
+  modules include LED Strip and BLE. No LLM requests were made.
+* Limitations: the setup wizard was exercised with the synthetic production
+  bundle (the device is configured), and Telegram/image/tool-round flows were
+  not re-exercised. No DATA repair, erase, NVS reset or Scheduler/profile/
+  automation changes were performed.
+
 ### Web UI 2.2.1 — consistent workspace layout
 
 * Replace page-dependent width caps with a shared responsive workspace, using

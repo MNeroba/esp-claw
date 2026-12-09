@@ -565,7 +565,7 @@ static void task_affinity_name(const TaskStatus_t *task, char *out, size_t out_s
     if (task->xCoreID == tskNO_AFFINITY) {
         strlcpy(out, "both", out_size);
     } else if (task->xCoreID >= 0) {
-        snprintf(out, out_size, "CPU%d", (int)task->xCoreID);
+        strlcpy(out, task->xCoreID == 0 ? "CPU0" : "CPU1", out_size);
     }
 #else
     (void)task;
