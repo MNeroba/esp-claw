@@ -305,7 +305,7 @@ export const AutomationsPage: Component<{ active: boolean }> = (props) => {
         </Show>
 
         <div class="border-b border-[var(--color-border-subtle)] p-4">
-          <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-7">
+          <div class="automation-kpis grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-7">
             <StatCard
               label={t('automationsStatTotal') as string}
               value={statValue(summary()?.total)}

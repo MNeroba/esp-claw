@@ -12,9 +12,6 @@ type LayoutProps = {
   children: JSX.Element;
 };
 
-// Data tables and diagnostics can use the whole workspace. Forms keep a readable measure.
-const FORM_TABS: TabId[] = ['basic', 'llm', 'im', 'webreq', 'system', 'memory'];
-
 const SIDEBAR_STORAGE_KEY = 'esp-claw-sidebar-collapsed';
 
 export const Layout: Component<LayoutProps> = (props) => {
@@ -65,7 +62,7 @@ export const Layout: Component<LayoutProps> = (props) => {
   const isChat = () => props.currentTab === 'webim';
 
   return (
-    <div class="flex h-dvh min-h-screen overflow-hidden">
+    <div class="app-shell flex h-dvh overflow-hidden">
       <Show when={mobileOpen()}>
         <button
           type="button"
@@ -111,13 +108,8 @@ export const Layout: Component<LayoutProps> = (props) => {
             </button>
           }
         />
-        <main class={isChat() ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto'}>
-          <div
-            class={[
-              'mx-auto w-full',
-              isChat() ? 'h-full' : ['px-3 py-3 sm:px-5 sm:py-5', FORM_TABS.includes(props.currentTab) ? 'max-w-[1080px]' : ''].join(' '),
-            ].join(' ')}
-          >
+        <main class={isChat() ? 'app-workspace min-h-0 flex-1 overflow-hidden' : 'app-workspace min-h-0 flex-1 overflow-y-auto'}>
+          <div class={isChat() ? 'workspace-content workspace-chat' : 'workspace-content'}>
             {props.children}
           </div>
         </main>

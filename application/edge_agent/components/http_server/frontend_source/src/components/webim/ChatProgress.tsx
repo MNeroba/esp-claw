@@ -36,7 +36,7 @@ export const ChatProgress: Component<ChatProgressProps> = (props) => {
   return (
     <Show when={active()}>
       <div
-        class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--color-border-subtle)] px-4 py-2 text-[0.72rem] text-[var(--color-text-muted)] sm:px-8"
+        class="chat-flow flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--color-border-subtle)] px-4 py-2 text-[0.72rem] text-[var(--color-text-muted)] sm:px-8"
         role="status"
         aria-live="polite"
       >

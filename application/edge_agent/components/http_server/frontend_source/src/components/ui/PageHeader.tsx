@@ -17,7 +17,7 @@ export const PageHeader: Component<PageHeaderProps> = (props) => {
           </p>
         )}
       </div>
-      {props.actions && <div class="flex items-center gap-2 flex-wrap">{props.actions}</div>}
+      {props.actions && <div class="page-actions flex items-center gap-2 flex-wrap">{props.actions}</div>}
     </div>
   );
 };

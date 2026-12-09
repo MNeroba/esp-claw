@@ -2,6 +2,28 @@
 
 ## 2026-12-09
 
+### Web UI 2.2.1 — consistent workspace layout
+
+* Replace page-dependent width caps with a shared responsive workspace, using
+  12/16/24 px outer gutters. Keep form controls compact and memory editors wide;
+  use the same 1000 px content measure for the chat header, messages, progress,
+  notices and composer.
+* Use a DOM-owned compact-sidebar label instead of native navigation titles.
+  Improve muted text contrast, contain mobile model menus and dialogs, prevent
+  clipped file tables and long paths, and adapt status, skills, automation
+  metrics and execution history to available width. Remove the duplicate file
+  activation caused by the nested filename click handler.
+* Extend the existing production-bundle browser review to all routes, both
+  languages and viewport/sidebar combinations. The runner reads the actual
+  embedded gzip. In this environment 90 Chromium geometry-fixture cases and
+  focused tooltip/history/header checks passed; the full Vite build, TypeScript
+  typecheck, production-app browser run and board checks remain pending.
+* The embedded HTML was updated by exact, checked template/CSS substitutions
+  against the preceding gzip, retaining the rest of the bundle. This is not a
+  substitute for the normal `pnpm build`; regenerate it before the next flash.
+  The interim gzip is 221,809 bytes (+4,514 bytes).
+
+
 ### Consolidate prepared work into main
 
 * Integrate the unique memory-safety commit `0fbbce5` after `aeb3ca2`, retaining

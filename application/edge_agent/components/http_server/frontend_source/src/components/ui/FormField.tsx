@@ -25,7 +25,7 @@ export const Field: Component<FieldRendererProps> = (props) => {
   const id = createUniqueId();
   return (
     <div
-      class={['flex flex-col gap-1.5', props.full ? 'sm:col-span-2' : '', props.fieldClass ?? '']
+      class={['form-field flex flex-col gap-1.5', props.full ? 'sm:col-span-2' : '', props.fieldClass ?? '']
         .filter(Boolean)
         .join(' ')}
     >

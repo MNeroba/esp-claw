@@ -601,7 +601,7 @@ export const WebImPage: Component = () => {
           aria-label={t('chatCancel') as string}
           onClick={() => setSidebar(false)}
         />
-        <aside class="absolute inset-y-0 left-0 z-30 flex w-64 shrink-0 flex-col border-r border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] md:relative md:z-auto">
+        <aside class="chat-session-sidebar absolute inset-y-0 left-0 z-30 flex w-64 shrink-0 flex-col border-r border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] md:relative md:z-auto">
           <div class="flex items-center justify-between px-3 pt-3">
             <Button class="flex-1 justify-start" variant="ghost" onClick={fresh}>
               <Plus size={17} />
@@ -754,7 +754,7 @@ export const WebImPage: Component = () => {
       </Show>
 
       <main class="flex min-w-0 flex-1 flex-col">
-        <header class="flex h-14 shrink-0 items-center gap-2 border-b border-[var(--color-border-subtle)] px-3 sm:px-4">
+        <header class="chat-flow flex h-14 shrink-0 items-center gap-2 border-b border-[var(--color-border-subtle)] px-3 sm:px-4">
           <Show when={!sidebar()}>
             <Button
               variant="ghost"
@@ -779,7 +779,7 @@ export const WebImPage: Component = () => {
           <div class="relative" ref={modelRef}>
             <button
               type="button"
-              class="inline-flex max-w-[15rem] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] px-2 py-1 text-[0.7rem] text-[var(--color-text-secondary)] transition hover:bg-white/[0.04]"
+              class="chat-model-button inline-flex max-w-[15rem] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] px-2 py-1 text-[0.7rem] text-[var(--color-text-secondary)] transition hover:bg-white/[0.04]"
               aria-haspopup="dialog"
               aria-expanded={modelOpen()}
               disabled={modelLocked()}
@@ -790,7 +790,7 @@ export const WebImPage: Component = () => {
             </button>
             <Show when={modelOpen()}>
               <div
-                class="absolute right-0 top-full z-50 mt-2 w-80 rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] p-3 shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
+                class="chat-model-menu absolute right-0 top-full z-50 mt-2 w-80 rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-card)] p-3 shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
                 role="dialog"
                 aria-label={t('chatModelSettings') as string}
               >
@@ -844,12 +844,12 @@ export const WebImPage: Component = () => {
 
         <div
           ref={messagesEl}
-          class="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8"
+          class="chat-flow min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8"
           onScroll={() => {
             if (messagesEl) chat.scroll(messagesEl.scrollTop);
           }}
         >
-          <div class="mx-auto flex min-h-full max-w-[760px] flex-col gap-6">
+          <div class="mx-auto flex min-h-full chat-message-column flex-col gap-6">
             <Show when={chat.thread().more}>
               <Button variant="ghost" size="sm" class="mx-auto" disabled={chat.thread().loading} onClick={() => void older()}>
                 {t('chatEarlier')}
@@ -928,12 +928,12 @@ export const WebImPage: Component = () => {
         </Show>
 
         <Show when={draftResult()}>
-          <div class="mx-auto mb-1 w-full max-w-[824px] px-4 text-[0.72rem] text-[var(--color-green)] sm:px-8">
+          <div class="mx-auto mb-1 w-full chat-column px-4 text-[0.72rem] text-[var(--color-green)] sm:px-8">
             {draftResult()}
           </div>
         </Show>
         <Show when={drafts().length > 0}>
-          <div class="mx-auto w-full max-w-[824px] shrink-0 px-4 pb-1 sm:px-8">
+          <div class="mx-auto w-full chat-column shrink-0 px-4 pb-1 sm:px-8">
             <AutomationDraftCards
               drafts={drafts()}
               busyId={draftBusyId()}
@@ -945,7 +945,7 @@ export const WebImPage: Component = () => {
           </div>
         </Show>
         <Show when={cancelNotice()}>
-          <div class="mx-auto w-full max-w-[824px] px-4 text-[0.72rem] text-[var(--color-text-muted)] sm:px-8">
+          <div class="mx-auto w-full chat-column px-4 text-[0.72rem] text-[var(--color-text-muted)] sm:px-8">
             {cancelNotice()}
           </div>
         </Show>

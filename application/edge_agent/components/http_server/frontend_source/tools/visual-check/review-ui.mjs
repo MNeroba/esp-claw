@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 const { values } = parseArgs({
@@ -29,7 +30,7 @@ const { values } = parseArgs({
   },
 });
 if (!values.browser)
-  throw Error('Pass --browser /path/to/chrome (Node 22+ and a built dist/index.html required)');
+  throw Error('Pass --browser /path/to/chrome (Node 22+ and dist/index.html.gz required)');
 const FRONT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const OUT = resolve(values.out);
 const SHOTS = resolve(values.screenshots || join(OUT, 'screenshots'));
@@ -39,7 +40,7 @@ await mkdir(OUT, { recursive: true });
 await mkdir(SHOTS, { recursive: true });
 const profile = await mkdtemp(join(tmpdir(), 'esp-claw-ui-review-'));
 
-const html = await readFile(FRONT + '/dist/index.html');
+const html = gunzipSync(await readFile(FRONT + '/dist/index.html.gz'));
 const status = JSON.parse(
   await readFile(FRONT + '/tools/visual-check/fixtures/status-live.json', 'utf8'),
 );
@@ -519,7 +520,51 @@ try {
       result: 'PASS',
     });
   }
+  // Measure the visible panel against its workspace, including clipped overflow.
+  for (const language of ['en', 'ru']) {
+    for (const [width, height, compact] of [[320, 640, false], [768, 1024, false], [1280, 800, false], [1920, 1080, true]]) {
+      for (const route of ['webim', 'automations', 'memory', 'skillcatalog', 'status', 'files', 'basic', 'llm', 'im', 'webreq', 'system', 'capabilities', 'skills']) {
+        await nav(route, language, width, height);
+        await waitFor("[...document.querySelectorAll('.workspace-content .page-shell,.workspace-content .web-chat')].some(e=>e.getClientRects().length&&!e.closest('[hidden]'))");
+        if (width >= 1024) {
+          const collapsed = await evaluate("document.querySelector('.app-sidebar').classList.contains('lg:w-16')");
+          if (collapsed !== compact) {
+            await evaluate("document.querySelector('.app-sidebar > div > button').click()");
+            await sleep(100);
+          }
+        }
+        const bounds = await evaluate(`(() => {
+          const main = document.querySelector('.app-workspace');
+          const content = main.querySelector('.workspace-content');
+          const panel = [...content.querySelectorAll('.page-shell,.web-chat')].find(e => e.getClientRects().length && !e.closest('[hidden]'));
+          if (!panel) return null;
+          const m = main.getBoundingClientRect(), p = panel.getBoundingClientRect();
+          const gutter = parseFloat(getComputedStyle(content).paddingInlineStart);
+          return { left: p.left - m.left, right: m.left + main.clientWidth - p.right, gutter, overflow: content.scrollWidth - content.clientWidth };
+        })()`);
+        assert.ok(bounds, `${language}/${route}/${width}: visible panel`);
+        assert.ok(Math.abs(bounds.left - bounds.gutter) <= 2 && Math.abs(bounds.right - bounds.gutter) <= 2, JSON.stringify({language, route, width, compact, bounds}));
+        assert.ok(bounds.overflow <= 1, JSON.stringify({language, route, width, compact, bounds}));
+        if (route === 'webim') {
+          const chat = await evaluate(`(() => {
+            const timeline = document.querySelector('.chat-message-column');
+            const composer = document.querySelector('.web-chat .chat-column.relative');
+            const t = timeline.getBoundingClientRect(), c = composer.getBoundingClientRect();
+            const style = getComputedStyle(composer);
+            return { left: t.left - c.left - parseFloat(style.paddingLeft), right: c.right - parseFloat(style.paddingRight) - t.right };
+          })()`);
+          assert.ok(Math.abs(chat.left) <= 8 && Math.abs(chat.right) <= 8, JSON.stringify({language, width, compact, chat}));
+        }
+        report.push({ check: `Shared workspace ${language}/${route}/${width}/${compact ? 'compact' : 'expanded'}`, result: 'PASS' });
+      }
+    }
+  }
+  // Restore expanded navigation for the README preview.
   await nav('webim', 'en', 1440, 960);
+  if (await evaluate("document.querySelector('.app-sidebar').classList.contains('lg:w-16')")) {
+    await evaluate("document.querySelector('.app-sidebar > div > button').click()");
+    await sleep(100);
+  }
   await waitFor("document.body.innerText.includes('This is a demo conversation')");
   const chatBounds = async () =>
     evaluate(`(() => {

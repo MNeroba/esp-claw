@@ -341,3 +341,163 @@
     margin: 0.65rem 0;
   }
 }
+
+/* Web UI 2.2.1: one workspace, content-specific sizing. */
+:root {
+  --color-text-muted: #818898;
+  --color-bg: var(--color-bg-base);
+}
+
+.app-shell {
+  --workspace-gutter: 12px;
+  --chat-content-width: 62.5rem;
+  height: 100dvh;
+  min-height: 0;
+}
+
+@media (min-width: 40rem) {
+  .app-shell { --workspace-gutter: 16px; }
+}
+@media (min-width: 64rem) {
+  .app-shell { --workspace-gutter: 24px; }
+  /* A zero CSS translate still establishes a containing block for fixed
+   * descendants. Remove it on the desktop so labels escape the scroll nav. */
+  .app-sidebar { translate: none; }
+}
+
+.app-sidebar { flex-shrink: 0; }
+.app-workspace { min-width: 0; }
+.workspace-content {
+  width: 100%;
+  min-width: 0;
+  padding: var(--workspace-gutter);
+}
+.workspace-chat { height: 100%; min-height: 0; }
+.page-shell { width: 100%; min-width: 0; }
+
+/* The panel spans the workspace; only form controls have a readable measure.
+ * Auto-fit uses available content width, not the browser viewport. */
+.form-field { min-width: 0; }
+.config-block-body .form-field:not(:has(textarea)) { max-width: 38rem; }
+.config-block-body .grid[class~="sm:grid-cols-2"] {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  max-width: 72rem;
+}
+.config-block-body .grid[class~="sm:grid-cols-2"] > [class~="sm:col-span-2"] {
+  grid-column: 1 / -1;
+  max-width: 100%;
+}
+.workspace-content textarea[data-testid^="memory-editor-"] {
+  min-height: clamp(200px, 28vh, 360px);
+  resize: vertical;
+}
+
+/* A DOM-owned label follows the compact navigation item instead of leaving
+ * a native title tooltip behind after a route change. */
+@media (min-width: 64rem) {
+  .sidebar-compact:not([aria-current="page"])::after {
+    content: attr(aria-label);
+    display: none;
+    position: fixed;
+    left: 4.25rem;
+    align-self: center;
+    z-index: 60;
+    pointer-events: none;
+    white-space: nowrap;
+    padding: 4px 8px;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-card);
+    color: var(--color-text-primary);
+    font-size: 0.75rem;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  }
+  .sidebar-compact:not([aria-current="page"]):focus-visible::after { display: block; }
+}
+@media (min-width: 64rem) and (hover: hover) {
+  .sidebar-compact:not([aria-current="page"]):hover:not(:active)::after { display: block; }
+}
+
+/* The conversation header, timeline, progress, notices and composer share
+ * one measure. The outer chat shell still fills the entire workspace. */
+.web-chat { --chat-inline-gutter: var(--workspace-gutter); }
+.chat-flow {
+  padding-inline: max(var(--chat-inline-gutter), calc((100% - var(--chat-content-width)) / 2));
+}
+.chat-message-column {
+  width: 100%;
+  min-width: 0;
+  max-width: var(--chat-content-width);
+}
+.chat-column {
+  width: 100%;
+  max-width: calc(var(--chat-content-width) + 2 * var(--chat-inline-gutter));
+  padding-inline: var(--chat-inline-gutter);
+}
+.chat-session-sidebar { max-width: 100%; }
+.chat-model-button { max-width: min(15rem, 42vw); min-width: 0; }
+.chat-model-menu {
+  max-width: calc(100vw - 2 * var(--workspace-gutter) - 2 * var(--chat-inline-gutter) - 2px);
+  max-height: min(65dvh, 30rem);
+  overflow-y: auto;
+}
+
+/* Status spans are safe even with a wide viewport and narrow sidebar pane. */
+.status-grid {
+  container: status-cards / inline-size;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+}
+.status-grid > .status-span-2 { grid-column: span 2; }
+@container status-cards (max-width: 527px) {
+  .status-grid > .status-span-2 { grid-column: 1 / -1; }
+}
+.status-grid > * { min-width: 0; }
+.status-grid > * > .whitespace-nowrap { overflow-x: auto; }
+
+.automation-kpis {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+}
+.automation-kpis > *, .automation-kpis > .contents > * { min-width: 0; }
+.skill-catalog-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(19rem, calc((100% - 1rem) / 3))), 1fr));
+}
+
+.files-table { overflow-x: auto; }
+.files-table > table { min-width: 34rem; }
+.file-path {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  min-height: 2.25rem;
+  padding-block: 0.4rem;
+  overflow-wrap: anywhere;
+}
+.file-upload-control { min-width: min(100%, 280px); }
+
+.app-modal-backdrop {
+  --modal-gutter: clamp(12px, 2.5vw, 24px);
+  padding: var(--modal-gutter);
+}
+.app-modal-backdrop > div {
+  min-width: 0;
+  max-height: calc(100dvh - 2 * var(--modal-gutter));
+}
+
+/* The history list uses cards until its own table actually fits. */
+.page-shell div:has(> .automation-history-table) {
+  container: automation-history / inline-size;
+}
+.automation-history-table { display: none; }
+.automation-history-cards { display: flex; }
+@container automation-history (min-width: 1080px) {
+  .automation-history-table { display: block; }
+  .automation-history-cards { display: none; }
+}
+.page-shell label:has(> select) { min-width: 0; max-width: 100%; }
+.page-shell select { max-width: 100%; }
+.page-actions { min-width: 0; max-width: 100%; }
+.page-actions details { margin-inline-start: auto; }
+@media (max-width: 39.99rem) {
+  .page-actions { width: 100%; }
+}

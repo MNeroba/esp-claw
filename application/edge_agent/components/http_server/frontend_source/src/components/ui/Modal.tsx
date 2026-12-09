@@ -54,7 +54,7 @@ export const Modal: ParentComponent<ModalProps> = (props) => {
     <Show when={visible()}>
       <Portal>
         <div
-          class="fixed inset-0 z-[1000] flex items-center justify-center p-6 bg-black/60 backdrop-blur-sm"
+          class="app-modal-backdrop fixed inset-0 z-[1000] flex items-center justify-center p-6 bg-black/60 backdrop-blur-sm"
           onClick={(event) => {
             if (event.target === event.currentTarget) props.onClose();
           }}

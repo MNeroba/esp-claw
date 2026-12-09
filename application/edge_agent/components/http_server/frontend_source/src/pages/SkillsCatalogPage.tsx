@@ -142,7 +142,7 @@ export const SkillsCatalogPage: Component = () => {
           when={visible().length > 0}
           fallback={<div class="p-4"><EmptyState>{t('skillsEmpty')}</EmptyState></div>}
         >
-          <div class="grid gap-2 p-4 md:grid-cols-2 xl:grid-cols-3">
+          <div class="skill-catalog-grid grid gap-2 p-4 md:grid-cols-2 xl:grid-cols-3">
             <For each={visible()}>
               {(skill) => (
                 <article class="flex min-w-0 flex-col rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-3 transition hover:border-[var(--color-border-strong)]">

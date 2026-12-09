@@ -311,7 +311,7 @@ export const AutomationHistoryTab: Component<HistoryTabProps> = (props) => {
             fallback={<EmptyState>{t('automationsHistoryEmptyFiltered')}</EmptyState>}
           >
             {/* Desktop table */}
-            <div class="hidden overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] md:block">
+            <div class="automation-history-table hidden overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] md:block">
               <table class="w-full min-w-[1080px] border-collapse text-left">
                 <thead>
                   <tr class="bg-[var(--color-bg-card)]">
@@ -413,7 +413,7 @@ export const AutomationHistoryTab: Component<HistoryTabProps> = (props) => {
             </div>
 
             {/* Mobile cards */}
-            <div class="flex flex-col gap-2 md:hidden">
+            <div class="automation-history-cards flex flex-col gap-2 md:hidden">
               <For each={visible()}>
                 {(execution) => (
                   <button

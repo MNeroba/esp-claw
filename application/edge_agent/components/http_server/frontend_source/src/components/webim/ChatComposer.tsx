@@ -71,7 +71,7 @@ export const ChatComposer: Component<ChatComposerProps> = (props) => {
 
   return (
     <div
-      class="relative mx-auto w-full max-w-[824px] px-4 pb-4 sm:px-8"
+      class="relative mx-auto w-full chat-column px-4 pb-4 sm:px-8"
       onDragEnter={(event) => {
         event.preventDefault();
         dragDepth++;

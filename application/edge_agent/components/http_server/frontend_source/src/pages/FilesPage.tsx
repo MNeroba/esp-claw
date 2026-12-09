@@ -634,7 +634,7 @@ export const FilesPage: Component<{ active: boolean }> = (props) => {
         >
           {t('fileUpDir')}
         </Button>
-        <code class="inline-flex items-center h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] text-[0.82rem] font-mono text-[var(--color-text-secondary)]">
+        <code class="file-path inline-flex items-center h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] text-[0.82rem] font-mono text-[var(--color-text-secondary)]">
           {currentPath()}
         </code>
       </div>
@@ -698,7 +698,7 @@ export const FilesPage: Component<{ active: boolean }> = (props) => {
           </Button>
         </div>
         <div class="px-5 pt-3 flex flex-wrap gap-2 items-center">
-          <div class="flex items-center gap-2 flex-1 min-w-[280px] h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-input)]">
+          <div class="file-upload-control flex items-center gap-2 flex-1 min-w-[280px] h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-input)]">
             <input
               ref={(element) => {
                 folderInputRef = element;
@@ -777,7 +777,7 @@ export const FilesPage: Component<{ active: boolean }> = (props) => {
             </button>
           </div>
         </Show>
-        <div class="rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] overflow-hidden">
+        <div class="files-table rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] overflow-x-auto">
           <table class="w-full">
             <thead>
               <tr class="bg-[var(--color-bg-card)]">
@@ -860,7 +860,6 @@ export const FilesPage: Component<{ active: boolean }> = (props) => {
                         >
                           <span
                             class="cursor-pointer hover:underline"
-                            onClick={() => void handleEntryActivate(entry)}
                           >
                             {entry.name}
                           </span>

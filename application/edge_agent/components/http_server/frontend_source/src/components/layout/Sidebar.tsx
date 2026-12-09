@@ -86,7 +86,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
   return (
     <aside
       class={[
-        'fixed inset-y-0 left-0 z-50 flex w-72 max-w-[88vw] flex-col border-r border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] transition-transform duration-200',
+        'app-sidebar fixed inset-y-0 left-0 z-50 flex w-72 max-w-[88vw] flex-col border-r border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] transition-transform duration-200',
         'lg:visible lg:static lg:z-auto lg:max-w-none lg:translate-x-0',
         props.mobileOpen ? 'visible translate-x-0' : 'invisible -translate-x-full',
         props.collapsed ? 'lg:w-16' : 'lg:w-64',
@@ -138,11 +138,10 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                               type="button"
                               class={[
                                 'relative flex w-full items-center rounded-[var(--radius-sm)] text-left transition',
-                                compact() ? 'justify-center px-0 py-2.5' : 'gap-2.5 px-2.5 py-[0.42rem]',
+                                compact() ? 'sidebar-compact justify-center px-0 py-2.5' : 'gap-2.5 px-2.5 py-[0.42rem]',
                                 active() ? 'bg-white/[0.055] text-[var(--color-text-primary)]' : 'text-[var(--color-text-secondary)] hover:bg-white/[0.035] hover:text-[var(--color-text-primary)]',
                               ].join(' ')}
                               onClick={() => props.onSelect(active() ? props.current : item.id)}
-                              title={compact() ? t(item.label) : undefined}
                               aria-label={t(item.label)} aria-current={active() ? 'page' : undefined}
                             >
                               <Show when={active()}>
