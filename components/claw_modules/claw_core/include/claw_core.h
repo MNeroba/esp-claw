@@ -191,6 +191,7 @@ typedef struct {
     const char *reasoning_effort;
     uint32_t timeout_ms;
     uint32_t max_tokens;
+    uint32_t context_target_tokens; /* Estimated input + output; 0 disables the optional guard. */
     size_t image_max_bytes;
     bool supports_tools;
     bool supports_vision;

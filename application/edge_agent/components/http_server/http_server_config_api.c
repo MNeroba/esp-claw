@@ -5,6 +5,7 @@
  */
 #include "http_server_priv.h"
 #include "app_capabilities.h"
+#include "claw_context_budget.h"
 
 #include <ctype.h>
 #include <stddef.h>
@@ -442,6 +443,14 @@ static esp_err_t config_post_handler(httpd_req_t *req)
             cJSON_Delete(root);
             free(config);
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid or unsupported MCP policy");
+        }
+        if (item && strcmp(field->name, "context_target_tokens") == 0) {
+            uint32_t target;
+            if (!cJSON_IsString(item) || !claw_context_budget_parse(item->valuestring, &target)) {
+                cJSON_Delete(root);
+                free(config);
+                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Context budget must be 0 or 4096-131072");
+            }
         }
         if (item && strcmp(field->name, "led_indicator") == 0) {
             app_indicator_config_t parsed;

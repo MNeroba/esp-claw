@@ -34,6 +34,7 @@
 #if CONFIG_APP_CLAW_CAP_CORE
 #include "claw_cap.h"
 #include "claw_core.h"
+#include "claw_context_budget.h"
 #include "claw_agent_mgr.h"
 #endif
 #if CONFIG_APP_CLAW_CAP_EVENT_ROUTER
@@ -817,6 +818,10 @@ static void app_claw_fill_core_config(const app_claw_config_t *config, claw_core
     core_config->reasoning_effort = config->llm_reasoning_effort;
     core_config->timeout_ms = (uint32_t)strtoul(config->llm_timeout_ms, NULL, 10);
     core_config->max_tokens = (uint32_t)strtoul(config->llm_max_tokens, NULL, 10);
+    if (config->context_target_tokens[0] &&
+            !claw_context_budget_parse(config->context_target_tokens, &core_config->context_target_tokens)) {
+        core_config->context_target_tokens = CLAW_CONTEXT_TARGET_DEFAULT;
+    }
     core_config->image_max_bytes = (size_t)strtoul(config->llm_default_image_max_bytes, NULL, 10);
     core_config->supports_tools = app_claw_bool_is_true(config->llm_supports_tools);
     core_config->supports_vision = app_claw_bool_is_true(config->llm_supports_vision);

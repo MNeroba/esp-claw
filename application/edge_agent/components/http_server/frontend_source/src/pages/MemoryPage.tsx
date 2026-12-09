@@ -23,6 +23,7 @@ const FILES = {
 type MemoryPath = (typeof FILES)[keyof typeof FILES];
 const paths = Object.values(FILES);
 const recentMessageOptions = ['6', '12', '20'];
+const contextBudgetOptions = ['0', '4096', '8192', '16384', '32768', '65536', '131072'];
 
 type MemoryFile = {
   loaded: boolean;
@@ -39,6 +40,7 @@ const emptyFile = (): MemoryFile => ({
 type MemoryForm = {
   memory_mode: string;
   recent_messages: string;
+  context_target_tokens: string;
   session_retention_days: string;
 };
 
@@ -50,6 +52,7 @@ export const MemoryPage: Component = () => {
     toForm: (config) => ({
       memory_mode: config.memory_mode || 'smart',
       recent_messages: config.recent_messages || '12',
+      context_target_tokens: config.context_target_tokens || '16384',
       session_retention_days: config.session_retention_days || '0',
     }),
     fromForm: (form) => ({ ...form }),
@@ -222,6 +225,21 @@ export const MemoryPage: Component = () => {
                 <option value={tab.form.recent_messages}>{tab.form.recent_messages}</option>
               </Show>
               <For each={recentMessageOptions}>{(n) => <option value={n}>{n}</option>}</For>
+            </SelectInput>
+          </div>
+          <div class="max-w-xl pt-3">
+            <SelectInput
+              label={t('memoryContextBudget')}
+              hint={t('memoryContextBudgetHint')}
+              value={tab.form.context_target_tokens}
+              onChange={(event) => tab.setForm('context_target_tokens', event.currentTarget.value)}
+            >
+              <Show when={!contextBudgetOptions.includes(tab.form.context_target_tokens)}>
+                <option value={tab.form.context_target_tokens}>{tab.form.context_target_tokens}</option>
+              </Show>
+              <For each={contextBudgetOptions}>
+                {(n) => <option value={n}>{n === '0' ? t('memoryContextBudgetOff') : n}</option>}
+              </For>
             </SelectInput>
           </div>
         </StaticConfigBlock>

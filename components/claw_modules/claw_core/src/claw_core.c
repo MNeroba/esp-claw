@@ -111,6 +111,7 @@ esp_err_t claw_core_create(const claw_core_config_t *config, claw_core_handle_t 
     claw_core_check_timezone();
 
     core->instance_id = config->instance_id;
+    core->context_target_tokens = config->context_target_tokens;
     snprintf(core->log_tag, sizeof(core->log_tag), "claw_core_agent_%" PRIu32, core->instance_id);
     core->system_prompt = claw_utils_string_dup(config->system_prompt);
     if (!core->system_prompt) {
@@ -224,6 +225,7 @@ esp_err_t claw_core_update_llm_config(claw_core_handle_t core,
     core->llm_runtime = NULL;
     claw_core_llm_config_free(&core->llm_config);
     core->llm_config = copied;
+    core->context_target_tokens = config->context_target_tokens;
     if (core->llm_lock) {
         xSemaphoreGive(core->llm_lock);
     }

@@ -432,20 +432,8 @@ void claw_core_agent_loop_task(void *arg)
             }
             claw_core_control_set_phase(core, CLAW_CORE_AGENT_LOOP_PHASE_IN_LLM_HTTP);
             if (claw_llm_profile_is_enabled()) {
-                /* Only the sizes known in this scope are noted here; the sample
-                 * is opened/confirmed by claw_llm_runtime_chat(), which owns the
-                 * memory and duration measurements. history_json_bytes stays
-                 * unmeasured (JSON null): the message tree is a cJSON tree, not
-                 * a serialized buffer, and rendering it just to size it would
-                 * allocate a copy of the whole conversation in the sampling
-                 * path. iteration counts completed tool rounds, so the round
-                 * issuing this request is iteration + 1. The round number is
-                 * noted before the sample opens so the profiler can tell a new
-                 * agent run (round 1) from a continuation. */
+                /* The request opens its sample only after context preflight. */
                 claw_llm_profile_note_iterations(iteration + 1);
-                claw_llm_profile_request_begin(CLAW_LLM_SCOPE_PRODUCTION,
-                                               system_prompt ? (uint32_t)strlen(system_prompt) : 0,
-                                               0);
             }
             int image_message_index = image_input
                 ? cJSON_GetArraySize(messages) - cJSON_GetArraySize(runtime_messages) - 1 : -1;

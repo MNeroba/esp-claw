@@ -108,6 +108,7 @@ struct claw_core_state {
     size_t context_provider_count;
     size_t context_provider_capacity;
     claw_core_llm_config_t llm_config;
+    uint32_t context_target_tokens; /* Protected by llm_lock. */
     claw_llm_runtime_t *llm_runtime;
     SemaphoreHandle_t llm_lock;
     uint32_t task_stack_size;

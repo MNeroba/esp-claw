@@ -2,6 +2,16 @@
 
 ## 2026-12-10
 
+### Estimated context budget
+
+* Enforce the existing context target in the production chat path under the LLM
+  lock. Account for instructions, messages, tool schema/results and an estimated
+  image reserve without a serialized copy. Cap output or reject before HTTP;
+  leave stored history and the separate heap checks unchanged.
+* Add validated bilingual Memory settings and host estimator/parser tests with
+  ASan/UBSan and cJSON. Incremental summarization, adaptive turn selection,
+  canonical frontend rebuild, SDK build and hardware verification remain open.
+
 ### MCP client access policy
 
 * Add opt-in exact origin/endpoint/tool allowlist, list-only entries and default

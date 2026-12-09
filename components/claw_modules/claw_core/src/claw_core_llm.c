@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "claw_core_internal.h"
+#include "claw_context_budget.h"
+#include "llm/claw_llm_profile.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -255,9 +257,28 @@ esp_err_t claw_core_llm_chat_messages_with_images(claw_core_handle_t core,
     if (core->llm_lock) {
         xSemaphoreTake(core->llm_lock, portMAX_DELAY);
     }
-    esp_err_t err = claw_core_llm_ensure_runtime_locked(core, out_error_message);
-    if (err == ESP_OK) {
-        err = claw_llm_runtime_chat(core->llm_runtime, &request, out_response, out_error_message);
+    uint32_t estimated_input = 0;
+    uint32_t limited_output = 0;
+    esp_err_t err;
+    if (!claw_context_budget_fit(core->context_target_tokens, core->llm_config.max_tokens,
+                                 max_output_tokens, system_prompt, messages, tools_json,
+                                 image_input, &estimated_input, &limited_output)) {
+        *out_error_message = dup_printf(
+            "Estimated context exceeds the configured %u-token target. Start a new conversation "
+            "or adjust the context budget in Memory settings. History is unchanged by the guard.",
+            (unsigned)core->context_target_tokens);
+        err = ESP_ERR_INVALID_SIZE;
+    } else {
+        request.max_output_tokens = limited_output;
+        err = claw_core_llm_ensure_runtime_locked(core, out_error_message);
+        if (err == ESP_OK) {
+            /* Open a profiling sample only after the preflight succeeds. */
+            if (claw_llm_profile_is_enabled()) {
+                claw_llm_profile_request_begin(CLAW_LLM_SCOPE_PRODUCTION,
+                                               (uint32_t)strlen(system_prompt), 0);
+            }
+            err = claw_llm_runtime_chat(core->llm_runtime, &request, out_response, out_error_message);
+        }
     }
     if (core->llm_lock) {
         xSemaphoreGive(core->llm_lock);

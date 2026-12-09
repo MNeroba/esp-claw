@@ -5,6 +5,7 @@ idf_component_register(
         "src/claw_paths.c"
         "src/claw_core_agent_loop.c"
         "src/claw_core_context.c"
+        "src/claw_context_budget.c"
         "src/claw_core_control.c"
         "src/claw_core_events.c"
         "src/claw_core_messages.c"
