@@ -1,3 +1,10 @@
+# DATA backup and offline recovery
+
+Use [data_backup.py](data_backup.py) to export DATA to a verified ZIP on a
+computer, check SHA-256 manifests, and recover a selected scope to a new local
+directory. See [backup and recovery instructions](../docs/development/data-backup.md).
+Device-side restore is not yet enabled.
+
 # Build footprint report
 
 `xip_footprint.py` reports linked section sizes and PSRAM page geometry for the

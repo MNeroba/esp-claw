@@ -268,6 +268,10 @@ keeps this reproducible.
 
 ### Access and data
 
+[DATA backup and offline recovery](docs/development/data-backup.md): export a verified
+ZIP on your computer using the existing authenticated file API, with SHA-256 and
+selective local recovery. Live restore and NVS backup are not part of this tool.
+
 The Web Console uses HTTP on the local network. Use a trusted LAN; do not expose
 it directly to the Internet. Password verification is stored in NVS, but this
 profile does not encrypt NVS or the HTTP channel. Backups and configuration

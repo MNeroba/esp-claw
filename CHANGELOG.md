@@ -2,6 +2,20 @@
 
 ## 2026-12-09
 
+### DATA backup and offline recovery (stage 1)
+
+* Add a standard-library host utility for full or explicitly scoped DATA export,
+  SHA-256 manifest verification, and selective recovery to a new local directory.
+  Use the existing challenge/proof login, bounded sequential file reads,
+  strict pagination and path validation, repeated directory/file checks and
+  non-overwriting output. No configuration/NVS read or device mutation.
+* Reject damaged entries and changing files; a scoped backup is labeled as such.
+  ZIP verification is integrity checking, not an atomic live snapshot or
+  authentication of an archive. Direct device restore remains gated on a
+  maintenance/write barrier and recoverable commit protocol.
+* All 17 host tests pass with a mock HTTP device. No firmware or UI changes,
+  hardware access, or new device resource requirements.
+
 ### Flash partition diagnostics
 
 * Report default NVS occupancy in entries (used, available and total), not
