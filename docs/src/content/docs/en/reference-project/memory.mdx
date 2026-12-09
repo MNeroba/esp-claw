@@ -27,7 +27,13 @@ Session history keeps **turn-to-turn coherence** within one conversation. Withou
 
 ESP-Claw scopes history by **Session ID**. Turns under the same Session ID form one thread; **changing Session ID switches to another isolated thread**—ideal for parallel chats from different IM users or channels.
 
-History is capped (max messages and max characters per message). Older turns drop first by design: prevent unbounded token growth and steer durable facts into long-term memory.
+Normal history context keeps the full post-summary range while it fits a 48 KiB
+JSON limit. Otherwise it selects a bounded suffix of complete turns, guided by
+the recent-message setting, and adds an explicit omission note. Assistant tool
+calls and their results stay together. If the newest turn alone exceeds the
+limit, context collection returns an error instead of sending a partial turn.
+This selection does not delete the stored conversation. Automatic incremental
+summarization is not implemented.
 
 ## Long-term memory: durable knowledge across sessions
 
@@ -74,7 +80,16 @@ ESP-Claw does not rely on a vector database. It uses **summary labels** for ligh
 
 ### Auto-extraction and deduplication
 
-In full mode, the system attempts auto-extraction from the latest user message at request start: durable information is written into structured memory, with dedup/replace handling before and after writes to avoid repeated accumulation of the same fact.
+In full mode with the `smart` memory setting, the system can queue auto-extraction
+from an eligible user message after its successful completed turn is persisted.
+Failed, cancelled or incomplete turns, and turns with an explicit memory write,
+do not enqueue extraction. The existing background worker performs the LLM call
+outside the memory write lock; a result is discarded if a memory write has
+changed the captured revision before it can be applied.
+
+Store, update and forget operations share a recursive lock across their storage
+transaction; recall and list take the same lock for consistent snapshots. This
+serializes concurrent access but does not make file writes power-loss atomic.
 
 Note that current auto-extraction is mainly based on user messages; whether device events are stored depends on whether business logic explicitly calls `memory_store`.
 

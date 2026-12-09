@@ -729,7 +729,8 @@ void claw_core_agent_loop_task(void *arg)
                                                                         llm_incomplete
                                                                         ? NULL
                                                                         : llm_response.raw_message_json,
-                                                                        response.view.text);
+                                                                        response.view.text,
+                                                                        !llm_incomplete && !core->inflight_abort);
             claw_core_log_context_persist_failure(&request.view,
                                                   "persist_context_final",
                                                   persist_err);
@@ -797,7 +798,7 @@ finish_request:
                     persist_err = claw_core_persist_context_final_if_configured(core,
                                                                                 &request.view,
                                                                                 NULL,
-                                                                                failure_trace);
+                                                                                failure_trace, false);
                     claw_core_log_context_persist_failure(&request.view,
                                                           "persist_context_failure_note",
                                                           persist_err);

@@ -10,7 +10,8 @@ python3 tools/tests/session_memory_safety/run_tests.py \
 
 The runner needs a native C11 compiler and Python 3. It extracts 39 named
 production functions from `claw_memory_session.c` and `claw_memory_utils.c`,
-along with their actual record declarations and constants, and compiles them
+includes the production `claw_memory_history_window.h` selector directly,
+and uses the actual record declarations and constants. It compiles them
 with the supplied real cJSON implementation. It does not duplicate the storage
 or JSON algorithms. Only FreeRTOS locking, compaction metadata retrieval,
 parent-directory setup and size-warning delivery are host boundaries.
@@ -34,8 +35,11 @@ Coverage includes:
   with no allocation inside the write loop.
 - Compacted/omitted context notices preserve ordering, complete messages and
   Unicode. Prepending notices retains the original parsed message objects.
+- Context selection uses the post-summary range, keeps complete tool turns and
+  consecutive user messages together, rejects invalid legacy summary coverage,
+  and enforces the final 48 KiB JSON ceiling, including exact-boundary cases.
 
-The current native run covers 92 allocation-failure positions and 338
+The current native run covers 117 allocation-failure positions and 400
 byte-identity assertions. ASan/UBSan are optional through `--sanitize`; the
 runner retains their normal defaults. Hosts whose ptrace restrictions prevent
 LeakSanitizer from starting may explicitly set `ASAN_OPTIONS=detect_leaks=0`.

@@ -256,7 +256,8 @@ esp_err_t claw_core_persist_context_tool_round_if_configured(
 esp_err_t claw_core_persist_context_final_if_configured(claw_core_state_t *core,
                                                         const claw_core_request_t *request,
                                                         const char *assistant_final_json,
-                                                        const char *assistant_text);
+                                                        const char *assistant_text,
+                                                        bool turn_successful);
 void claw_core_log_context_persist_failure(const claw_core_request_t *request,
                                            const char *operation,
                                            esp_err_t err);

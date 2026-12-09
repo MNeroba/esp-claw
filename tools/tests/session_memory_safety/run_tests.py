@@ -55,10 +55,11 @@ def main() -> None:
     internal = INTERNAL.read_text()
     core = CORE.read_text()
     declarations = [
+        '#include "claw_memory_history_window.h"\n',
         declaration(core, "enum", "claw_core_context_record_type_t"),
         declaration(internal, "enum", "claw_memory_backend_format_t"),
     ]
-    for name in ("claw_memory_session_index_entry_t", "claw_memory_session_index_header_t",
+    for name in ("claw_memory_session_index_header_t",
                  "claw_memory_session_index_t", "claw_memory_session_turn_t"):
         declarations.append(declaration(session, "struct", name))
     for source, names in (
@@ -101,7 +102,7 @@ def main() -> None:
         executable = build / "session_memory_safety"
         command = [os.environ.get("CC", "cc"), "-std=c11", "-D_POSIX_C_SOURCE=200809L",
                    "-Wall", "-Wextra", "-Werror", "-g", "-O1",
-                   "-I", str(build), "-I", str(args.cjson_dir),
+                   "-I", str(build), "-I", str(args.cjson_dir), "-I", str(SESSION.parent),
                    str(Path(__file__).with_name("test_session_memory.c")),
                    str(args.cjson_dir / "cJSON.c"), "-lm", "-o", str(executable)]
         if args.sanitize:

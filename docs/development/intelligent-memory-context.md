@@ -269,3 +269,41 @@ Firmware 3 340 704 B; frontend 215 433 B gzip.
 Still not implemented: the true Context Budget Manager, automatic/incremental
 LLM summarization (`session_summary:<session>`), and summary diagnostics. These
 are not claimed as complete.
+
+
+## 2.2 context-safety integration
+
+The candidate `0fbbce5` was prepared on `0bab0bc4` and then integrated into
+`main` after `aeb3ca2`, preserving the later Vision, Web UI and memory lifetime
+fixes. It does not change UI settings, NVS, partitions, stored history formats
+or existing user data.
+
+- The history selector uses the post-summary raw-record range, not the total
+  file size; it enforces a 48 KiB history JSON ceiling and rejects an oversized
+  newest turn instead of splitting it. Boundaries are a user record following
+  a final assistant record (or the beginning of history). Invalid legacy
+  summary boundaries are rejected. The existing omission note is retained.
+- All public store/update/forget transactions take the existing recursive
+  write lock; revision changes also invalidate in-flight extraction after a
+  partially failed transaction. Recall/list use the same lock for their
+  snapshots. Request manual-write state is protected by this lock.
+- Persistence distinguishes completed failure traces from successful turns.
+  Incomplete/cancelled turns do not enqueue automatic extraction.
+- Host fixtures: compile from components/claw_modules/claw_memory with
+  `cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -Isrc test_host/test_history_window.c -o /tmp/test_history_window && /tmp/test_history_window`.
+  Ten assertions passed in the host environment. The existing session-history
+  suite additionally checks the integrated selector, notices, I/O and allocation
+  failures: 39 production functions, 117 allocation-failure positions and 400
+  assertions of byte-identical history files.
+- The context persistence regression exercises successful versus completed
+  turns through the actual core helpers and memory callback. Its host locks and
+  disk/extraction boundaries do not substitute for FreeRTOS device testing.
+
+Outstanding: aggregate Context Budget Manager, activation of the currently
+unused context target/summary budget settings, automatic/incremental LLM
+summarization, revisioned summary coverage following physical compaction,
+strict auxiliary request admission, and end-to-end hardware/OpenCode Go
+verification. The integrated N16R8 firmware builds with ESP-IDF 5.5.3. No board
+was flashed and no live provider call was made for this integration. See the
+[branch consolidation follow-up](2026-12-09-preflash-review.md#branch-consolidation-follow-up)
+for the final build comparison and checks.

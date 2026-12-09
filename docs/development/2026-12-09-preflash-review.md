@@ -231,3 +231,68 @@ SHA-256 of the measured artifacts:
 - Application binary: `374dd9d1b2029659bc50f9a458c6bf73cc686d43d673011ecc121f7c89b70e39`
 - Web UI gzip: `d0b50919f9c297f56c239095fc41aa5c53df13bdcc6025ce0e50b428a03612c8`
 - SYSTEM image: `ee44cf99be81a988692460e3d20bcb9acb7c86877bd5d3a3055f9fcbb3424c62`
+
+## Branch consolidation follow-up
+
+After the six-commit review, the repository still had two feature refs.
+`web-chat-vision-attachments` pointed to `833c999`, already in `main` ancestry.
+`memory-2.2-context-safety` pointed to `0fbbce5`, with one genuinely unique
+commit based on `0bab0bc`; deleting it immediately would have discarded prepared
+memory safeguards. It is now integrated after `aeb3ca2` with both parent
+histories retained. `main` is the only maintained branch; the owner requested
+no additional branches or PRs. Release tags are outside this cleanup.
+
+The merge keeps the later checked JSON insertion, early buffer release,
+non-destructive history error handling, Vision and other fixes from `main`.
+It adds the pending complete-turn history selector and final 48 KiB serialized
+ceiling, validates legacy summary boundaries, serializes public memory write
+transactions and recall/list snapshots, and invalidates stale extraction after
+partial write failures. Completed failure traces, cancellations and incomplete
+answers remain persistable but cannot enqueue automatic extraction.
+
+This serialization does not make every internal provider read transactional or
+provide power-loss recovery. No storage format, partition layout, NVS schema,
+frontend dependency or runtime subsystem is added.
+
+Validation after integration:
+
+- ESP-IDF 5.5.3 N16R8 firmware build passes with the same byte-identical sdkconfig.
+- The standalone production history selector passes 10 assertions.
+- The integrated history suite passes: 39 production functions, 117 allocation
+  failure positions and 400 assertions of byte-identical files. It now covers
+  the valid post-summary range in a larger file, complete tool turns, consecutive
+  user messages, invalid summary boundaries and exact 49,152/49,153-byte output.
+- [Context/transaction regression](../../tools/tests/memory_context_merge/README.md):
+  37 scenarios exercise 16 actual production functions, including persistence
+  success gating, partial failures, nested recursive locking and exclusion of a
+  concurrent reader until a writer finishes. Native locks do not simulate
+  FreeRTOS scheduling or device contention.
+- The LLM lifetime/endpoint suite passes again, including plain/image Chat JSON,
+  tools, all three protocols, cancellation/deadlines and allocation failures.
+- ASan/UBSan are enabled with the same LeakSanitizer restriction described above.
+  No physical board, provider API or existing user data is accessed.
+- Frontend source and the 217,295-byte gzip are unchanged from `aeb3ca2`;
+  the earlier typecheck/build and browser results apply to those identical files.
+- Documentation alignment and site build pass after the integration edits.
+
+| Metric | Reviewed `aeb3ca2` build | Integrated build | Delta |
+| --- | ---: | ---: | ---: |
+| Application binary | 2,740,160 B | 2,741,088 B | +928 B |
+| Web UI gzip | 217,295 B | 217,295 B | 0 B |
+| `.flash.text` | 1,853,438 B | 1,854,370 B | +932 B |
+| `.flash.rodata` | 744,548 B | 744,548 B | 0 B |
+| Instruction / rodata MMU pages | 29 / 12 | 29 / 12 | Unchanged |
+| Main geometric PSRAM region | 5,676,920 B | 5,676,920 B | 0 B |
+| Combined geometric PSRAM budget | 5,718,516 B | 5,718,516 B | 0 B |
+| Internal data / BSS | 27,268 / 44,896 B | 27,268 / 44,896 B | Unchanged |
+
+No new XIP page is reserved. These are linker budgets, not measured free heap.
+The integrated application SHA-256 is
+`6acfd6938117f8df77c97bc8bdf1360c6ead4b6dbe8f2d5b5b123db711d1ce91`;
+the ELF is
+`e672cd5fa165db2617271bda113c84010b786039ead3e0347a355a034a63ae18`.
+The matching SYSTEM image SHA-256 is
+`ca893ceb581f00fdb11a02623922f412f5450ab3ec05b9b3d5a7637c53746c64`.
+Hardware validation remains pending. In addition to the device sequence above,
+check a disposable long/tool-heavy conversation and verify that failed,
+cancelled and incomplete turns do not start an auxiliary extraction request.

@@ -127,6 +127,8 @@ typedef struct {
     const claw_core_context_record_t *records;
     size_t record_count;
     bool turn_completed;
+    /* False for failure traces, cancellation and incomplete final answers. */
+    bool turn_successful;
 } claw_core_context_persist_batch_t;
 
 typedef esp_err_t (*claw_core_persist_context_fn)(

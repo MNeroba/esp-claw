@@ -236,7 +236,11 @@ static void fixture_record(FILE *data, FILE *index, uint8_t type,
     };
     assert(fwrite(&entry, sizeof(entry), 1, index) == 1);
 }
-enum fixture_kind { FIX_SMALL, FIX_COMPACT, FIX_RECENT };
+enum fixture_kind {
+    FIX_SMALL, FIX_COMPACT, FIX_RECENT, FIX_RECENT_OMIT,
+    FIX_USER_CHAIN, FIX_TOOL_TURN, FIX_OVERSIZED_TURN,
+    FIX_JSON_LIMIT_OK, FIX_JSON_LIMIT_OVER,
+};
 static void fixture(enum fixture_kind kind)
 {
     fixture_clear();
@@ -249,13 +253,32 @@ static void fixture(enum fixture_kind kind)
         .entry_size = sizeof(claw_memory_session_index_entry_t),
     };
     assert(fwrite(&header, sizeof(header), 1, index) == 1);
-    if (kind == FIX_RECENT) {
-        for (int i = 0; i < 3; i++) {
+    if (kind == FIX_RECENT || kind == FIX_RECENT_OMIT) {
+        for (int i = 0; i < (kind == FIX_RECENT ? 3 : 4); i++) {
             fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "RU: Привет ", 9000);
             fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, "assistant", "EN: reply ", 9000);
         }
         compact_skip = 2;
         compact_summary = "Decisions / решения";
+    } else if (kind == FIX_USER_CHAIN || kind == FIX_TOOL_TURN || kind == FIX_OVERSIZED_TURN) {
+        fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "OLD_USER", 30000);
+        fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, "assistant", "OLD_FINAL", 30000);
+        fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "NEW_USER", 4000);
+        if (kind == FIX_TOOL_TURN) {
+            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL, "assistant", "NEW_CALL", 4000);
+            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT, "tool", "NEW_RESULT", 4000);
+        } else {
+            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "FOLLOWUP",
+                           kind == FIX_OVERSIZED_TURN ? 48000 : 4000);
+        }
+        fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, "assistant", "NEW_FINAL", 4000);
+    } else if (kind == FIX_JSON_LIMIT_OK || kind == FIX_JSON_LIMIT_OVER) {
+        const char *user = "{\"role\":\"user\",\"content\":\"user\"}\n";
+        const char *final = "{\"role\":\"assistant\",\"content\":\"final\"}\n";
+        size_t padding = 48U * 1024U - strlen(user) - strlen(final);
+        if (kind == FIX_JSON_LIMIT_OK) --padding;
+        fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "user", 0);
+        fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, "assistant", "final", padding);
     } else {
         fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "first user", 0);
         if (kind == FIX_COMPACT) {
@@ -450,12 +473,12 @@ static void successful_semantics(void)
     snapshot_t data = snapshot(data_path), index = snapshot(index_path);
     assert(claw_memory_history_recent_json("case", 2, &json) == ESP_OK);
     array = cJSON_Parse(json);
-    assert(cJSON_GetArraySize(array) == 4);
+    /* The post-summary range fits even though the entire file exceeds 48 KiB. */
+    assert(cJSON_GetArraySize(array) == 5);
     const char *first = cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(array, 0), "content"));
     const char *second = cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(array, 1), "content"));
     assert(strstr(first, "[Compacted earlier conversation]") && strstr(first, compact_summary));
-    assert(strstr(second, "[Older conversation omitted:"));
-    assert(strstr(cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(array, 2), "content")), "Привет"));
+    assert(strstr(second, "Привет") && !strstr(json, "[Older conversation omitted:"));
     cJSON_Delete(array); fault_free(json);
     unchanged(data_path, &data); unchanged(index_path, &index);
     free(data.bytes); free(index.bytes);
@@ -468,6 +491,56 @@ static void successful_semantics(void)
     cJSON_Delete(array);
     assert(live_allocations == 0);
     puts("normal compaction selection and complete context-notice ownership: PASS");
+}
+
+static void bounded_context_semantics(void)
+{
+    for (enum fixture_kind kind = FIX_RECENT_OMIT; kind <= FIX_JSON_LIMIT_OVER; kind++) {
+        reset_faults(); fixture(kind);
+        snapshot_t data = snapshot(data_path), index = snapshot(index_path);
+        char *json = NULL;
+        esp_err_t err = claw_memory_history_recent_json("case", 1, &json);
+        if (kind == FIX_OVERSIZED_TURN || kind == FIX_JSON_LIMIT_OVER) {
+            assert(err == ESP_ERR_INVALID_SIZE && json == NULL);
+        } else {
+            assert(err == ESP_OK && json && strlen(json) <= 48U * 1024U);
+            cJSON *array = cJSON_Parse(json);
+            assert(cJSON_IsArray(array));
+            if (kind == FIX_JSON_LIMIT_OK) {
+                assert(strlen(json) == 48U * 1024U && cJSON_GetArraySize(array) == 2);
+            } else if (kind == FIX_RECENT_OMIT) {
+                assert(cJSON_GetArraySize(array) == 4);
+                const char *first = cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(array, 0), "content"));
+                const char *second = cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(array, 1), "content"));
+                assert(strstr(first, "[Compacted earlier conversation]"));
+                assert(strstr(second, "[Older conversation omitted:"));
+            } else {
+                assert(cJSON_GetArraySize(array) == (kind == FIX_TOOL_TURN ? 5 : 4));
+                assert(strstr(json, "[Older conversation omitted:") && !strstr(json, "OLD_USER"));
+                assert(strstr(json, "NEW_USER") && strstr(json, "NEW_FINAL"));
+                if (kind == FIX_TOOL_TURN) assert(strstr(json, "NEW_CALL") && strstr(json, "NEW_RESULT"));
+                else assert(strstr(json, "FOLLOWUP"));
+            }
+            cJSON_Delete(array); fault_free(json);
+        }
+        assert(live_allocations == 0);
+        unchanged(data_path, &data); unchanged(index_path, &index);
+        free(data.bytes); free(index.bytes);
+    }
+    /* Legacy coverage at an assistant final or past EOF must not hide a turn. */
+    for (size_t skip = 1; skip <= 3; skip++) {
+        reset_faults(); fixture(FIX_SMALL);
+        compact_skip = skip;
+        compact_summary = "Invalid coverage";
+        char *json = NULL;
+        assert(claw_memory_history_recent_json("case", 1, &json) == ESP_OK);
+        cJSON *array = cJSON_Parse(json);
+        assert(cJSON_GetArraySize(array) == 2 && !strstr(json, "Invalid coverage"));
+        assert(strstr(json, "first user") && strstr(json, "first final"));
+        cJSON_Delete(array); fault_free(json);
+        assert(live_allocations == 0);
+    }
+    puts("whole-turn context, summary coverage and exact serialized byte cap: PASS");
 }
 
 int main(void)
@@ -495,6 +568,7 @@ int main(void)
     corrupt_or_missing();
     initial_creation();
     successful_semantics();
+    bounded_context_semantics();
     reset_faults(); fixture_clear();
     assert(rmdir(directory) == 0);
     printf("Session memory safety: PASS; %zu byte-identity assertions; no live tracked allocations.\n", assertions);

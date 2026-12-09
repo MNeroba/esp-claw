@@ -2,6 +2,22 @@
 
 ## 2026-12-09
 
+### Consolidate prepared work into main
+
+* Integrate the unique memory-safety commit `0fbbce5` after `aeb3ca2`, retaining
+  both parent histories and all later Vision, Telegram, UI and allocation fixes.
+  The old Web Chat Vision tip was already an ancestor of main.
+* Preserve complete turns under the 48 KiB history-context limit, validate
+  legacy summary boundaries and reject an oversized newest turn.
+* Serialize public memory writes and recall/list snapshots with the existing
+  recursive mutex; invalidate stale extraction after partial write failures.
+  Queue extraction only after a successfully persisted successful turn.
+* Verify the merge with history/window, context-persistence, memory-transaction
+  and LLM/Vision host checks, then build N16R8 firmware. Hardware validation
+  remains pending; no device data was read or written.
+* Document `main` as the only maintained branch; do not create feature/backup
+  branches or PRs unless the owner explicitly changes that workflow.
+
 ### Preflash review and bilingual project guide
 
 * Re-review the six main changesets since 08:00 Europe/Riga, including Web UI,
@@ -150,6 +166,18 @@
   automatic Web/failed-file TTL sweeper or bulk cleanup UI in this commit.
 
 ## 2026-12-08
+
+### Memory 2.2 context-safety candidate (subsequently integrated into main)
+
+* Enforce the selected history window's raw-byte and serialized JSON limits;
+  retain whole turns including consecutive user messages and tool sequences.
+* Serialize public memory mutation transactions and invalidate pending
+  extraction on partial failures as well as successful writes.
+* Distinguish successful final turns from failure traces and incomplete or
+  cancelled turns before scheduling memory extraction.
+* Add host history-window fixtures. ESP-IDF build, target flashing, automatic
+  incremental LLM summaries and aggregate context budgeting remain unverified
+  or outstanding; this is a source candidate, not a released firmware.
 
 ### Memory 2.2 completion hotfix
 

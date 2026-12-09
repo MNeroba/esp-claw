@@ -240,8 +240,10 @@ Do not add `storage.bin` or an erase-flash command to a data-preserving update.
 ## Validation
 
 The [9 December review](docs/development/2026-12-09-preflash-review.md) records
-all six changesets since 08:00 Europe/Riga, review fixes, commands, results and
-remaining device checks. Host tests use real production functions and cJSON,
+all six changesets since 08:00 Europe/Riga, review fixes and the subsequent
+integration of the pending memory-safety work into the sole maintained branch,
+`main`. It includes commands, results and remaining device checks.
+Host tests use real production functions and cJSON,
 with allocation/I/O fault injection and ASan/UBSan.
 
 Before using this build for everyday work, test boot and reconnection, preserved

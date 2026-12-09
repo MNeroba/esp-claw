@@ -21,7 +21,11 @@ Common fields in `claw_memory_config_t`:
 | `max_tool_iterations` | Maximum tool-call iterations, kept consistent with `claw_core` | `32` |
 | `enable_async_extract_stage_note` | Enable async extract-stage notes for structured memory | `true` in full mode |
 
-Session history is stored as an append-only data file plus a matching `.idx` file. It loads the complete indexed session and compacts old tool details only when the data file exceeds the session size limit after a finalized assistant turn.
+Session history is stored as an append-only data file plus a matching `.idx`
+file. Normal context reads select complete turns from the index under a 48 KiB
+history JSON ceiling. The full-session API remains available for export and
+manual compaction; physical compaction removes old tool details only when the
+data file exceeds the session size limit after a finalized assistant turn.
 
 Existing history is preserved when allocation, reading, parsing or index validation
 fails. A missing member of the data/index pair is also an error; it does not cause
@@ -47,7 +51,18 @@ an I/O failure after writing has started.
 **Write-back Callback**:
 
 - `claw_memory_persist_context_callback`: passed as `claw_core_config_t.persist_context`; typed raw context records are appended to the session file for plain turns, tool rounds, final assistant records, and failure notes.
-- Full mode also enables `on_request_start` and `collect_stage_note` for structured-memory auto-extraction.
+- The persistence batch distinguishes `turn_completed` from `turn_successful`.
+  Full mode can queue structured-memory extraction only after a successfully
+  persisted, successful completed turn with no explicit memory write. Failure
+  traces and partial answers remain in history without triggering extraction.
+- `on_request_start` and `collect_stage_note` retain the existing request and
+  stage-note integration; they do not start an extraction request ahead of the
+  interactive turn.
+
+Public store/update/forget transactions and recall/list snapshots share the
+existing recursive memory write guard. A write advances the revision even on a
+partial failure, invalidating older extraction results. The background LLM call
+runs outside that guard; only validation and application of its result are locked.
 
 ## Long-term memory file layout
 

@@ -6,6 +6,14 @@ This file provides guidance to agents when working with code in this repository.
 
 ESP-Claw is an ESP-IDF firmware project for running an AI agent framework on Espressif IoT devices. The main application is `application/edge_agent/`; reusable firmware components live under `components/`. The repo also contains board definitions, build-time FATFS content, documentation, and the embedded device settings UI.
 
+## Repository workflow
+
+- `main` is the only maintained branch in this fork. Commit validated changes
+  directly to `main`; do not create or push feature or backup branches, or open
+  pull requests, unless the owner explicitly changes this policy.
+- Before deleting an existing branch, inspect its unique commits and preserve
+  required changes and their history in `main`.
+
 ## Development Commands
 
 Export ESP-IDF before firmware work:

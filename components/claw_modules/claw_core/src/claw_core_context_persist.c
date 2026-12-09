@@ -16,7 +16,8 @@ static esp_err_t persist_context_batch_if_configured(claw_core_state_t *core,
                                                      const claw_core_request_t *request,
                                                      const claw_core_context_record_t *records,
                                                      size_t record_count,
-                                                     bool turn_completed)
+                                                     bool turn_completed,
+                                                     bool turn_successful)
 {
     claw_core_context_persist_batch_t batch = {0};
 
@@ -33,6 +34,7 @@ static esp_err_t persist_context_batch_if_configured(claw_core_state_t *core,
     batch.records = records;
     batch.record_count = record_count;
     batch.turn_completed = turn_completed;
+    batch.turn_successful = turn_completed && turn_successful;
 
     return core->persist_context(&batch, core->persist_context_user_ctx);
 }
@@ -89,7 +91,7 @@ esp_err_t claw_core_persist_context_user_messages_if_configured(claw_core_state_
         };
     }
 
-    esp_err_t err = persist_context_batch_if_configured(core, request, records, text_count, false);
+    esp_err_t err = persist_context_batch_if_configured(core, request, records, text_count, false, false);
 
     if (err == ESP_OK && out_persisted) {
         *out_persisted = true;
@@ -123,13 +125,14 @@ esp_err_t claw_core_persist_context_tool_round_if_configured(
         .message_json = tool_results_json,
     };
 
-    return persist_context_batch_if_configured(core, request, records, record_count, false);
+    return persist_context_batch_if_configured(core, request, records, record_count, false, false);
 }
 
 esp_err_t claw_core_persist_context_final_if_configured(claw_core_state_t *core,
                                                         const claw_core_request_t *request,
                                                         const char *assistant_final_json,
-                                                        const char *assistant_text)
+                                                        const char *assistant_text,
+                                                        bool turn_successful)
 {
     claw_core_context_record_t records[1];
     size_t record_count = 0;
@@ -144,7 +147,7 @@ esp_err_t claw_core_persist_context_final_if_configured(claw_core_state_t *core,
         .text = assistant_text,
     };
 
-    return persist_context_batch_if_configured(core, request, records, record_count, true);
+    return persist_context_batch_if_configured(core, request, records, record_count, true, turn_successful);
 }
 
 char *claw_core_build_context_failure_trace(const char *error_message,
