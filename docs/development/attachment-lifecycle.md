@@ -33,6 +33,15 @@ Partial downloads are removed and an existing destination file cannot be
 overwritten by the downloader. No directory-wide automatic deletion, migration
 or format is performed. Existing images are untouched.
 
+## Offline inventory
+
+After creating a verified DATA backup, run
+`python3 tools/data_restore.py inventory esp-claw-data.zip` on the computer.
+It reports file counts and byte totals by top-level root and inbox subgroup.
+It does not classify an attachment as temporary from its name or path, and
+returns no automatic deletion candidates. The report does not scan or change
+the live device. Durable ownership and cleanup remain deferred.
+
 ## Deliberately deferred
 
 Automatic 24-hour expiry for Web Chat uploads and failed Telegram photos, and

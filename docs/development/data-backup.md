@@ -70,6 +70,56 @@ protocol and cache reload described in the next-stage roadmap. No format,
 erase, partition changes, recovery image, NVS reset or live overwrite is
 performed by this utility.
 
+## Plan and prepare a complete recovery tree (stage 2a)
+
+The separate host tool `tools/data_restore.py` combines a verified **full
+current DATA backup** with selected whole top-level roots from a recovery
+archive. Everything outside the selected roots is preserved from the current
+backup. Within a selected root, current-only entries are removed from the
+proposed recovery tree; review the explicit add/remove/replace lists before
+preparing it. Use complete dependent roots (including referenced attachments
+when appropriate). The tool checks archive integrity and path consistency,
+not application-level reference integrity.
+
+Use the actual usable FATFS capacity reported by the target, not the raw
+partition size. The following capacity and allocation unit are examples;
+verify them for the device. Estimated allocation includes file clusters,
+directories and long filename entries. It is not a proof that a generated
+filesystem image will fit.
+
+```bash
+python3 tools/data_restore.py plan current.zip older.zip --only /memory --usable-bytes 3000000 > review.json
+# Review the entire plan, including changes, estimated space and plan_id.
+python3 tools/data_restore.py prepare current.zip older.zip recovered --only /memory --usable-bytes 3000000 --plan-id REVIEWED_ID
+python3 tools/data_restore.py verify recovered
+python3 tools/data_restore.py inventory current.zip
+```
+
+Replace REVIEWED_ID with the exact plan_id. The prepare step recalculates the
+plan and refuses a changed plan, insufficient estimated capacity or existing
+destination. It verifies the complete materialized tree again and writes a
+completion record outside the recovered DATA directory. Both input archives
+remain unchanged. Explicit `--all` instead of `--only` requires a full recovery
+archive. The inventory reports file counts and bytes by root/inbox subgroup;
+it does not infer deletion eligibility.
+
+This is **offline preparation only**. It creates no flash image, does not
+write the device, and does not provide a maintenance barrier or transactional
+live restore. NVS is outside its scope. Archive and plan digests detect
+accidental changes, not malicious substitution of unsigned files.
+
+Run the additional 16 host tests with:
+
+```bash
+python3 -m unittest discover -s tools/tests -p test_data_restore.py -v
+```
+
+The tests cover verified input, whole-root replacement, explicit full recovery,
+capacity estimates, conflicts, changed plans, failed output, corrupt/missing/
+extra files, symlinks, completion records and read-only inventory. The tested
+new Python blobs match the checked-in files; the local harness used the exact
+relevant validation helpers from the existing backup tool. No board was accessed.
+
 ## Validation
 
 ```bash

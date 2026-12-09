@@ -2,6 +2,19 @@
 
 ## 2026-12-09
 
+### Offline DATA recovery planning and inventory
+
+* Add a host-only recovery planner that merges verified whole-root selections
+  with a full current backup, reports exact changes and estimates FATFS cluster
+  and directory usage. Require the reviewed plan ID and a new local destination;
+  reverify the resulting tree and completion record.
+* Add read-only storage inventory from a verified archive. Names and locations
+  do not prove temporary ownership; no deletion candidates are inferred.
+* All 16 new host tests pass against the relevant byte-identical validation
+  helpers from the backup utility. No device write, live restore, automatic
+  cleanup, firmware or Web bundle change. Actual image capacity and a safe
+  device recovery protocol remain pending.
+
 ### Optional onboard RGB status indicator
 
 * Add a compact additive LED setting (default off) and bilingual System controls for
