@@ -15,9 +15,10 @@
 #include "cJSON.h"
 #include "esp_err.h"
 
+typedef struct { int unused; } claw_core_request_t;
+
 #include "production_types.inc"
 
-typedef struct { int unused; } claw_core_request_t;
 static struct {
     bool initialized;
     bool history_lock;
@@ -60,7 +61,9 @@ static void fault_free(void *pointer)
 }
 
 enum io_kind { IO_NONE, IO_STAT, IO_FSTAT, IO_FOPEN, IO_OPEN, IO_FDOPEN,
-               IO_FREAD, IO_FSEEK, IO_FCLOSE, IO_FWRITE, IO_COUNT };
+               IO_FREAD, IO_FSEEK, IO_FTELL, IO_FCLOSE, IO_FWRITE, IO_FPUTC,
+               IO_FFLUSH, IO_FSYNC, IO_FTRUNCATE, IO_UNLINK, IO_RENAME,
+               IO_COUNT };
 static size_t io_calls[IO_COUNT], before_first_write[IO_COUNT];
 static enum io_kind fail_io_kind;
 static size_t fail_io_at;
@@ -114,6 +117,10 @@ static int fault_fseek(FILE *file, long offset, int whence)
 {
     return io_fail(IO_FSEEK) ? -1 : fseek(file, offset, whence);
 }
+static long fault_ftell(FILE *file)
+{
+    return io_fail(IO_FTELL) ? -1L : ftell(file);
+}
 static int fault_fclose(FILE *file)
 {
     bool fail = io_fail(IO_FCLOSE);
@@ -127,6 +134,30 @@ static size_t fault_fwrite(const void *data, size_t size, size_t count, FILE *fi
         first_write_seen = true;
     }
     return io_fail(IO_FWRITE) ? 0 : fwrite(data, size, count, file);
+}
+static int fault_fputc(int character, FILE *file)
+{
+    return io_fail(IO_FPUTC) ? EOF : fputc(character, file);
+}
+static int fault_fflush(FILE *file)
+{
+    return io_fail(IO_FFLUSH) ? EOF : fflush(file);
+}
+static int fault_fsync(int fd)
+{
+    return io_fail(IO_FSYNC) ? -1 : fsync(fd);
+}
+static int fault_ftruncate(int fd, off_t length)
+{
+    return io_fail(IO_FTRUNCATE) ? -1 : ftruncate(fd, length);
+}
+static int fault_unlink(const char *path)
+{
+    return io_fail(IO_UNLINK) ? -1 : unlink(path);
+}
+static int fault_rename(const char *old_path, const char *new_path)
+{
+    return io_fail(IO_RENAME) ? -1 : rename(old_path, new_path);
 }
 
 /* Platform/metadata boundaries only. Storage parsing, validation, creation,
@@ -157,8 +188,15 @@ static esp_err_t claw_memory_get_compaction(const char *session_id, size_t *skip
 #define fdopen fault_fdopen
 #define fread fault_fread
 #define fseek fault_fseek
+#define ftell fault_ftell
 #define fclose fault_fclose
 #define fwrite fault_fwrite
+#define fputc fault_fputc
+#define fflush fault_fflush
+#define fsync fault_fsync
+#define ftruncate fault_ftruncate
+#define unlink fault_unlink
+#define rename fault_rename
 #include "production_functions.inc"
 #undef malloc
 #undef calloc
@@ -170,11 +208,45 @@ static esp_err_t claw_memory_get_compaction(const char *session_id, size_t *skip
 #undef fdopen
 #undef fread
 #undef fseek
+#undef ftell
 #undef fclose
 #undef fwrite
+#undef fputc
+#undef fflush
+#undef fsync
+#undef ftruncate
+#undef unlink
+#undef rename
 
 static char data_path[512], index_path[520];
+static char journal_path[560], journal_tmp_path[580];
 static size_t assertions;
+
+static const char s_tool_assistant[] =
+    "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call-1\","
+    "\"type\":\"function\",\"function\":{\"name\":\"led\",\"arguments\":\"{}\"}}]}";
+static const char s_tool_results[] =
+    "[{\"role\":\"tool\",\"tool_call_id\":\"call-1\",\"content\":\"output-1\"}]";
+static const char s_two_call_assistant[] =
+    "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":["
+    "{\"id\":\"call-a\",\"type\":\"function\",\"function\":{\"name\":\"a\",\"arguments\":\"{}\"}},"
+    "{\"id\":\"call-b\",\"type\":\"function\",\"function\":{\"name\":\"b\",\"arguments\":\"{}\"}}]}";
+static const char s_two_call_partial_results[] =
+    "[{\"role\":\"tool\",\"tool_call_id\":\"call-a\",\"content\":\"partial-a\"}]";
+static const char s_two_call_full_results[] =
+    "[{\"role\":\"tool\",\"tool_call_id\":\"call-a\",\"content\":\"ok-a\"},"
+    "{\"role\":\"tool\",\"tool_call_id\":\"call-b\",\"content\":\"ok-b\"}]";
+static const char s_orphan_result[] =
+    "[{\"role\":\"tool\",\"tool_call_id\":\"call-z\",\"content\":\"orphan\"}]";
+
+static void journal_paths_init(void)
+{
+    snprintf(journal_path, sizeof(journal_path), "%s.round", data_path);
+    snprintf(journal_tmp_path, sizeof(journal_tmp_path), "%s.round.tmp", data_path);
+}
+
+static size_t index_entry_count(void);
+static void assert_pair_valid(const claw_memory_session_pair_t *pair);
 static void reset_faults(void)
 {
     assert(live_allocations == 0);
@@ -236,6 +308,42 @@ static void fixture_record(FILE *data, FILE *index, uint8_t type,
     };
     assert(fwrite(&entry, sizeof(entry), 1, index) == 1);
 }
+/* Canonical stored tool round: assistant tool_calls followed by the array of
+ * matching tool result messages, as the core persistence callback writes it. */
+static void fixture_tool_pair(FILE *data, FILE *index, const char *label,
+                              const char *result, size_t padding)
+{
+    long start = ftell(data);
+    assert(start >= 0);
+    assert(fprintf(data, "{\"role\":\"assistant\",\"content\":\"%s", label) > 0);
+    for (size_t i = 0; i < padding; i++) assert(fputc('x', data) != EOF);
+    assert(fprintf(data,
+                   "\",\"tool_calls\":[{\"id\":\"call-%s\",\"type\":\"function\","
+                   "\"function\":{\"name\":\"%s\",\"arguments\":\"{}\"}}]}\n",
+                   label, label) > 0);
+    long end = ftell(data);
+    assert(end >= 0);
+    claw_memory_session_index_entry_t entry = {
+        .offset = (uint32_t)start, .length = (uint32_t)(end - start),
+        .record_type = CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL,
+        .backend_format = CLAW_MEMORY_BACKEND_FORMAT_OPENAI,
+    };
+    assert(fwrite(&entry, sizeof(entry), 1, index) == 1);
+
+    start = ftell(data);
+    assert(start >= 0);
+    assert(fprintf(data,
+                   "[{\"role\":\"tool\",\"tool_call_id\":\"call-%s\","
+                   "\"content\":\"%s\"}]\n",
+                   label, result) > 0);
+    end = ftell(data);
+    assert(end >= 0);
+    entry.offset = (uint32_t)start;
+    entry.length = (uint32_t)(end - start);
+    entry.record_type = CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT;
+    assert(fwrite(&entry, sizeof(entry), 1, index) == 1);
+}
+
 enum fixture_kind {
     FIX_SMALL, FIX_COMPACT, FIX_RECENT, FIX_RECENT_OMIT,
     FIX_USER_CHAIN, FIX_TOOL_TURN, FIX_OVERSIZED_TURN,
@@ -265,8 +373,7 @@ static void fixture(enum fixture_kind kind)
         fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, "assistant", "OLD_FINAL", 30000);
         fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "NEW_USER", 4000);
         if (kind == FIX_TOOL_TURN) {
-            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL, "assistant", "NEW_CALL", 4000);
-            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT, "tool", "NEW_RESULT", 4000);
+            fixture_tool_pair(data, index, "NEW_CALL", "NEW_RESULT", 4000);
         } else {
             fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "FOLLOWUP",
                            kind == FIX_OVERSIZED_TURN ? 48000 : 4000);
@@ -282,15 +389,12 @@ static void fixture(enum fixture_kind kind)
     } else {
         fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "first user", 0);
         if (kind == FIX_COMPACT) {
-            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL,
-                           "assistant", "OLD_TOOL", 160 * 1024);
-            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT, "tool", "old result", 0);
+            fixture_tool_pair(data, index, "OLD_TOOL", "old result", 160 * 1024);
         }
         fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, "assistant", "first final", 0);
         if (kind == FIX_COMPACT) {
             fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER, "user", "second user", 0);
-            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL, "assistant", "LATEST_TOOL", 0);
-            fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT, "tool", "latest result", 0);
+            fixture_tool_pair(data, index, "LATEST_TOOL", "latest result", 0);
             fixture_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, "assistant", "second final", 0);
         }
     }
@@ -318,7 +422,7 @@ static esp_err_t execute(enum operation operation)
     if (operation == OP_COMPACT) {
         return session_history_compact_if_needed("case", NULL, data_path);
     }
-    err = session_history_open_pair_for_append(data_path, index_path, &data, &index);
+    err = session_history_open_pair_for_append(data_path, index_path, &data, &index, NULL);
     if (err == ESP_OK && operation == OP_APPEND_NORMALIZED) {
         err = session_history_append_indexed_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER,
                                                      NULL, "user", "Added Привет\n");
@@ -426,6 +530,33 @@ static void corrupt_or_missing(void)
             }
             snapshot_t data = snapshot(data_path), index = snapshot(index_path);
             esp_err_t err = execute(operation);
+            if (defect == 3) {
+                /* A torn final index entry is handled as an interrupted
+                 * append: reads keep the prior history, appends repair it. */
+                assert(err == ESP_OK);
+                assert(live_allocations == 0);
+                if (operation == OP_READ || operation == OP_RECENT) {
+                    unchanged(data_path, &data);
+                    unchanged(index_path, &index);
+                } else if (operation == OP_COMPACT) {
+                    /* The torn tail is carried as unindexed bytes and the
+                     * compaction publishes a clean generation. */
+                    claw_memory_session_pair_t pair = {0};
+                    assert(claw_memory_session_pair_resolve(data_path, &pair) == ESP_OK);
+                    assert_pair_valid(&pair);
+                    claw_memory_session_pair_free(&pair);
+                } else {
+                    claw_memory_session_index_t validated = {0};
+                    if (operation == OP_APPEND_OPEN) unchanged(data_path, &data);
+                    assert(session_history_validate_pair(data_path, index_path,
+                                                         &validated) == ESP_OK);
+                    session_history_index_free(&validated);
+                    assert(index_entry_count() ==
+                           (size_t)(operation == OP_APPEND_OPEN ? 2 : 3));
+                }
+                free(data.bytes); free(index.bytes);
+                continue;
+            }
             /* A tiny file never enters compaction; it still must not change. */
             if (!(operation == OP_COMPACT && defect == 4)) assert(err != ESP_OK);
             assert(live_allocations == 0);
@@ -515,7 +646,7 @@ static void assert_pair_valid(const claw_memory_session_pair_t *pair)
 static void append_json_record(claw_core_context_record_type_t type, const char *json)
 {
     FILE *data = NULL, *index = NULL;
-    assert(session_history_open_pair_for_append(data_path, index_path, &data, &index) == ESP_OK);
+    assert(session_history_open_pair_for_append(data_path, index_path, &data, &index, NULL) == ESP_OK);
     assert(session_history_append_indexed_record(data, index, type, json, NULL, NULL) == ESP_OK);
     assert(session_history_close_file(data) == ESP_OK);
     assert(session_history_close_file(index) == ESP_OK);
@@ -524,7 +655,9 @@ static void append_json_record(claw_core_context_record_type_t type, const char 
 static char *large_assistant_tool_json(size_t padding)
 {
     static const char prefix[] = "{\"role\":\"assistant\",\"content\":\"";
-    static const char suffix[] = "\"}";
+    static const char suffix[] =
+        "\",\"tool_calls\":[{\"id\":\"call-big\",\"type\":\"function\","
+        "\"function\":{\"name\":\"big\",\"arguments\":\"{}\"}}]}";
     size_t length = sizeof(prefix) - 1 + padding + sizeof(suffix);
     char *json = malloc(length);
     assert(json);
@@ -534,6 +667,659 @@ static char *large_assistant_tool_json(size_t padding)
     offset += padding;
     memcpy(json + offset, suffix, sizeof(suffix));
     return json;
+}
+
+/* Independent checker: the loaded sequence must never pair an assistant tool
+ * call with a missing/extra/mismatched tool result, and no tool message may be
+ * orphaned. This does not reuse the production quarantine helper. */
+static void assert_no_dangling_tool_messages(const char *json)
+{
+    cJSON *array = cJSON_Parse(json);
+    int index = 0;
+
+    assert(cJSON_IsArray(array));
+    while (index < cJSON_GetArraySize(array)) {
+        cJSON *message = cJSON_GetArrayItem(array, index);
+        cJSON *role = cJSON_GetObjectItem(message, "role");
+        const char *role_text = cJSON_IsString(role) ? role->valuestring : NULL;
+        cJSON *calls = cJSON_GetObjectItem(message, "tool_calls");
+
+        if (role_text && strcmp(role_text, "assistant") == 0 &&
+                cJSON_IsArray(calls) && cJSON_GetArraySize(calls) > 0) {
+            int call_count = cJSON_GetArraySize(calls);
+            int end = index + 1;
+
+            while (end < cJSON_GetArraySize(array)) {
+                cJSON *next = cJSON_GetArrayItem(array, end);
+                cJSON *next_role = cJSON_GetObjectItem(next, "role");
+                if (!cJSON_IsString(next_role) || !next_role->valuestring ||
+                        strcmp(next_role->valuestring, "tool") != 0) {
+                    break;
+                }
+                end++;
+            }
+            assert(end - (index + 1) == call_count);
+            for (int call = 0; call < call_count; call++) {
+                cJSON *call_id = cJSON_GetObjectItem(cJSON_GetArrayItem(calls, call), "id");
+                int matches = 0;
+
+                assert(cJSON_IsString(call_id) && call_id->valuestring &&
+                        call_id->valuestring[0]);
+                for (int result = index + 1; result < end; result++) {
+                    cJSON *result_id = cJSON_GetObjectItem(
+                        cJSON_GetArrayItem(array, result), "tool_call_id");
+                    if (cJSON_IsString(result_id) && result_id->valuestring &&
+                            strcmp(result_id->valuestring, call_id->valuestring) == 0) {
+                        matches++;
+                    }
+                }
+                assert(matches == 1);
+            }
+            index = end;
+            continue;
+        }
+        if (role_text && strcmp(role_text, "tool") == 0) {
+            assert(!"orphan tool result reached the context");
+        }
+        index++;
+    }
+    cJSON_Delete(array);
+}
+
+static size_t index_entry_count(void)
+{
+    struct stat info;
+    size_t payload;
+
+    assert(stat(index_path, &info) == 0);
+    assert((size_t)info.st_size >= sizeof(claw_memory_session_index_header_t));
+    payload = (size_t)info.st_size - sizeof(claw_memory_session_index_header_t);
+    assert(payload % sizeof(claw_memory_session_index_entry_t) == 0);
+    return payload / sizeof(claw_memory_session_index_entry_t);
+}
+
+static void fixture_raw_record(FILE *data, FILE *index, uint8_t type, const char *json)
+{
+    long start = ftell(data);
+    size_t length = strlen(json);
+
+    assert(start >= 0);
+    assert(fwrite(json, 1, length, data) == length);
+    assert(fputc('\n', data) != EOF);
+    long end = ftell(data);
+    assert(end >= 0);
+    claw_memory_session_index_entry_t entry = {
+        .offset = (uint32_t)start,
+        .length = (uint32_t)(end - start),
+        .record_type = type,
+        .backend_format = CLAW_MEMORY_BACKEND_FORMAT_OPENAI,
+    };
+    assert(fwrite(&entry, sizeof(entry), 1, index) == 1);
+}
+
+static void append_raw_record_direct(const char *json, uint8_t type)
+{
+    FILE *data = fopen(data_path, "ab");
+    FILE *index = fopen(index_path, "ab");
+    uint32_t offset = 0;
+    uint32_t length = 0;
+
+    assert(data && index);
+    assert(claw_memory_write_session_raw_record(data, json, &offset, &length) == ESP_OK);
+    claw_memory_session_index_entry_t entry = {
+        .offset = offset,
+        .length = length,
+        .record_type = type,
+        .backend_format = CLAW_MEMORY_BACKEND_FORMAT_OPENAI,
+    };
+    assert(fwrite(&entry, sizeof(entry), 1, index) == 1);
+    assert(fclose(data) == 0);
+    assert(fclose(index) == 0);
+}
+
+static esp_err_t append_tool_round(const char *assistant_json, const char *results_json)
+{
+    FILE *data = NULL;
+    FILE *index = NULL;
+    char *journal = NULL;
+    esp_err_t err;
+
+    err = session_history_open_pair_for_append(data_path, index_path,
+                                               &data, &index, &journal);
+    if (err == ESP_OK) {
+        claw_memory_session_append_record_t records[2] = {
+            { .type = CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL, .json = assistant_json },
+            { .type = CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT, .json = results_json },
+        };
+        err = session_history_append_records(data, index, journal, records, 2);
+    }
+    if (data && session_history_close_file(data) != ESP_OK && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    if (index && session_history_close_file(index) != ESP_OK && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    fault_free(journal);
+    return err;
+}
+
+static void assert_prior_history(const char *json)
+{
+    assert(strstr(json, "first user"));
+    assert(strstr(json, "first final"));
+    assert_no_dangling_tool_messages(json);
+}
+
+static void tool_round_transaction_semantics(void)
+{
+    char *json = NULL;
+
+    reset_faults();
+    fixture(FIX_SMALL);
+    snapshot_t committed_data = snapshot(data_path);
+    size_t committed_entries = index_entry_count();
+    measurement_reset();
+    assert(append_tool_round(s_tool_assistant, s_tool_results) == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == committed_entries + 2);
+    snapshot_t appended_data = snapshot(data_path);
+    assert(appended_data.length > committed_data.length);
+    assert(memcmp(appended_data.bytes, committed_data.bytes, committed_data.length) == 0);
+    free(committed_data.bytes);
+    free(appended_data.bytes);
+
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "call-1") && strstr(json, "output-1"));
+    assert_no_dangling_tool_messages(json);
+    fault_free(json);
+    assert(live_allocations == 0);
+
+    /* The raw data bytes are exactly the caller's JSON plus the newline. */
+    snapshot_t raw = snapshot(data_path);
+    size_t expected = strlen(s_tool_assistant) + 1 + strlen(s_tool_results) + 1;
+    assert(raw.length > expected);
+    assert(memcmp(raw.bytes + raw.length - expected, s_tool_assistant, strlen(s_tool_assistant)) == 0);
+    assert(raw.bytes[raw.length - expected + strlen(s_tool_assistant)] == '\n');
+    free(raw.bytes);
+
+    /* A second round with two calls and two results is committed atomically. */
+    assert(append_tool_round(s_two_call_assistant, s_two_call_full_results) == ESP_OK);
+    json = NULL;
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "call-a") && strstr(json, "call-b"));
+    assert(strstr(json, "ok-a") && strstr(json, "ok-b"));
+    assert_no_dangling_tool_messages(json);
+    fault_free(json);
+    puts("tool-round transaction success, raw bytes and journal removal: PASS");
+}
+
+static void tool_round_transaction_fault_windows(void)
+{
+    size_t totals[IO_COUNT];
+    size_t cases = 0;
+
+    reset_faults();
+    fixture(FIX_SMALL);
+    measurement_reset();
+    assert(append_tool_round(s_tool_assistant, s_tool_results) == ESP_OK);
+    memcpy(totals, io_calls, sizeof(totals));
+
+    for (enum io_kind kind = IO_STAT; kind < IO_COUNT; kind++) {
+        for (size_t failure = 1; failure <= totals[kind]; failure++) {
+            reset_faults();
+            fixture(FIX_SMALL);
+            measurement_reset();
+            snapshot_t before_data = snapshot(data_path);
+            snapshot_t before_index = snapshot(index_path);
+            char *json = NULL;
+            bool present;
+
+            fail_io_kind = kind;
+            fail_io_at = failure;
+            esp_err_t err = append_tool_round(s_tool_assistant, s_tool_results);
+            reset_faults();
+
+            assert(session_load_json_unlocked("case", &json) == ESP_OK);
+            assert_prior_history(json);
+            present = strstr(json, "call-1") != NULL;
+            assert(present == (strstr(json, "output-1") != NULL));
+            if (err == ESP_OK) {
+                assert(present);
+            } else if (!present) {
+                /* Rolled back: the pair must be byte-identical to the state
+                 * before the attempted round. */
+                unchanged(data_path, &before_data);
+                unchanged(index_path, &before_index);
+            }
+            fault_free(json);
+            free(before_data.bytes);
+            free(before_index.bytes);
+
+            /* Whatever was injected, the next writer must reconcile the pair
+             * and commit a complete round. */
+            reset_faults();
+            assert(append_tool_round(s_tool_assistant, s_tool_results) == ESP_OK);
+            json = NULL;
+            assert(session_load_json_unlocked("case", &json) == ESP_OK);
+            assert_prior_history(json);
+            assert(strstr(json, "call-1") && strstr(json, "output-1"));
+            fault_free(json);
+            assert(access(journal_path, F_OK) != 0);
+            assert(live_allocations == 0);
+            cases++;
+        }
+    }
+    printf("tool-round transaction I/O fault windows: %zu cases PASS\n", cases);
+}
+
+static void persist_batch_uses_transaction(void)
+{
+    static const claw_core_context_record_t tool_records[] = {
+        { .type = CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL, .message_json = s_tool_assistant },
+        { .type = CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT, .message_json = s_tool_results },
+    };
+    static const claw_core_context_record_t text_records[] = {
+        { .type = CLAW_CORE_CONTEXT_RECORD_USER, .text = "batched user one" },
+        { .type = CLAW_CORE_CONTEXT_RECORD_USER, .text = "batched user two" },
+    };
+    claw_core_context_persist_batch_t batch = {
+        .session_id = "case",
+        .request = NULL,
+        .records = tool_records,
+        .record_count = 2,
+        .turn_completed = false,
+        .turn_successful = false,
+    };
+    char *json = NULL;
+    size_t totals[IO_COUNT];
+    size_t cases = 0;
+
+    reset_faults();
+    fixture(FIX_SMALL);
+    measurement_reset();
+    assert(persist_context_unlocked(&batch, NULL) == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == 4);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "call-1") && strstr(json, "output-1"));
+    assert_no_dangling_tool_messages(json);
+    fault_free(json);
+    memcpy(totals, io_calls, sizeof(totals));
+
+    /* A text-only batch never creates a round journal. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    measurement_reset();
+    claw_core_context_persist_batch_t text_batch = batch;
+    text_batch.records = text_records;
+    assert(persist_context_unlocked(&text_batch, NULL) == ESP_OK);
+    assert(io_calls[IO_RENAME] == 0 && access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == 4);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "batched user one") && strstr(json, "batched user two"));
+    fault_free(json);
+
+    for (enum io_kind kind = IO_STAT; kind < IO_COUNT; kind++) {
+        for (size_t failure = 1; failure <= totals[kind]; failure++) {
+            reset_faults();
+            fixture(FIX_SMALL);
+            measurement_reset();
+            snapshot_t before_data = snapshot(data_path);
+            snapshot_t before_index = snapshot(index_path);
+            bool present;
+
+            fail_io_kind = kind;
+            fail_io_at = failure;
+            esp_err_t err = persist_context_unlocked(&batch, NULL);
+            reset_faults();
+            json = NULL;
+            assert(session_load_json_unlocked("case", &json) == ESP_OK);
+            assert_prior_history(json);
+            present = strstr(json, "call-1") != NULL;
+            assert(present == (strstr(json, "output-1") != NULL));
+            if (err == ESP_OK) {
+                assert(present);
+            } else if (!present) {
+                unchanged(data_path, &before_data);
+                unchanged(index_path, &before_index);
+            }
+            fault_free(json);
+            free(before_data.bytes);
+            free(before_index.bytes);
+
+            reset_faults();
+            assert(persist_context_unlocked(&batch, NULL) == ESP_OK);
+            json = NULL;
+            assert(session_load_json_unlocked("case", &json) == ESP_OK);
+            assert(strstr(json, "call-1") && strstr(json, "output-1"));
+            assert_no_dangling_tool_messages(json);
+            fault_free(json);
+            cases++;
+        }
+    }
+    assert(live_allocations == 0);
+    printf("persist callback batch transaction: %zu fault cases PASS\n", cases);
+}
+
+static void interrupted_round_recovery(void)
+{
+    const size_t committed_entries = 2;
+    const size_t pending_entries = 4;
+    const size_t assistant_bytes = strlen(s_tool_assistant) + 1;
+    const size_t result_bytes = strlen(s_tool_results) + 1;
+    char *json = NULL;
+
+    /* Partial append: a journal plus the assistant record/index entry only. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    size_t committed_data = file_size_bytes(data_path);
+    assert(session_history_round_journal_write(journal_path, committed_entries,
+                                               (uint32_t)committed_data, pending_entries,
+                                               (uint32_t)(committed_data + assistant_bytes +
+                                                          result_bytes)) == ESP_OK);
+    append_raw_record_direct(s_tool_assistant, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert_prior_history(json);
+    assert(!strstr(json, "call-1") && !strstr(json, "output-1"));
+    fault_free(json);
+
+    FILE *data = NULL;
+    FILE *index = NULL;
+    char *journal = NULL;
+    assert(session_history_open_pair_for_append(data_path, index_path,
+                                                &data, &index, &journal) == ESP_OK);
+    assert(session_history_close_file(data) == ESP_OK);
+    assert(session_history_close_file(index) == ESP_OK);
+    fault_free(journal);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == committed_entries);
+    assert(file_size_bytes(data_path) == committed_data);
+    reset_faults();
+    assert(append_tool_round(s_tool_assistant, s_tool_results) == ESP_OK);
+    json = NULL;
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "call-1") && strstr(json, "output-1"));
+    assert_no_dangling_tool_messages(json);
+    fault_free(json);
+
+    /* Complete append but interrupted marker removal: adopt, never duplicate. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    committed_data = file_size_bytes(data_path);
+    assert(session_history_round_journal_write(journal_path, committed_entries,
+                                               (uint32_t)committed_data, pending_entries,
+                                               (uint32_t)(committed_data + assistant_bytes +
+                                                          result_bytes)) == ESP_OK);
+    append_raw_record_direct(s_tool_assistant, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL);
+    append_raw_record_direct(s_tool_results, CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "call-1") && strstr(json, "output-1"));
+    assert_no_dangling_tool_messages(json);
+    fault_free(json);
+    data = NULL;
+    index = NULL;
+    journal = NULL;
+    assert(session_history_open_pair_for_append(data_path, index_path,
+                                                &data, &index, &journal) == ESP_OK);
+    assert(session_history_close_file(data) == ESP_OK);
+    assert(session_history_close_file(index) == ESP_OK);
+    fault_free(journal);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == pending_entries);
+
+    /* Rollback truncation failure must fail closed, retain the journal and
+     * still expose only the prior history to readers. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    committed_data = file_size_bytes(data_path);
+    assert(session_history_round_journal_write(journal_path, committed_entries,
+                                               (uint32_t)committed_data, pending_entries,
+                                               (uint32_t)(committed_data + assistant_bytes +
+                                                          result_bytes)) == ESP_OK);
+    append_raw_record_direct(s_tool_assistant, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL);
+    measurement_reset();
+    fail_io_kind = IO_FTRUNCATE;
+    fail_io_at = 1;
+    data = NULL;
+    index = NULL;
+    journal = NULL;
+    assert(session_history_open_pair_for_append(data_path, index_path,
+                                                &data, &index, &journal) != ESP_OK);
+    assert(data == NULL && index == NULL && journal == NULL);
+    assert(access(journal_path, F_OK) == 0);
+    json = NULL;
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert_prior_history(json);
+    assert(!strstr(json, "call-1"));
+    fault_free(json);
+    reset_faults();
+    assert(session_history_open_pair_for_append(data_path, index_path,
+                                                &data, &index, &journal) == ESP_OK);
+    assert(session_history_close_file(data) == ESP_OK);
+    assert(session_history_close_file(index) == ESP_OK);
+    fault_free(journal);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == committed_entries);
+
+    /* An unreadable journal and a journal that does not describe the pair both
+     * fail appends closed without hiding the prior history. */
+    for (int defect = 0; defect < 2; defect++) {
+        reset_faults();
+        fixture(FIX_SMALL);
+        if (defect == 0) {
+            FILE *file = fopen(journal_path, "wb");
+            assert(file);
+            assert(fwrite("bad", 1, 3, file) == 3);
+            assert(fclose(file) == 0);
+        } else {
+            assert(session_history_round_journal_write(journal_path, 9, 9, 10, 10) == ESP_OK);
+        }
+        data = NULL;
+        index = NULL;
+        journal = NULL;
+        assert(session_history_open_pair_for_append(data_path, index_path,
+                                                    &data, &index, &journal) ==
+               ESP_ERR_INVALID_STATE);
+        assert(access(journal_path, F_OK) == 0);
+        json = NULL;
+        assert(session_load_json_unlocked("case", &json) == ESP_OK);
+        assert_prior_history(json);
+        fault_free(json);
+         assert(unlink(journal_path) == 0 || errno == ENOENT);
+    }
+    assert(live_allocations == 0);
+    puts("partial/complete/corrupt journal recovery keeps history coherent: PASS");
+}
+
+static void legacy_dangling_round_quarantine(void)
+{
+    char *json = NULL;
+
+    reset_faults();
+    fixture_clear();
+    FILE *data = fopen(data_path, "wb");
+    FILE *index = fopen(index_path, "wb");
+    assert(data && index);
+    claw_memory_session_index_header_t header = {
+        .magic = CLAW_MEMORY_SESSION_IDX_MAGIC,
+        .version = CLAW_MEMORY_SESSION_IDX_VERSION,
+        .entry_size = sizeof(claw_memory_session_index_entry_t),
+    };
+    assert(fwrite(&header, sizeof(header), 1, index) == 1);
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER,
+                       "{\"role\":\"user\",\"content\":\"turn one\"}");
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL,
+                       "{\"role\":\"assistant\",\"content\":\"answer one\"}");
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER,
+                       "{\"role\":\"user\",\"content\":\"turn two\"}");
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL,
+                       s_two_call_assistant);
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER,
+                       "{\"role\":\"user\",\"content\":\"turn three\"}");
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL,
+                       "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":["
+                       "{\"id\":\"call-c\",\"type\":\"function\",\"function\":"
+                       "{\"name\":\"c\",\"arguments\":\"{}\"}}]}");
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT,
+                       "[{\"role\":\"tool\",\"tool_call_id\":\"call-c\",\"content\":\"ok-c\"}]");
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT,
+                       s_orphan_result);
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL,
+                       "{\"role\":\"assistant\",\"content\":\"answer three\"}");
+    assert(fclose(data) == 0);
+    assert(fclose(index) == 0);
+
+    snapshot_t before_data = snapshot(data_path);
+    snapshot_t before_index = snapshot(index_path);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "turn one") && strstr(json, "answer one"));
+    assert(strstr(json, "turn two") && strstr(json, "turn three"));
+    assert(!strstr(json, "call-a") && !strstr(json, "call-b"));
+    assert(strstr(json, "call-c") && strstr(json, "ok-c"));
+    assert(!strstr(json, "call-z") && !strstr(json, "orphan"));
+    assert_no_dangling_tool_messages(json);
+    cJSON *array = cJSON_Parse(json);
+    assert(cJSON_GetArraySize(array) == 7);
+    const char *roles[] = { "user", "assistant", "user", "user", "assistant", "tool", "assistant" };
+    for (int i = 0; i < 7; i++) {
+        cJSON *role = cJSON_GetObjectItem(cJSON_GetArrayItem(array, i), "role");
+        assert(cJSON_IsString(role) && strcmp(role->valuestring, roles[i]) == 0);
+    }
+    cJSON_Delete(array);
+    fault_free(json);
+    /* Quarantine is read-time only; raw history is never rewritten. */
+    unchanged(data_path, &before_data);
+    unchanged(index_path, &before_index);
+    free(before_data.bytes);
+    free(before_index.bytes);
+
+    /* A partially answered multi-call round is also quarantined. */
+    reset_faults();
+    fixture_clear();
+    data = fopen(data_path, "wb");
+    index = fopen(index_path, "wb");
+    assert(data && index);
+    assert(fwrite(&header, sizeof(header), 1, index) == 1);
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_USER,
+                       "{\"role\":\"user\",\"content\":\"partial turn\"}");
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL,
+                       s_two_call_assistant);
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT,
+                       s_two_call_partial_results);
+    fixture_raw_record(data, index, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL,
+                       "{\"role\":\"assistant\",\"content\":\"partial answer\"}");
+    assert(fclose(data) == 0);
+    assert(fclose(index) == 0);
+    json = NULL;
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "partial turn") && strstr(json, "partial answer"));
+    assert(!strstr(json, "call-a") && !strstr(json, "partial-a"));
+    assert_no_dangling_tool_messages(json);
+    array = cJSON_Parse(json);
+    assert(cJSON_GetArraySize(array) == 2);
+    cJSON_Delete(array);
+    fault_free(json);
+
+    /* The recent-context provider applies the same quarantine. */
+    reset_faults();
+    fixture(FIX_TOOL_TURN);
+    json = NULL;
+    assert(claw_memory_history_recent_json("case", 20, &json) == ESP_OK);
+    assert(strstr(json, "NEW_CALL") && strstr(json, "NEW_RESULT"));
+    assert_no_dangling_tool_messages(json);
+    fault_free(json);
+
+    assert(live_allocations == 0);
+    puts("legacy dangling, partial and orphan tool rounds are quarantined: PASS");
+}
+
+static void torn_index_tail_recovery(void)
+{
+    char *json = NULL;
+
+    reset_faults();
+    fixture(FIX_SMALL);
+    snapshot_t before_data = snapshot(data_path);
+    FILE *index = fopen(index_path, "ab");
+    assert(index);
+    assert(fputc('!', index) != EOF);
+    assert(fclose(index) == 0);
+
+    /* Readers expose every complete entry and ignore the torn tail. */
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "first user") && strstr(json, "first final"));
+    fault_free(json);
+
+    /* Append repairs the tail before adding an entry on a boundary. */
+    FILE *data = NULL;
+    index = NULL;
+    char *journal = NULL;
+    assert(session_history_open_pair_for_append(data_path, index_path,
+                                                &data, &index, &journal) == ESP_OK);
+    assert(index_entry_count() == 2);
+    assert(session_history_append_indexed_record(
+               data, index, CLAW_CORE_CONTEXT_RECORD_USER,
+               "{\"role\":\"user\",\"content\":\"after tear\"}", NULL, NULL) == ESP_OK);
+    assert(session_history_close_file(data) == ESP_OK);
+    assert(session_history_close_file(index) == ESP_OK);
+    fault_free(journal);
+    json = NULL;
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "after tear") && strstr(json, "first user"));
+    fault_free(json);
+    snapshot_t after_data = snapshot(data_path);
+    assert(after_data.length > before_data.length);
+    assert(memcmp(after_data.bytes, before_data.bytes, before_data.length) == 0);
+    free(after_data.bytes);
+    free(before_data.bytes);
+    assert(live_allocations == 0);
+    puts("torn index tail remains readable and is repaired on append: PASS");
+}
+
+static void journal_artifact_cleanup(void)
+{
+    char gen_journal[600];
+    char gen_tmp[620];
+
+    reset_faults();
+    fixture_clear();
+    journal_paths_init();
+    snprintf(gen_journal, sizeof(gen_journal), "%s.g1.round", data_path);
+    snprintf(gen_tmp, sizeof(gen_tmp), "%s.g1.round.tmp", data_path);
+    const char *paths[] = { journal_path, journal_tmp_path, gen_journal, gen_tmp };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        FILE *file = fopen(paths[i], "wb");
+        assert(file);
+        assert(fwrite("x", 1, 1, file) == 1);
+        assert(fclose(file) == 0);
+    }
+    assert(claw_memory_session_gen_unmarked_artifacts_exist(data_path));
+    bool deleted = false;
+    assert(claw_memory_session_gen_delete_artifacts(data_path, &deleted) == ESP_OK);
+    assert(deleted);
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        assert(access(paths[i], F_OK) != 0);
+    }
+    assert(!claw_memory_session_gen_unmarked_artifacts_exist(data_path));
+
+    /* A journal without its pair is not silently discarded by creating an
+     * empty session: appends fail closed until recovery or deletion. */
+    FILE *file = fopen(journal_path, "wb");
+    assert(file);
+    assert(fwrite("x", 1, 1, file) == 1);
+    assert(fclose(file) == 0);
+    FILE *data = NULL;
+    FILE *index = NULL;
+    char *journal = NULL;
+    assert(session_history_open_pair_for_append(data_path, index_path,
+                                                &data, &index, &journal) ==
+           ESP_ERR_INVALID_STATE);
+    assert(access(data_path, F_OK) != 0 && access(index_path, F_OK) != 0);
+    assert(access(journal_path, F_OK) == 0);
+    assert(claw_memory_session_gen_delete_artifacts(data_path, &deleted) == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    assert(live_allocations == 0);
+    puts("round journals are removed with their pair/generation and block empty recreation: PASS");
 }
 
 static void generation_commit_and_append(void)
@@ -565,15 +1351,19 @@ static void generation_commit_and_append(void)
     append_json_record(CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL, big_tool);
     free(big_tool);
     append_json_record(CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT,
-                       "{\"role\":\"tool\",\"content\":\"r2\"}");
+                       "[{\"role\":\"tool\",\"tool_call_id\":\"call-big\","
+                       "\"content\":\"r2\"}]");
     append_json_record(CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL,
                        "{\"role\":\"assistant\",\"content\":\"f2\"}");
     append_json_record(CLAW_CORE_CONTEXT_RECORD_USER,
                        "{\"role\":\"user\",\"content\":\"turn three\"}");
     append_json_record(CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL,
-                       "{\"role\":\"assistant\",\"content\":\"t3\"}");
+                       "{\"role\":\"assistant\",\"content\":\"t3\","
+                       "\"tool_calls\":[{\"id\":\"call-t3\",\"type\":\"function\","
+                       "\"function\":{\"name\":\"t3\",\"arguments\":\"{}\"}}]}");
     append_json_record(CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT,
-                       "{\"role\":\"tool\",\"content\":\"r3\"}");
+                       "[{\"role\":\"tool\",\"tool_call_id\":\"call-t3\","
+                       "\"content\":\"r3\"}]");
     append_json_record(CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL,
                        "{\"role\":\"assistant\",\"content\":\"f3\"}");
 
@@ -782,6 +1572,7 @@ int main(void)
     snprintf(data_path, sizeof(data_path), "%s", path);
     snprintf(index_path, sizeof(index_path), "%s.idx", path);
     fault_free(path);
+    journal_paths_init();
 
     for (enum operation operation = OP_READ; operation <= OP_RECENT; operation++) {
         allocation_failures(operation);
@@ -792,6 +1583,13 @@ int main(void)
     corrupt_or_missing();
     initial_creation();
     successful_semantics();
+    tool_round_transaction_semantics();
+    tool_round_transaction_fault_windows();
+    persist_batch_uses_transaction();
+    interrupted_round_recovery();
+    legacy_dangling_round_quarantine();
+    torn_index_tail_recovery();
+    journal_artifact_cleanup();
     generation_commit_and_append();
     unindexed_tail_preserved();
     marked_generation_fails_closed();

@@ -29,6 +29,12 @@
 #define CLAW_MEMORY_SESSION_GEN_SLOTS   2
 #define CLAW_MEMORY_SESSION_CHECKSUM_SEED 2166136261u /* FNV-1a */
 
+/* Per-pair write-ahead marker for one interrupted append transaction. It is a
+ * sibling artifact, not part of the data/index format, and is removed with
+ * the pair/generation it belongs to. */
+#define CLAW_MEMORY_SESSION_ROUND_SUFFIX     ".round"
+#define CLAW_MEMORY_SESSION_ROUND_TMP_SUFFIX ".round.tmp"
+
 /* Internal marker-slot read outcomes. */
 enum {
     SESSION_GEN_SLOT_ABSENT = 0,

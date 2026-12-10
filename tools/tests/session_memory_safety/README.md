@@ -8,7 +8,7 @@ python3 tools/tests/session_memory_safety/run_tests.py \
   --sanitize
 ```
 
-The runner needs a native C11 compiler and Python 3. It extracts 61 named
+The runner needs a native C11 compiler and Python 3. It extracts 93 named
 production functions from `claw_memory_session.c`, `claw_memory_session_gen.c`
 and `claw_memory_utils.c`, includes the production `claw_memory_history_window.h`
 and `claw_memory_session_gen.h` declarations directly, and uses the actual
@@ -24,9 +24,33 @@ files are outside component device-facing test/resource directories.
 
 Coverage includes:
 
-- Every allocation failure in full history loading, append opening, normalized
-  append, generation staging and context-notice assembly. Returned errors must
-  retain the active pair byte-identically and release tracked allocations.
+- Every allocation failure in full history loading, append opening, batch
+  preparation, normalized append, generation staging and context-notice
+  assembly. Returned errors must retain the active pair byte-identically and
+  release tracked allocations.
+- Tool rounds append as one journaled transaction under `history_lock`: all
+  data records are flushed/synced before one index-entry write, the journal is
+  removed only after both sides commit, and a failed append truncates both
+  files back to the captured committed sizes. The suite injects failure at
+  every `stat`/`fstat`/open/read/seek/tell/write/putc/flush/sync/truncate/
+  rename/unlink/close position of a complete two-record round, asserts that a
+  failure never leaves an exposed assistant call without results, and verifies
+  the next writer reconciles any surviving journal. It also drives the real
+  `persist_context_unlocked` callback over the same windows.
+- Interrupted-round recovery: a partial append is rolled back from the journal,
+  a fully durable round whose marker removal was interrupted is adopted, a
+  rollback truncation failure fails closed with the journal retained, and an
+  unreadable or mismatched journal blocks appends without hiding prior history.
+- Load-time quarantine for legacy record-by-record histories: a dangling
+  assistant tool call, a partially answered multi-call round and an orphan tool
+  result are never exposed to context providers or history export. Quarantine is
+  read-only and preserves all other records' order and raw bytes; compaction
+  still carries the raw records forward and the same filter applies on load.
+- A torn trailing index entry stays readable (complete entries are exposed) and
+  is truncated before the next append writes on an entry boundary.
+- Round journals are removed with their legacy pair or `.gN` generation and
+  count as unmarked artifacts, so a journal without its pair cannot cause an
+  empty session to be recreated.
 - `stat`, `fstat`, open, read, seek and close failures before staging mutation,
   invalid headers, partial/overlapping/reordered indices, missing file pairs
   and malformed JSON. Overlap/order fixtures still point to valid JSON records.
@@ -56,7 +80,8 @@ Coverage includes:
   consecutive user messages together, rejects invalid legacy summary coverage,
   and enforces the final 48 KiB JSON ceiling, including exact-boundary cases.
 
-The current native run covers 145 allocation-failure positions and 460
+The current native run covers the historical allocation/I/O windows plus 41
+tool-round transaction windows and 61 real-persist-callback windows, and 635
 byte-identity assertions. ASan/UBSan are optional through `--sanitize`; the
 runner retains their normal defaults. Hosts whose ptrace restrictions prevent
 LeakSanitizer from starting may explicitly set `ASAN_OPTIONS=detect_leaks=0`.
@@ -73,10 +98,19 @@ The remaining limits are explicit:
   power cut can still lose the newly published marker while the previous
   generation files were already removed; readers then fail closed with the
   surviving artifacts rather than rebuilding empty history.
-- The append path still writes data and then the index entry. A partial append
-  can leave unindexed tail bytes (preserved by compaction) or a partial index
-  entry, which the existing validator fails closed. Append itself is not
-  transactional.
+- Tool-round appends are transactional at this layer; text-only user/final
+  batches use the same all-data-then-all-index ordering but no journal, because
+  a partially visible user or final record does not form an invalid tool
+  sequence. A crash in a text-only batch can leave unindexed tail bytes
+  (preserved by compaction) or a torn final index entry (ignored by readers and
+  repaired by the next append).
+- The journal is published with a staged file plus rename. Host `rename`/`fsync`
+  success is not a FATFS power-loss proof: a real power cut between the data
+  sync and the index sync can still leave a torn index tail, which is exactly
+  the recoverable case the reader tolerance and repair path cover.
+- The single-record `session_history_append_indexed_record` helper used by test
+  fixtures is not journaled; production tool rounds always go through the
+  batch path.
 - Generation artifacts are enumerated only from the two marker slots and the
   next generation number. Corrupt markers are not used to select files, and
   session deletion cannot enumerate arbitrary orphaned generation numbers.

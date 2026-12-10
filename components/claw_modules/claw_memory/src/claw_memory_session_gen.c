@@ -133,6 +133,8 @@ static esp_err_t session_gen_delete_generation(const char *base, uint32_t genera
 {
     char *data_path;
     char *idx_path;
+    char *journal_path;
+    char *journal_tmp_path;
     esp_err_t err;
 
     if (!base || generation == 0) {
@@ -140,17 +142,31 @@ static esp_err_t session_gen_delete_generation(const char *base, uint32_t genera
     }
     data_path = session_gen_data_path_dup(base, generation);
     idx_path = session_gen_idx_path_dup(base, generation);
-    if (!data_path || !idx_path) {
+    journal_path = session_gen_numbered_path_dup(base, generation,
+                                                 CLAW_MEMORY_SESSION_ROUND_SUFFIX);
+    journal_tmp_path = session_gen_numbered_path_dup(base, generation,
+                                                     CLAW_MEMORY_SESSION_ROUND_TMP_SUFFIX);
+    if (!data_path || !idx_path || !journal_path || !journal_tmp_path) {
         free(data_path);
         free(idx_path);
+        free(journal_path);
+        free(journal_tmp_path);
         return ESP_ERR_NO_MEM;
     }
     err = session_gen_unlink_path(data_path, out_deleted);
     if (err == ESP_OK) {
         err = session_gen_unlink_path(idx_path, out_deleted);
     }
+    if (err == ESP_OK) {
+        err = session_gen_unlink_path(journal_path, out_deleted);
+    }
+    if (err == ESP_OK) {
+        err = session_gen_unlink_path(journal_tmp_path, out_deleted);
+    }
     free(data_path);
     free(idx_path);
+    free(journal_path);
+    free(journal_tmp_path);
     return err;
 }
 
@@ -349,6 +365,10 @@ bool claw_memory_session_gen_unmarked_artifacts_exist(const char *data_path)
     char *data_path_gen1 = NULL;
     char *idx_path_gen1 = NULL;
     char *tmp_path = NULL;
+    char *journal_path = NULL;
+    char *journal_tmp_path = NULL;
+    char *gen_journal_path = NULL;
+    char *gen_journal_tmp_path = NULL;
     bool exists = false;
 
     if (!data_path || !data_path[0]) {
@@ -357,12 +377,22 @@ bool claw_memory_session_gen_unmarked_artifacts_exist(const char *data_path)
     data_path_gen1 = session_gen_data_path_dup(data_path, 1);
     idx_path_gen1 = session_gen_idx_path_dup(data_path, 1);
     tmp_path = session_gen_marker_tmp_path_dup(data_path);
-    if (!data_path_gen1 || !idx_path_gen1 || !tmp_path) {
+    journal_path = session_gen_join_dup(data_path, CLAW_MEMORY_SESSION_ROUND_SUFFIX);
+    journal_tmp_path = session_gen_join_dup(data_path,
+                                            CLAW_MEMORY_SESSION_ROUND_TMP_SUFFIX);
+    gen_journal_path = session_gen_numbered_path_dup(data_path, 1,
+                                                     CLAW_MEMORY_SESSION_ROUND_SUFFIX);
+    gen_journal_tmp_path = session_gen_numbered_path_dup(
+        data_path, 1, CLAW_MEMORY_SESSION_ROUND_TMP_SUFFIX);
+    if (!data_path_gen1 || !idx_path_gen1 || !tmp_path || !journal_path ||
+            !journal_tmp_path || !gen_journal_path || !gen_journal_tmp_path) {
         exists = true; /* allocation failure must not permit recreating history */
         goto cleanup;
     }
 
-    const char *paths[] = { data_path_gen1, idx_path_gen1, tmp_path };
+    const char *paths[] = { data_path_gen1, idx_path_gen1, tmp_path,
+                            journal_path, journal_tmp_path,
+                            gen_journal_path, gen_journal_tmp_path };
     for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
         struct stat st;
         if (stat(paths[i], &st) == 0) {
@@ -379,6 +409,10 @@ cleanup:
     free(data_path_gen1);
     free(idx_path_gen1);
     free(tmp_path);
+    free(journal_path);
+    free(journal_tmp_path);
+    free(gen_journal_path);
+    free(gen_journal_tmp_path);
     return exists;
 }
 
@@ -606,6 +640,8 @@ esp_err_t claw_memory_session_gen_delete_artifacts(const char *data_path,
     esp_err_t err;
     char *tmp_path = NULL;
     char *legacy_idx_path = NULL;
+    char *journal_path = NULL;
+    char *journal_tmp_path = NULL;
 
     if (!data_path || !data_path[0] || !out_deleted_any) {
         return ESP_ERR_INVALID_ARG;
@@ -669,11 +705,18 @@ esp_err_t claw_memory_session_gen_delete_artifacts(const char *data_path,
 
     tmp_path = session_gen_marker_tmp_path_dup(data_path);
     legacy_idx_path = session_gen_legacy_idx_path_dup(data_path);
-    if (!tmp_path || !legacy_idx_path) {
+    journal_path = session_gen_join_dup(data_path, CLAW_MEMORY_SESSION_ROUND_SUFFIX);
+    journal_tmp_path = session_gen_join_dup(data_path,
+                                            CLAW_MEMORY_SESSION_ROUND_TMP_SUFFIX);
+    if (!tmp_path || !legacy_idx_path || !journal_path || !journal_tmp_path) {
         result = ESP_ERR_NO_MEM;
         goto cleanup;
     }
     err = session_gen_unlink_path(tmp_path, &deleted);
+    if (err != ESP_OK) result = err;
+    err = session_gen_unlink_path(journal_path, &deleted);
+    if (err != ESP_OK) result = err;
+    err = session_gen_unlink_path(journal_tmp_path, &deleted);
     if (err != ESP_OK) result = err;
     err = session_gen_unlink_path(data_path, &deleted);
     if (err != ESP_OK) result = err;
@@ -686,6 +729,8 @@ cleanup:
     }
     free(tmp_path);
     free(legacy_idx_path);
+    free(journal_path);
+    free(journal_tmp_path);
     if (out_deleted_any) {
         *out_deleted_any = deleted;
     }

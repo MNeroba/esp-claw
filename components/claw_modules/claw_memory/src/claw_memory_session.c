@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -127,11 +128,39 @@ typedef struct {
     bool keep_tool_records;
 } claw_memory_session_turn_t;
 
+/* One fully serialized record of an append batch. `json` points either into
+ * the caller's batch (message_json) or at the owned normalized text record. */
+typedef struct {
+    claw_core_context_record_type_t type;
+    const char *json;
+    char *owned_json;
+} claw_memory_session_append_record_t;
+
+/* Write-ahead marker for one bounded tool-round append. It records the exact
+ * committed pair state and the state expected after the batch, so an
+ * interrupted append is either adopted in full or truncated back. The journal
+ * lives next to the active pair and never changes the data/index format. */
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t header_size;
+    uint32_t committed_entry_count;
+    uint32_t committed_data_size;
+    uint32_t pending_entry_count;
+    uint32_t pending_data_size;
+    uint32_t checksum;
+} __attribute__((packed)) claw_memory_session_round_journal_t;
+
 #define CLAW_MEMORY_SESSION_IDX_MAGIC 0x58444843u /* CHDX */
 #define CLAW_MEMORY_SESSION_IDX_VERSION 1
 #define CLAW_MEMORY_SESSION_COMPACT_TOOL_TURNS 1
 /* Bounded streaming copy for bytes that no index entry covers. */
 #define CLAW_MEMORY_SESSION_TAIL_COPY_CHUNK 512
+/* The core never batches more than the run-inbox capacity (4) records; leave
+ * headroom for a future multi-result round without allowing unbounded stack. */
+#define CLAW_MEMORY_SESSION_APPEND_BATCH_MAX 8
+#define CLAW_MEMORY_SESSION_ROUND_MAGIC 0x31444852u /* RHD1 */
+#define CLAW_MEMORY_SESSION_ROUND_VERSION 1
 #define CLAW_MEMORY_SESSION_SIZE_WARNING \
     "Session history is still too large after compaction. Please create a new conversation by sending \
     the command `/session new [name]`, and delete the old session by `/session delete <name>` due to limited storage space."
@@ -140,6 +169,8 @@ _Static_assert(sizeof(claw_memory_session_index_header_t) == 8,
                "session history index header size must remain fixed");
 _Static_assert(sizeof(claw_memory_session_index_entry_t) == 10,
                "session history index entry must contain only offset, length, type, and backend format");
+_Static_assert(sizeof(claw_memory_session_round_journal_t) == 28,
+               "session history round journal must remain a fixed small record");
 
 static claw_memory_pending_summary_t *claw_memory_find_pending_summary(const char *session_id)
 {
@@ -759,6 +790,178 @@ static char *session_history_blocked_path_dup(const char *data_path)
     return dup_printf("%s.blocked", data_path);
 }
 
+static esp_err_t session_history_close_file(FILE *file);
+
+static char *session_history_round_journal_path_dup(const char *data_path)
+{
+    if (!data_path || !data_path[0]) {
+        return NULL;
+    }
+    return dup_printf("%s" CLAW_MEMORY_SESSION_ROUND_SUFFIX, data_path);
+}
+
+static char *session_history_round_journal_tmp_path_dup(const char *journal_path)
+{
+    if (!journal_path || !journal_path[0]) {
+        return NULL;
+    }
+    return dup_printf("%s.tmp", journal_path);
+}
+
+static uint32_t session_history_checksum_update(uint32_t hash, const void *data, size_t size)
+{
+    const unsigned char *bytes = data;
+
+    for (size_t i = 0; i < size; i++) {
+        hash ^= bytes[i];
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+static uint32_t session_history_round_journal_checksum(
+    const claw_memory_session_round_journal_t *journal)
+{
+    return session_history_checksum_update(
+        CLAW_MEMORY_SESSION_CHECKSUM_SEED,
+        journal,
+        offsetof(claw_memory_session_round_journal_t, checksum));
+}
+
+/* Only a complete, checksummed marker is trusted. A missing file is simply an
+ * absent transaction; any unreadable or inconsistent marker fails closed. */
+static esp_err_t session_history_round_journal_read(
+    const char *path,
+    claw_memory_session_round_journal_t *out_journal,
+    bool *out_exists)
+{
+    FILE *file = NULL;
+    claw_memory_session_round_journal_t journal = {0};
+    bool complete = true;
+
+    if (!path || !out_journal || !out_exists) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out_journal, 0, sizeof(*out_journal));
+    *out_exists = false;
+
+    file = fopen(path, "rb");
+    if (!file) {
+        return errno == ENOENT ? ESP_OK : ESP_FAIL;
+    }
+    if (fread(&journal, 1, sizeof(journal), file) != sizeof(journal) ||
+            fgetc(file) != EOF) {
+        complete = false;
+    }
+    if (session_history_close_file(file) != ESP_OK) {
+        complete = false;
+    }
+    if (!complete) {
+        ESP_LOGW(TAG, "session history round journal %s is incomplete", path);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (journal.magic != CLAW_MEMORY_SESSION_ROUND_MAGIC ||
+            journal.version != CLAW_MEMORY_SESSION_ROUND_VERSION ||
+            journal.header_size != sizeof(journal) ||
+            journal.checksum != session_history_round_journal_checksum(&journal)) {
+        ESP_LOGW(TAG, "session history round journal %s is invalid", path);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (journal.pending_entry_count <= journal.committed_entry_count ||
+            journal.pending_data_size <= journal.committed_data_size ||
+            journal.pending_entry_count - journal.committed_entry_count >
+                CLAW_MEMORY_SESSION_APPEND_BATCH_MAX) {
+        ESP_LOGW(TAG, "session history round journal %s has inconsistent metadata", path);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    *out_journal = journal;
+    *out_exists = true;
+    return ESP_OK;
+}
+
+static esp_err_t session_history_round_journal_write(
+    const char *path,
+    uint32_t committed_entry_count,
+    uint32_t committed_data_size,
+    uint32_t pending_entry_count,
+    uint32_t pending_data_size)
+{
+    char *tmp_path = NULL;
+    FILE *file = NULL;
+    claw_memory_session_round_journal_t journal = {0};
+    bool ok;
+    esp_err_t err = ESP_OK;
+
+    if (!path || !path[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    tmp_path = session_history_round_journal_tmp_path_dup(path);
+    if (!tmp_path) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    journal.magic = CLAW_MEMORY_SESSION_ROUND_MAGIC;
+    journal.version = CLAW_MEMORY_SESSION_ROUND_VERSION;
+    journal.header_size = sizeof(journal);
+    journal.committed_entry_count = committed_entry_count;
+    journal.committed_data_size = committed_data_size;
+    journal.pending_entry_count = pending_entry_count;
+    journal.pending_data_size = pending_data_size;
+    journal.checksum = session_history_round_journal_checksum(&journal);
+
+    /* Stage and sync the marker first. A torn staging file is never visible
+     * under the journal name, so it can only prove that no append started. */
+    file = fopen(tmp_path, "wb");
+    if (!file) {
+        err = ESP_FAIL;
+        goto cleanup;
+    }
+    ok = fwrite(&journal, 1, sizeof(journal), file) == sizeof(journal);
+    if (ok) {
+        ok = fflush(file) == 0 && fsync(fileno(file)) == 0;
+    }
+    if (session_history_close_file(file) != ESP_OK) {
+        ok = false;
+    }
+    file = NULL;
+    if (!ok) {
+        (void)unlink(tmp_path);
+        err = ESP_FAIL;
+        goto cleanup;
+    }
+    if (rename(tmp_path, path) != 0) {
+        ESP_LOGE(TAG,
+                 "publish session history round journal %s failed: errno=%d",
+                 path,
+                 errno);
+        (void)unlink(tmp_path);
+        err = ESP_FAIL;
+        goto cleanup;
+    }
+
+cleanup:
+    if (file) {
+        (void)session_history_close_file(file);
+    }
+    free(tmp_path);
+    return err;
+}
+
+static esp_err_t session_history_round_journal_remove(const char *path)
+{
+    if (!path || !path[0]) {
+        return ESP_OK;
+    }
+    if (unlink(path) == 0 || errno == ENOENT) {
+        return ESP_OK;
+    }
+    ESP_LOGW(TAG, "remove session history round journal %s failed: errno=%d",
+             path,
+             errno);
+    return ESP_FAIL;
+}
+
 static bool session_history_path_exists(const char *path)
 {
     struct stat st = {0};
@@ -809,8 +1012,6 @@ static esp_err_t session_history_unlink_path(const char *path, bool *out_deleted
     ESP_LOGE(TAG, "delete session history artifact %s failed: errno=%d", path, errno);
     return ESP_FAIL;
 }
-
-static esp_err_t session_history_close_file(FILE *file);
 
 static esp_err_t session_history_mark_blocked(const char *data_path)
 {
@@ -938,9 +1139,11 @@ static esp_err_t session_history_entry_count_from_idx_size(size_t idx_size,
         return ESP_ERR_INVALID_STATE;
     }
     payload_size = idx_size - sizeof(claw_memory_session_index_header_t);
+    /* A torn final entry is the tail of an interrupted append. Complete
+     * entries before it are still coherent, so readers expose them instead of
+     * failing the whole session closed. Appends repair the torn tail first. */
     if ((payload_size % sizeof(claw_memory_session_index_entry_t)) != 0) {
-        ESP_LOGW(TAG, "Session history idx file has a partial entry");
-        return ESP_ERR_INVALID_STATE;
+        ESP_LOGW(TAG, "Session history idx file has a partial trailing entry; ignoring it");
     }
     *out_count = payload_size / sizeof(claw_memory_session_index_entry_t);
     return ESP_OK;
@@ -1111,6 +1314,190 @@ static esp_err_t session_history_validate_pair(const char *data_path,
     return ESP_OK;
 }
 
+static esp_err_t session_history_stream_size(FILE *file, size_t *out_size)
+{
+    struct stat st;
+
+    if (!file || !out_size) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (fstat(fileno(file), &st) != 0) {
+        ESP_LOGE(TAG, "stat open session history stream failed: errno=%d", errno);
+        return ESP_FAIL;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size < 0 ||
+            (uintmax_t)st.st_size > SIZE_MAX) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    *out_size = (size_t)st.st_size;
+    return ESP_OK;
+}
+
+/* A durable journal is only adopted when every trailing entry is one complete
+ * assistant-tool/tool-result pair whose record bounds are inside the data file.
+ * The caller then re-parses the whole pair before removing the journal. */
+static bool session_history_round_tail_complete(
+    FILE *idx_file,
+    uint32_t committed_entry_count,
+    uint32_t pending_entry_count,
+    size_t data_size)
+{
+    claw_memory_session_index_entry_t entry;
+    uint32_t count;
+    uint32_t i;
+
+    if (!idx_file || pending_entry_count <= committed_entry_count) {
+        return false;
+    }
+    count = pending_entry_count - committed_entry_count;
+    if ((count % 2) != 0) {
+        return false;
+    }
+    if (fseek(idx_file,
+              (long)(sizeof(claw_memory_session_index_header_t) +
+                     (size_t)committed_entry_count *
+                         sizeof(claw_memory_session_index_entry_t)),
+              SEEK_SET) != 0) {
+        return false;
+    }
+    for (i = 0; i < count; i++) {
+        claw_core_context_record_type_t expected =
+            (i % 2) == 0 ? CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL
+                         : CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT;
+
+        if (fread(&entry, 1, sizeof(entry), idx_file) != sizeof(entry)) {
+            return false;
+        }
+        if ((claw_core_context_record_type_t)entry.record_type != expected ||
+                entry.length == 0 ||
+                entry.offset > data_size ||
+                entry.length > data_size - entry.offset ||
+                !session_history_backend_format_valid(entry.backend_format)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Reconcile a journal left by an interrupted tool-round append. The journal is
+ * the only authority for the rollback point; without it no truncation is ever
+ * attempted here. */
+static esp_err_t session_history_round_recover(FILE *data_file,
+                                               FILE *idx_file,
+                                               const char *data_path,
+                                               const char *idx_path,
+                                               const char *journal_path)
+{
+    claw_memory_session_round_journal_t journal = {0};
+    claw_memory_session_index_t index = {0};
+    size_t data_size = 0;
+    size_t idx_size = 0;
+    size_t committed_idx_size;
+    size_t pending_idx_size;
+    uint32_t entry_count;
+    bool exists = false;
+    bool adopt = false;
+    esp_err_t err;
+
+    if (!data_file || !idx_file || !data_path || !idx_path || !journal_path) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    err = session_history_round_journal_read(journal_path, &journal, &exists);
+    if (err != ESP_OK || !exists) {
+        return err;
+    }
+    err = session_history_stream_size(data_file, &data_size);
+    if (err != ESP_OK) goto cleanup;
+    err = session_history_stream_size(idx_file, &idx_size);
+    if (err != ESP_OK) goto cleanup;
+    if (idx_size < sizeof(claw_memory_session_index_header_t) ||
+            idx_size > UINT32_MAX || data_size > UINT32_MAX) {
+        err = ESP_ERR_INVALID_SIZE;
+        goto cleanup;
+    }
+    committed_idx_size = sizeof(claw_memory_session_index_header_t) +
+                         (size_t)journal.committed_entry_count *
+                             sizeof(claw_memory_session_index_entry_t);
+    pending_idx_size = sizeof(claw_memory_session_index_header_t) +
+                       (size_t)journal.pending_entry_count *
+                           sizeof(claw_memory_session_index_entry_t);
+    if (committed_idx_size > pending_idx_size) {
+        err = ESP_ERR_INVALID_STATE;
+        goto cleanup;
+    }
+    entry_count = (uint32_t)((idx_size -
+                              sizeof(claw_memory_session_index_header_t)) /
+                             sizeof(claw_memory_session_index_entry_t));
+
+    /* Never delete a state the journal does not describe. */
+    if (entry_count < journal.committed_entry_count ||
+            data_size < journal.committed_data_size ||
+            entry_count > journal.pending_entry_count ||
+            data_size > journal.pending_data_size) {
+        ESP_LOGW(TAG,
+                 "round journal %s does not match pair state (entries=%u/%u..%u data=%u/%u..%u)",
+                 journal_path,
+                 (unsigned)entry_count,
+                 (unsigned)journal.committed_entry_count,
+                 (unsigned)journal.pending_entry_count,
+                 (unsigned)data_size,
+                 (unsigned)journal.committed_data_size,
+                 (unsigned)journal.pending_data_size);
+        err = ESP_ERR_INVALID_STATE;
+        goto cleanup;
+    }
+
+    if (entry_count == journal.pending_entry_count &&
+            data_size == journal.pending_data_size &&
+            session_history_round_tail_complete(idx_file,
+                                                journal.committed_entry_count,
+                                                journal.pending_entry_count,
+                                                data_size)) {
+        /* The whole pair must still parse before the rollback point is
+         * dropped. Otherwise a torn byte elsewhere would become permanent. */
+        err = session_history_validate_pair(data_path, idx_path, &index);
+        adopt = err == ESP_OK && index.count == journal.pending_entry_count;
+        session_history_index_free(&index);
+        if (adopt) {
+            err = session_history_round_journal_remove(journal_path);
+            if (err == ESP_OK) {
+                ESP_LOGW(TAG,
+                         "adopted completed tool round after interrupted append: %s",
+                         journal_path);
+            }
+            goto cleanup;
+        }
+        ESP_LOGW(TAG, "completed tool round did not re-validate; rolling it back");
+    }
+
+    /* Remove the index tail first: if data truncation fails afterwards the
+     * pair still validates and only unindexed bytes remain. */
+    if (fflush(idx_file) != 0 ||
+            ftruncate(fileno(idx_file), (off_t)committed_idx_size) != 0 ||
+            fsync(fileno(idx_file)) != 0) {
+        ESP_LOGE(TAG, "roll back session history idx failed: errno=%d", errno);
+        err = ESP_FAIL;
+        goto cleanup;
+    }
+    if (fflush(data_file) != 0 ||
+            ftruncate(fileno(data_file), (off_t)journal.committed_data_size) != 0 ||
+            fsync(fileno(data_file)) != 0) {
+        ESP_LOGE(TAG, "roll back session history data failed: errno=%d", errno);
+        err = ESP_FAIL;
+        goto cleanup;
+    }
+    err = session_history_round_journal_remove(journal_path);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
+    ESP_LOGW(TAG, "rolled back interrupted tool round: %s", journal_path);
+    err = ESP_OK;
+
+cleanup:
+    session_history_index_free(&index);
+    return err;
+}
+
 static esp_err_t session_history_read_record_into(FILE *file,
                                                   const claw_memory_session_index_entry_t *entry,
                                                   char *text,
@@ -1204,6 +1591,224 @@ static esp_err_t session_history_append_loaded_record(cJSON *records,
     return ESP_OK;
 }
 
+static const char *session_history_message_role(const cJSON *message)
+{
+    cJSON *role;
+
+    if (!cJSON_IsObject(message)) {
+        return NULL;
+    }
+    role = cJSON_GetObjectItem(message, "role");
+    return cJSON_IsString(role) ? role->valuestring : NULL;
+}
+
+static bool session_history_message_role_is(const cJSON *message, const char *role)
+{
+    const char *actual = session_history_message_role(message);
+
+    return actual && role && strcmp(actual, role) == 0;
+}
+
+/* Count canonical assistant tool calls: OpenAI-style tool_calls entries and
+ * Anthropic-style tool_use content blocks are both produced by the backends. */
+static int session_history_tool_call_count(const cJSON *message)
+{
+    cJSON *tool_calls;
+    cJSON *content;
+
+    if (!cJSON_IsObject(message)) {
+        return 0;
+    }
+    tool_calls = cJSON_GetObjectItem(message, "tool_calls");
+    if (cJSON_IsArray(tool_calls)) {
+        return cJSON_GetArraySize(tool_calls);
+    }
+    content = cJSON_GetObjectItem(message, "content");
+    if (cJSON_IsArray(content)) {
+        cJSON *block;
+        int count = 0;
+
+        cJSON_ArrayForEach(block, content) {
+            cJSON *type = cJSON_GetObjectItem(block, "type");
+            if (cJSON_IsString(type) && type->valuestring &&
+                    strcmp(type->valuestring, "tool_use") == 0) {
+                count++;
+            }
+        }
+        return count;
+    }
+    return 0;
+}
+
+static const char *session_history_tool_call_id_at(const cJSON *message, int index)
+{
+    cJSON *tool_calls;
+    cJSON *content;
+
+    if (!cJSON_IsObject(message) || index < 0) {
+        return NULL;
+    }
+    tool_calls = cJSON_GetObjectItem(message, "tool_calls");
+    if (cJSON_IsArray(tool_calls)) {
+        cJSON *call = cJSON_GetArrayItem(tool_calls, index);
+        cJSON *id = call ? cJSON_GetObjectItem(call, "id") : NULL;
+        return cJSON_IsString(id) ? id->valuestring : NULL;
+    }
+    content = cJSON_GetObjectItem(message, "content");
+    if (cJSON_IsArray(content)) {
+        cJSON *block;
+        int seen = 0;
+
+        cJSON_ArrayForEach(block, content) {
+            cJSON *type = cJSON_GetObjectItem(block, "type");
+            if (!cJSON_IsString(type) || !type->valuestring ||
+                    strcmp(type->valuestring, "tool_use") != 0) {
+                continue;
+            }
+            if (seen++ == index) {
+                cJSON *id = cJSON_GetObjectItem(block, "id");
+                return cJSON_IsString(id) ? id->valuestring : NULL;
+            }
+        }
+    }
+    return NULL;
+}
+
+static const char *session_history_tool_result_id(const cJSON *message)
+{
+    cJSON *id;
+
+    if (!session_history_message_role_is(message, "tool")) {
+        return NULL;
+    }
+    id = cJSON_GetObjectItem(message, "tool_call_id");
+    return cJSON_IsString(id) ? id->valuestring : NULL;
+}
+
+/* A stored tool round is complete only when the contiguous tool messages right
+ * after the assistant message answer every announced call exactly once. */
+static bool session_history_tool_round_complete(const cJSON *records,
+                                                int start,
+                                                int *out_end)
+{
+    const cJSON *assistant = cJSON_GetArrayItem(records, start);
+    int call_count = session_history_tool_call_count(assistant);
+    int item_count = cJSON_GetArraySize(records);
+    int end = start + 1;
+
+    while (end < item_count &&
+            session_history_message_role_is(cJSON_GetArrayItem(records, end), "tool")) {
+        end++;
+    }
+    if (call_count <= 0) {
+        return false;
+    }
+    for (int call = 0; call < call_count; call++) {
+        const char *call_id = session_history_tool_call_id_at(assistant, call);
+        int matches = 0;
+
+        if (!call_id || !call_id[0]) {
+            return false;
+        }
+        for (int result = start + 1; result < end; result++) {
+            const char *result_id =
+                session_history_tool_result_id(cJSON_GetArrayItem(records, result));
+            if (result_id && strcmp(call_id, result_id) == 0) {
+                matches++;
+            }
+        }
+        if (matches != 1) {
+            return false;
+        }
+    }
+    *out_end = end;
+    return true;
+}
+
+static bool session_history_tool_result_matches_call(const cJSON *assistant,
+                                                     const cJSON *result)
+{
+    const char *result_id = session_history_tool_result_id(result);
+    int call_count = session_history_tool_call_count(assistant);
+
+    if (!result_id || !result_id[0]) {
+        return false;
+    }
+    for (int call = 0; call < call_count; call++) {
+        const char *call_id = session_history_tool_call_id_at(assistant, call);
+        if (call_id && strcmp(call_id, result_id) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void session_history_remove_record_at(cJSON *records, int index)
+{
+    cJSON *item = cJSON_DetachItemFromArray(records, index);
+
+    if (item) {
+        cJSON_Delete(item);
+    }
+}
+
+/* Load-time quarantine for histories written by the previous record-by-record
+ * append (and for any crash the journal could not reconcile). A dangling
+ * assistant tool call or orphan tool result never reaches the context provider;
+ * every other record keeps its original order and JSON. */
+static esp_err_t session_history_validate_tool_rounds(cJSON *records,
+                                                      size_t *out_dropped)
+{
+    int index = 0;
+    size_t dropped = 0;
+
+    if (!records || !cJSON_IsArray(records) || !out_dropped) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    while (index < cJSON_GetArraySize(records)) {
+        cJSON *message = cJSON_GetArrayItem(records, index);
+
+        if (session_history_message_role_is(message, "tool")) {
+            /* No assistant group consumed this result. */
+            session_history_remove_record_at(records, index);
+            dropped++;
+            continue;
+        }
+        if (session_history_message_role_is(message, "assistant") &&
+                session_history_tool_call_count(message) > 0) {
+            int end = 0;
+
+            if (session_history_tool_round_complete(records, index, &end)) {
+                int removed = 0;
+
+                /* The calls are all answered; drop only orphan results that
+                 * trail the real answers instead of discarding the round. */
+                for (int result = end - 1; result > index; result--) {
+                    if (!session_history_tool_result_matches_call(
+                            message, cJSON_GetArrayItem(records, result))) {
+                        session_history_remove_record_at(records, result);
+                        dropped++;
+                        removed++;
+                    }
+                }
+                index = end - removed;
+                continue;
+            }
+            session_history_remove_record_at(records, index);
+            dropped++;
+            while (session_history_message_role_is(
+                       cJSON_GetArrayItem(records, index), "tool")) {
+                session_history_remove_record_at(records, index);
+                dropped++;
+            }
+            continue;
+        }
+        index++;
+    }
+    *out_dropped = dropped;
+    return ESP_OK;
+}
+
 static bool session_history_backend_mismatch(uint8_t record_format);
 static esp_err_t session_history_degrade_assistant_final(cJSON *record,
                                                          cJSON **out_record);
@@ -1277,6 +1882,20 @@ static esp_err_t session_history_load_indexed_json(FILE *file,
         }
     }
 
+    {
+        size_t dropped = 0;
+
+        err = session_history_validate_tool_rounds(records, &dropped);
+        if (err != ESP_OK) {
+            goto cleanup;
+        }
+        if (dropped > 0) {
+            ESP_LOGW(TAG,
+                     "quarantined %u incomplete tool record(s) while loading session history",
+                     (unsigned)dropped);
+        }
+    }
+
     json = cJSON_PrintUnformatted(records);
     if (!json) {
         err = ESP_ERR_NO_MEM;
@@ -1305,6 +1924,52 @@ static esp_err_t session_history_close_file(FILE *file)
         ESP_LOGE(TAG, "close session history failed: errno=%d", errno);
         return ESP_FAIL;
     }
+    return ESP_OK;
+}
+
+/* Drop only a torn final index entry. This is the one persistent repair an
+ * append performs before writing: without it, the next entry would be appended
+ * after non-entry bytes and the new entry would never be readable. */
+static esp_err_t session_history_repair_index_tail(FILE *idx_file)
+{
+    struct stat st;
+    size_t payload_size;
+    size_t remainder;
+    off_t repaired_size;
+
+    if (!idx_file) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (fstat(fileno(idx_file), &st) != 0) {
+        ESP_LOGE(TAG, "stat session history idx for repair failed: errno=%d", errno);
+        return ESP_FAIL;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size < 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if ((uintmax_t)st.st_size > SIZE_MAX ||
+            (size_t)st.st_size < sizeof(claw_memory_session_index_header_t)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    payload_size = (size_t)st.st_size - sizeof(claw_memory_session_index_header_t);
+    remainder = payload_size % sizeof(claw_memory_session_index_entry_t);
+    if (remainder == 0) {
+        return ESP_OK;
+    }
+
+    repaired_size = (off_t)((size_t)st.st_size - remainder);
+    if (fflush(idx_file) != 0 ||
+            ftruncate(fileno(idx_file), repaired_size) != 0 ||
+            fsync(fileno(idx_file)) != 0) {
+        ESP_LOGE(TAG, "repair session history idx tail failed: errno=%d", errno);
+        return ESP_FAIL;
+    }
+    if (fseek(idx_file, 0, SEEK_END) != 0) {
+        return ESP_FAIL;
+    }
+    ESP_LOGW(TAG,
+             "repaired session history idx: dropped %u trailing byte(s)",
+             (unsigned)remainder);
     return ESP_OK;
 }
 
@@ -1528,12 +2193,18 @@ esp_err_t claw_memory_load_session_history_json(const char *session_id, char **o
 static esp_err_t session_history_open_pair_for_append(const char *data_path,
                                                       const char *idx_path,
                                                       FILE **out_data_file,
-                                                      FILE **out_idx_file)
+                                                      FILE **out_idx_file,
+                                                      char **out_round_journal_path)
 {
     FILE *data_file = NULL;
     FILE *idx_file = NULL;
+    char *journal_path = NULL;
+    char *journal_tmp_path = NULL;
     claw_memory_session_pair_t pair = {0};
     claw_memory_session_index_t index = {0};
+    bool data_exists = false;
+    bool idx_exists = false;
+    bool created = false;
     esp_err_t err = ESP_OK;
 
     if (!data_path || !idx_path || !out_data_file || !out_idx_file) {
@@ -1541,29 +2212,51 @@ static esp_err_t session_history_open_pair_for_append(const char *data_path,
     }
     *out_data_file = NULL;
     *out_idx_file = NULL;
+    if (out_round_journal_path) {
+        *out_round_journal_path = NULL;
+    }
 
     err = claw_memory_session_pair_resolve(data_path, &pair);
     if (err != ESP_OK) {
         return err;
     }
-    err = session_history_validate_pair(pair.data_path, pair.idx_path, &index);
-    session_history_index_free(&index);
-    if (err == ESP_ERR_NOT_FOUND) {
+    err = session_history_file_info(pair.data_path, &data_exists, NULL);
+    if (err == ESP_OK) {
+        err = session_history_file_info(pair.idx_path, &idx_exists, NULL);
+    }
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
+
+    if (!data_exists && !idx_exists) {
         if (pair.generation != 0) {
             /* A marker referenced files that are no longer present. Never
              * recreate empty history over a marked session. */
             err = ESP_ERR_INVALID_STATE;
-        } else if (claw_memory_session_gen_unmarked_artifacts_exist(data_path)) {
-            /* A generation artifact without a marker proves a previous
-             * publication is not safely enumerable; fail closed. */
-            err = ESP_ERR_INVALID_STATE;
-        } else {
-            err = session_history_create_empty_pair(data_path, idx_path);
+            goto cleanup;
         }
-    }
-    if (err != ESP_OK) {
-        claw_memory_session_pair_free(&pair);
-        return err;
+        journal_path = session_history_round_journal_path_dup(pair.data_path);
+        journal_tmp_path = session_history_round_journal_tmp_path_dup(pair.data_path);
+        if (!journal_path || !journal_tmp_path) {
+            err = ESP_ERR_NO_MEM;
+            goto cleanup;
+        }
+        if (session_history_path_exists(journal_path) ||
+                session_history_path_exists(journal_tmp_path) ||
+                claw_memory_session_gen_unmarked_artifacts_exist(data_path)) {
+            /* A journal or generation artifact without its pair proves that a
+             * previous publication is not safely enumerable; fail closed. */
+            err = ESP_ERR_INVALID_STATE;
+            goto cleanup;
+        }
+        err = session_history_create_empty_pair(data_path, idx_path);
+        if (err != ESP_OK) {
+            goto cleanup;
+        }
+        created = true;
+    } else if (!data_exists || !idx_exists) {
+        err = ESP_ERR_INVALID_STATE;
+        goto cleanup;
     }
 
     /* r+b cannot silently recreate one side if an external writer removes it
@@ -1573,29 +2266,298 @@ static esp_err_t session_history_open_pair_for_append(const char *data_path,
         ESP_LOGE(TAG, "open session history %s for append failed: errno=%d",
                  pair.data_path,
                  errno);
-        claw_memory_session_pair_free(&pair);
-        return ESP_FAIL;
+        err = ESP_FAIL;
+        goto cleanup;
     }
     idx_file = fopen(pair.idx_path, "r+b");
     if (!idx_file) {
         ESP_LOGE(TAG, "open session history idx %s for append failed: errno=%d",
                  pair.idx_path,
                  errno);
-        fclose(data_file);
-        claw_memory_session_pair_free(&pair);
-        return ESP_FAIL;
+        err = ESP_FAIL;
+        goto cleanup;
+    }
+
+    /* Reconcile an interrupted round before parsing the index, then drop any
+     * torn index tail so the next entry lands on an entry boundary. */
+    if (!journal_path) {
+        journal_path = session_history_round_journal_path_dup(pair.data_path);
+        if (!journal_path) {
+            err = ESP_ERR_NO_MEM;
+            goto cleanup;
+        }
+    }
+    err = session_history_round_recover(data_file,
+                                        idx_file,
+                                        pair.data_path,
+                                        pair.idx_path,
+                                        journal_path);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
+    err = session_history_repair_index_tail(idx_file);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
+    err = session_history_validate_pair(pair.data_path, pair.idx_path, &index);
+    session_history_index_free(&index);
+    if (err != ESP_OK) {
+        goto cleanup;
     }
     if (fseek(data_file, 0, SEEK_END) != 0 || fseek(idx_file, 0, SEEK_END) != 0) {
-        fclose(data_file);
-        fclose(idx_file);
-        claw_memory_session_pair_free(&pair);
+        ESP_LOGE(TAG, "seek session history pair to EOF failed");
+        err = ESP_FAIL;
+        goto cleanup;
+    }
+
+    *out_data_file = data_file;
+    *out_idx_file = idx_file;
+    data_file = NULL;
+    idx_file = NULL;
+    if (out_round_journal_path) {
+        *out_round_journal_path = journal_path;
+        journal_path = NULL;
+    }
+
+cleanup:
+    if (data_file && fclose(data_file) != 0 && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    if (idx_file && fclose(idx_file) != 0 && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    if (err != ESP_OK && created) {
+        (void)unlink(pair.data_path);
+        (void)unlink(pair.idx_path);
+    }
+    free(journal_path);
+    free(journal_tmp_path);
+    claw_memory_session_pair_free(&pair);
+    return err;
+}
+
+static esp_err_t session_history_build_text_record_json(const char *role,
+                                                        const char *text,
+                                                        char **out_json)
+{
+    char *normalized = NULL;
+    char *record_text = NULL;
+    cJSON *record = NULL;
+    size_t normalized_size;
+    esp_err_t err = ESP_OK;
+
+    if (!role || !role[0] || !text || !out_json) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_json = NULL;
+    normalized_size = claw_memory_text_buffer_size(s_memory.max_message_chars);
+    normalized = calloc(1, normalized_size);
+    if (!normalized) {
+        err = ESP_ERR_NO_MEM;
+        goto cleanup;
+    }
+    claw_memory_normalize_session_text(text, normalized, normalized_size,
+                                       s_memory.max_message_chars);
+
+    record = cJSON_CreateObject();
+    if (!record ||
+            !cJSON_AddStringToObject(record, "role", role) ||
+            !cJSON_AddStringToObject(record, "content", normalized)) {
+        err = ESP_ERR_NO_MEM;
+        goto cleanup;
+    }
+    record_text = cJSON_PrintUnformatted(record);
+    if (!record_text) {
+        err = ESP_ERR_NO_MEM;
+        goto cleanup;
+    }
+    *out_json = record_text;
+    record_text = NULL;
+
+cleanup:
+    if (record_text) {
+        cJSON_free(record_text);
+    }
+    cJSON_Delete(record);
+    free(normalized);
+    return err;
+}
+
+/* Restore the pair to the state captured before an append. The index is
+ * truncated first: if data truncation then fails, every remaining index entry
+ * still points at bytes that were never removed, so the prior history stays
+ * readable and only unindexed tail bytes remain. */
+static esp_err_t session_history_append_rollback(FILE *data_file,
+                                                 FILE *idx_file,
+                                                 size_t committed_data_size,
+                                                 size_t committed_idx_size,
+                                                 const char *journal_path)
+{
+    if (fflush(idx_file) != 0 ||
+            ftruncate(fileno(idx_file), (off_t)committed_idx_size) != 0 ||
+            fsync(fileno(idx_file)) != 0) {
+        ESP_LOGE(TAG, "roll back session history idx failed: errno=%d", errno);
+        return ESP_FAIL;
+    }
+    if (fflush(data_file) != 0 ||
+            ftruncate(fileno(data_file), (off_t)committed_data_size) != 0 ||
+            fsync(fileno(data_file)) != 0) {
+        ESP_LOGE(TAG, "roll back session history data failed: errno=%d", errno);
+        return ESP_FAIL;
+    }
+    if (journal_path && journal_path[0] &&
+            session_history_round_journal_remove(journal_path) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+/* Append a bounded batch as one recoverable unit.
+ *
+ * With a journal (tool rounds): the marker is durable before the first data
+ * byte and is removed only after both files are flushed and synced. A failure
+ * rolls both files back; if even the rollback fails, the journal is retained so
+ * the next writer reconciles the pair instead of appending on top of it.
+ *
+ * Without a journal (user/final records): the same all-data-then-all-index
+ * ordering and rollback apply. A crash can leave unindexed tail bytes or a
+ * torn index entry, both of which readers tolerate as unreachable tail. */
+static esp_err_t session_history_append_records(
+    FILE *data_file,
+    FILE *idx_file,
+    const char *journal_path,
+    const claw_memory_session_append_record_t *records,
+    size_t record_count)
+{
+    claw_memory_session_index_entry_t entries[CLAW_MEMORY_SESSION_APPEND_BATCH_MAX];
+    size_t committed_data_size = 0;
+    size_t committed_idx_size = 0;
+    size_t pending_data_size = 0;
+    uint32_t committed_entry_count;
+    uint32_t pending_entry_count;
+    long data_end;
+    long idx_end;
+    bool journaled = journal_path && journal_path[0];
+    size_t i;
+    esp_err_t err = ESP_OK;
+
+    if (!data_file || !idx_file || !records ||
+            record_count == 0 ||
+            record_count > CLAW_MEMORY_SESSION_APPEND_BATCH_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    for (i = 0; i < record_count; i++) {
+        size_t length;
+
+        if (!records[i].json || !records[i].json[0] ||
+                !session_history_record_type_valid((uint8_t)records[i].type)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        length = strlen(records[i].json) + 1;
+        if (length > UINT32_MAX ||
+                pending_data_size > UINT32_MAX - length) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+        pending_data_size += length;
+    }
+    if (fseek(data_file, 0, SEEK_END) != 0 ||
+            fseek(idx_file, 0, SEEK_END) != 0) {
+        ESP_LOGE(TAG, "seek session history EOF failed");
+        return ESP_FAIL;
+    }
+    data_end = ftell(data_file);
+    idx_end = ftell(idx_file);
+    if (data_end < 0 || idx_end < 0) {
+        return ESP_FAIL;
+    }
+    if ((size_t)idx_end < sizeof(claw_memory_session_index_header_t) ||
+            ((size_t)idx_end - sizeof(claw_memory_session_index_header_t)) %
+                    sizeof(claw_memory_session_index_entry_t) != 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    committed_data_size = (size_t)data_end;
+    committed_idx_size = (size_t)idx_end;
+    committed_entry_count = (uint32_t)(
+        (committed_idx_size - sizeof(claw_memory_session_index_header_t)) /
+        sizeof(claw_memory_session_index_entry_t));
+    if (record_count > UINT32_MAX - committed_entry_count) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    pending_entry_count = committed_entry_count + (uint32_t)record_count;
+    if (pending_data_size > UINT32_MAX - committed_data_size) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    if (journaled &&
+            session_history_round_journal_write(
+                journal_path,
+                committed_entry_count,
+                (uint32_t)committed_data_size,
+                pending_entry_count,
+                (uint32_t)(committed_data_size + pending_data_size)) != ESP_OK) {
         return ESP_FAIL;
     }
 
-    claw_memory_session_pair_free(&pair);
-    *out_data_file = data_file;
-    *out_idx_file = idx_file;
+    for (i = 0; i < record_count; i++) {
+        err = claw_memory_write_session_raw_record(data_file,
+                                                   records[i].json,
+                                                   &entries[i].offset,
+                                                   &entries[i].length);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG,
+                     "write session history record %u failed: %s",
+                     (unsigned)i,
+                     esp_err_to_name(err));
+            goto rollback;
+        }
+        entries[i].record_type = (uint8_t)records[i].type;
+        entries[i].backend_format = (uint8_t)s_memory.backend_format;
+    }
+
+    /* All data must be durable before any index entry can expose it. */
+    if (fflush(data_file) != 0 || fsync(fileno(data_file)) != 0) {
+        ESP_LOGE(TAG, "flush session history data failed: errno=%d", errno);
+        err = ESP_FAIL;
+        goto rollback;
+    }
+    if (fwrite(entries,
+               sizeof(entries[0]),
+               record_count,
+               idx_file) != record_count) {
+        ESP_LOGE(TAG, "write session history idx entries failed");
+        err = ESP_FAIL;
+        goto rollback;
+    }
+    if (fflush(idx_file) != 0 || fsync(fileno(idx_file)) != 0) {
+        ESP_LOGE(TAG, "flush session history idx failed: errno=%d", errno);
+        err = ESP_FAIL;
+        goto rollback;
+    }
+
+    if (journaled &&
+            session_history_round_journal_remove(journal_path) != ESP_OK) {
+        /* The records are durable and complete. Keep the journal so the next
+         * writer adopts them instead of rolling them back or appending on top. */
+        ESP_LOGW(TAG,
+                 "round journal removal failed after commit; next open will adopt: %s",
+                 journal_path);
+    }
     return ESP_OK;
+
+rollback:
+    if (session_history_append_rollback(data_file,
+                                        idx_file,
+                                        committed_data_size,
+                                        committed_idx_size,
+                                        journaled ? journal_path : NULL) != ESP_OK) {
+        /* Ambiguous persistent state: never claim success, never expose a
+         * dangling round. The journal (when present) keeps prior history
+         * recoverable and blocks further appends until reconciliation. */
+        ESP_LOGE(TAG,
+                 "session history append rollback failed; state requires recovery");
+        return ESP_ERR_INVALID_STATE;
+    }
+    return err;
 }
 
 static esp_err_t session_history_append_indexed_record(FILE *data_file,
@@ -1605,14 +2567,8 @@ static esp_err_t session_history_append_indexed_record(FILE *data_file,
                                                        const char *role,
                                                        const char *text)
 {
-    cJSON *record = NULL;
-    char *normalized = NULL;
-    char *record_text = NULL;
-    claw_memory_session_index_entry_t entry = {0};
-    uint32_t offset = 0;
-    uint32_t length = 0;
-    size_t max_chars = s_memory.max_message_chars;
-    size_t normalized_size;
+    claw_memory_session_append_record_t record = {0};
+    char *owned_json = NULL;
     esp_err_t err;
 
     if (!data_file || !idx_file ||
@@ -1620,63 +2576,20 @@ static esp_err_t session_history_append_indexed_record(FILE *data_file,
             !session_history_record_type_valid((uint8_t)record_type)) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (fseek(data_file, 0, SEEK_END) != 0) {
-        ESP_LOGE(TAG, "seek session history EOF failed");
-        return ESP_FAIL;
-    }
-
     if (!json_text || !json_text[0]) {
-        normalized_size = claw_memory_text_buffer_size(max_chars);
-        normalized = calloc(1, normalized_size);
-        if (!normalized) {
-            return ESP_ERR_NO_MEM;
+        err = session_history_build_text_record_json(role, text, &owned_json);
+        if (err != ESP_OK) {
+            return err;
         }
-        claw_memory_normalize_session_text(text, normalized, normalized_size, max_chars);
-
-        record = cJSON_CreateObject();
-        if (!record ||
-                !cJSON_AddStringToObject(record, "role", role) ||
-                !cJSON_AddStringToObject(record, "content", normalized)) {
-            err = ESP_ERR_NO_MEM;
-            goto cleanup;
-        }
-        record_text = cJSON_PrintUnformatted(record);
-        if (!record_text) {
-            err = ESP_ERR_NO_MEM;
-            goto cleanup;
-        }
-        json_text = record_text;
+        json_text = owned_json;
     }
 
-    err = claw_memory_write_session_raw_record(data_file,
-                                               json_text,
-                                               &offset,
-                                               &length);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG,
-                 "write session history %s record failed: %s",
-                 role ? role : "raw",
-                 esp_err_to_name(err));
-        goto cleanup;
+    record.type = record_type;
+    record.json = json_text;
+    err = session_history_append_records(data_file, idx_file, NULL, &record, 1);
+    if (owned_json) {
+        cJSON_free(owned_json);
     }
-
-    entry.offset = offset;
-    entry.length = length;
-    entry.record_type = (uint8_t)record_type;
-    entry.backend_format = (uint8_t)s_memory.backend_format;
-    if (fwrite(&entry, 1, sizeof(entry), idx_file) != sizeof(entry)) {
-        ESP_LOGE(TAG, "write session history idx entry failed");
-        err = ESP_FAIL;
-        goto cleanup;
-    }
-    err = ESP_OK;
-
-cleanup:
-    if (record_text) {
-        cJSON_free(record_text);
-    }
-    cJSON_Delete(record);
-    free(normalized);
     return err;
 }
 
@@ -1843,17 +2756,6 @@ static void session_history_publish_size_warning(const claw_core_request_t *requ
                  session_id ? session_id : "(null)",
                  esp_err_to_name(err));
     }
-}
-
-static uint32_t session_history_checksum_update(uint32_t hash, const void *data, size_t size)
-{
-    const unsigned char *bytes = data;
-
-    for (size_t i = 0; i < size; i++) {
-        hash ^= bytes[i];
-        hash *= 16777619u;
-    }
-    return hash;
 }
 
 /* Build a complete new immutable generation. The active pair is only read
@@ -2345,15 +3247,101 @@ static const char *claw_memory_session_record_text_role(claw_core_context_record
     }
 }
 
+static void session_history_free_prepared_records(
+    claw_memory_session_append_record_t *records,
+    size_t record_count)
+{
+    size_t i;
+
+    if (!records) {
+        return;
+    }
+    for (i = 0; i < record_count; i++) {
+        if (records[i].owned_json) {
+            cJSON_free(records[i].owned_json);
+        }
+    }
+    free(records);
+}
+
+/* Serialize every text record before the append touches the filesystem. An
+ * allocation failure must leave the pair byte-identical, and a partial batch
+ * must never be followed by a failure that depends on record index. */
+static esp_err_t session_history_prepare_batch(
+    const claw_core_context_persist_batch_t *batch,
+    claw_memory_session_append_record_t **out_records)
+{
+    claw_memory_session_append_record_t *records = NULL;
+    esp_err_t err = ESP_OK;
+    size_t i;
+
+    if (!batch || !out_records) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_records = NULL;
+    if (batch->record_count > CLAW_MEMORY_SESSION_APPEND_BATCH_MAX) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    records = calloc(batch->record_count, sizeof(*records));
+    if (!records) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    for (i = 0; i < batch->record_count; i++) {
+        const claw_core_context_record_t *source = &batch->records[i];
+
+        records[i].type = source->type;
+        if (source->message_json && source->message_json[0]) {
+            records[i].json = source->message_json;
+            continue;
+        }
+        const char *role = claw_memory_session_record_text_role(source->type);
+        if (!role || !source->text || !source->text[0]) {
+            err = ESP_ERR_INVALID_ARG;
+            goto fail;
+        }
+        err = session_history_build_text_record_json(role,
+                                                     source->text,
+                                                     &records[i].owned_json);
+        if (err != ESP_OK) {
+            goto fail;
+        }
+        records[i].json = records[i].owned_json;
+    }
+
+    *out_records = records;
+    return ESP_OK;
+
+fail:
+    session_history_free_prepared_records(records, batch->record_count);
+    return err;
+}
+
+static bool session_history_batch_has_tool_records(
+    const claw_core_context_persist_batch_t *batch)
+{
+    size_t i;
+
+    for (i = 0; i < batch->record_count; i++) {
+        if (batch->records[i].type == CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL ||
+                batch->records[i].type == CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static esp_err_t persist_context_unlocked(const claw_core_context_persist_batch_t *batch,
                                                void *user_ctx)
 {
+    claw_memory_session_append_record_t *prepared = NULL;
     char *data_path = NULL;
     char *idx_path = NULL;
+    char *journal_path = NULL;
     FILE *data_file = NULL;
     FILE *idx_file = NULL;
+    bool journaled;
     esp_err_t err = ESP_OK;
-    size_t i;
 
     (void)user_ctx;
 
@@ -2367,16 +3355,22 @@ static esp_err_t persist_context_unlocked(const claw_core_context_persist_batch_
     if (session_history_session_blocked(batch->session_id)) {
         return ESP_ERR_INVALID_STATE;
     }
+    err = session_history_prepare_batch(batch, &prepared);
+    if (err != ESP_OK) {
+        return err;
+    }
+    journaled = session_history_batch_has_tool_records(batch);
 
     data_path = claw_memory_session_path_dup(batch->session_id);
     if (!data_path) {
         ESP_LOGE(TAG, "allocate session history path failed");
-        return ESP_ERR_NO_MEM;
+        err = ESP_ERR_NO_MEM;
+        goto cleanup;
     }
     idx_path = session_history_idx_path_dup(data_path);
     if (!idx_path) {
-        free(data_path);
-        return ESP_ERR_NO_MEM;
+        err = ESP_ERR_NO_MEM;
+        goto cleanup;
     }
     if (ensure_parent_dir(data_path) != ESP_OK) {
         err = ESP_FAIL;
@@ -2386,33 +3380,17 @@ static esp_err_t persist_context_unlocked(const claw_core_context_persist_batch_
     err = session_history_open_pair_for_append(data_path,
                                                idx_path,
                                                &data_file,
-                                               &idx_file);
+                                               &idx_file,
+                                               &journal_path);
     if (err != ESP_OK) {
         goto cleanup;
     }
 
-    for (i = 0; i < batch->record_count; i++) {
-        const char *role = NULL;
-        const char *text = NULL;
-
-        if (!batch->records[i].message_json || !batch->records[i].message_json[0]) {
-            role = claw_memory_session_record_text_role(batch->records[i].type);
-            text = batch->records[i].text;
-            if (!role || !text || !text[0]) {
-                err = ESP_ERR_INVALID_ARG;
-                break;
-            }
-        }
-        err = session_history_append_indexed_record(data_file,
-                                                    idx_file,
-                                                    batch->records[i].type,
-                                                    batch->records[i].message_json,
-                                                    role,
-                                                    text);
-        if (err != ESP_OK) {
-            break;
-        }
-    }
+    err = session_history_append_records(data_file,
+                                         idx_file,
+                                         journaled ? journal_path : NULL,
+                                         prepared,
+                                         batch->record_count);
 
 cleanup:
     if (data_file && session_history_close_file(data_file) != ESP_OK && err == ESP_OK) {
@@ -2424,8 +3402,10 @@ cleanup:
     if (err == ESP_OK && batch->turn_completed) {
         err = session_history_compact_if_needed(batch->session_id, batch->request, data_path);
     }
+    session_history_free_prepared_records(prepared, batch ? batch->record_count : 0);
     free(data_path);
     free(idx_path);
+    free(journal_path);
     return err;
 }
 
