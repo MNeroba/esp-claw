@@ -6,9 +6,9 @@ Keep this file practical. Prefer short rules, exact paths, and runnable checks o
 
 ## Scope
 
-- All end-user documentation lives under `docs/`.
-- English and Simplified Chinese docs must stay aligned in structure and meaning.
-- Treat `docs/src/content/docs/zh-cn/` as the source layout to inspect first, then mirror equivalent updates in `docs/src/content/docs/en/`.
+- The documentation site currently uses English content under `docs/src/content/docs/en/`.
+- Maintain the existing English/Russian README pair and Web/Telegram interface strings. Keep corresponding meaning, keys and format placeholders aligned.
+- Do not recreate removed locale directories or integrations. Adding another documentation locale requires an explicit owner decision.
 
 ## Documentation Trigger Rules
 
@@ -42,18 +42,14 @@ Before editing docs, search both code and docs to find the current source of tru
 
 - If a task adds or removes any `lua_module_*` or `lua_driver_*` component, update:
   - `docs/src/content/docs/en/reference-cap/lua-modules.mdx`
-  - `docs/src/content/docs/zh-cn/reference-cap/lua-modules.mdx`
 - Do not create a new standalone docs page for most `lua_module_*` or `lua_driver_*` additions unless the user explicitly asks for one.
 - Keep the built-in module lists complete and synchronized with the codebase.
 
 ## Multilingual Alignment Rules
 
-- Every doc change in one language must be mirrored in the other supported languages.
-- File structure, headings, list shape, tables, admonitions, and code block placement must stay aligned across languages.
-- Line alignment is mandatory:
-  - If one language has a blank line, the corresponding line in the other language must also be blank.
-  - If one language has text on a line, the corresponding line in the other language must also have text.
-- When editing paired files, make small mirrored edits instead of rewriting only one language, because large asymmetric rewrites usually break line alignment.
+- Keep equivalent README.md / README.ru.md statements aligned in meaning; keep Web/Telegram EN/RU keys and placeholders consistent.
+- For existing paired site content, preserve matching structure and line alignment; the current site has only the English source locale. Do not manufacture a second site locale to satisfy a checker.
+- When editing paired files, prefer small equivalent changes and verify the actual supported language set.
 
 ## Writing Style
 
@@ -70,8 +66,8 @@ Before editing docs, search both code and docs to find the current source of tru
 1. Identify the code change and its user-visible impact.
 2. Search `docs/` for existing references to the affected feature.
 3. Update the best existing page in `en/`.
-4. Mirror the same change in `zh-cn/` while preserving line-by-line alignment.
-5. If the change adds a `lua_module_*` or `lua_driver_*`, update `reference-cap/lua-modules.mdx` in both languages.
+4. Mirror relevant user-facing changes in the existing EN/RU README or interface strings; mirror site changes only into actually supported paired site locales.
+5. If the change adds a `lua_module_*` or `lua_driver_*`, update the existing English `reference-cap/lua-modules.mdx`.
 6. If the change adds a Capability, decide whether it is representative enough to deserve a dedicated page; otherwise update overview/reference docs only.
 7. Run the required validation commands.
 8. If build or alignment checks fail, fix the docs instead of weakening the checks.
@@ -86,4 +82,4 @@ pnpm run check:doc-lines
 pnpm run build
 ```
 
-`check:doc-lines` is required whenever multilingual docs change. `build` is required to catch MDX, frontmatter, link, and component usage problems.
+`check:doc-lines` checks the existing site language directories; with only English content it does not verify README or UI translation parity. Use the existing interface contract checks for that. `build` is required to catch MDX, frontmatter, link, and component usage problems.

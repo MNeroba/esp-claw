@@ -27,6 +27,7 @@ inference uses your configured external API. This community fork of
 > browser checks; validation on the physical board is still pending. See the
 > [review and device test plan](docs/development/2026-12-09-preflash-review.md)
 > before installing. Historical device measurements do not certify this build.
+> The [10 December audit](docs/development/repository-audit-2026-12-10.md) identifies open release blockers; the current source is not approved for a new stable release.
 
 ## What you can do
 
@@ -256,8 +257,9 @@ keeps this reproducible.
 ### Current boundaries
 
 - LLM requests are non-streaming; the configured provider must be reachable.
-- Automatic incremental conversation summarization is not implemented. Existing
-  manual context controls should not be confused with an automatic summarizer.
+- Incremental conversation summaries are implemented in Smart mode with optional
+  auto-compaction and verified checkpoints. The isolated codec tests pass; full
+  worker/device behavior and remaining limitations are tracked in the [audit](docs/development/repository-audit-2026-12-10.md). Manual/Off disable the background worker, not existing history.
 - Session retention defaults to never. Automatic cleanup depends on the running
   Telegram gateway and a valid clock; pinned and otherwise protected sessions
   are excluded.

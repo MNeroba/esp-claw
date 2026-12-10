@@ -1,87 +1,171 @@
-# TODO
+# TODO — ESP-Claw
 
-## Текущая сборка форка
+Актуализация: 10.12.2026, по результатам A1–A4. Цель: стабильная и безопасная прошивка ESP32-S3 N16R8, а не расширение функциональности до устранения рисков.
 
-- [x] Добавить профиль ESP32-S3 N16R8: 16 MB Flash и 8 MB Octal PSRAM @ 80 MHz.
-- [x] Оставить Telegram единственным мессенджером в интерфейсе, настройках и HTTP API.
-- [x] Сделать Telegram Bot Token и числовой Admin User ID обязательными для запуска канала.
-- [x] Разрешать обработку и ответы только администратору в личном чате; сообщения групп и других пользователей игнорировать.
-- [x] Оставить провайдеры OpenCode Go, OpenRouter и OpenAI Compatible API.
-- [x] Загружать списки моделей OpenCode Go и OpenRouter через API; для OpenRouter учитывать доступ аккаунта по ключу, дать искать и выбирать модель в мастере и настройках LLM.
-- [x] Удалить китайскую локаль, китайскую пользовательскую документацию, китайские строки и пресеты провайдеров; оставить английский и русский в интерфейсе.
-- [x] Собрать прошивку для ESP32-S3 N16R8 и проверить сборку интерфейса.
+**Текущее решение: NO-GO для нового стабильного релиза.** 41 ID (2 P0 / 22 P1 / 17 P2), из них 40 конкретных дефектов/ограничений контрактов и 1 отдельный integration gate (MCP-04). Все находки открыты; ни одна не считается исправленной в рамках документационного аудита. H/host-reproduced не означает PASS исправления.
 
-## Следующая версия
+- [Полный аудит, source references и критерии приёмки](docs/development/repository-audit-2026-12-10.md)
+- [Единая validation matrix](docs/development/repository-audit-2026-12-10.md#unified-finding-and-validation-matrix)
+- [Все 63 исходные задачи и сверка статусов](docs/development/repository-audit-2026-12-10.md#original-todo-reconciliation--63-items)
+- [Оценка готовности и release gates](docs/development/repository-audit-2026-12-10.md#final-readiness-assessment)
+- [Исходный TODO до переработки](https://github.com/MNeroba/esp-claw/blob/7f16fd0d5d375870b636ee34f1b5994e1a7385c7/TODO.md) — 47 `[x]`, 16 `[ ]`.
 
-- [x] Удалить WeChat, QQ и Feishu из исходников, Kconfig, настроек и зависимостей.
-- [x] Добавить Lua BLE-сканирование и события присутствия для Router/Schedule Tasks.
-- [x] Добавить WEB-вход администратора с первичной настройкой и паролем в NVS.
-- [x] Описать изменения форка и лицензию в корневом README; удалить устаревший CLAUDE.md.
-- [ ] Проверить русские переводы в оставшейся пользовательской документации.
+Старый TODO не удалён из истории: каждая исходная задача получила стабильный LEG-001…063, исходный текст, новый статус, ссылки на активные задачи/gates и пояснение доказательств в отчёте. Сверка: IMPLEMENTED 30, PARTIAL 13, DONE 5, TODO 3, BLOCKED 12. Это статусы исходных требований, а не число новых дефектов. Реализованные функции повторно не добавляются в очередь.
 
-## Оптимизация памяти: первый пакет
+### Статусы и уровни проверки
 
-- [x] Выделять буферы Web Chat receipts по фактической длине, сохранив 16 записей, предел 8192 байта и повторную отправку после удаления вложений.
-- [x] Убрать дополнительную копию Base64 в `infer_media()` и копию результата автоматизации; освобождать использованный контекст и Telegram-буферы раньше.
-- [x] Рассчитывать размер результата Top-8 Memory по существующему размеру фактов, без изменения отбора, лимитов и пользовательских файлов.
-- [ ] На ESP32-S3 N16R8 сравнить минимальный heap, крупнейший свободный блок и время обработки при Web Chat, Telegram-фото, автоматизациях и нескольких tool rounds. Проверить отмену и ошибки выделения; аппаратная проверка этого пакета ещё не выполнена.
+- **DONE** — реализовано и проверено в явно указанном scope; не переносить результат на другие сборки.
+- **IMPLEMENTED** — исходники/историческое подтверждение есть, необходимая текущая регрессия не выполнена.
+- **PARTIAL** — часть требований выполнена, есть открытый дефект либо незакрытая часть.
+- **TODO** — требуемое исправление/функция не реализованы.
+- **BLOCKED** — конкретное ограничение в последнем столбце/зависимостях.
+- **OBSOLETE** — задача потеряла актуальность; не использовать для сокрытия незавершённых требований.
 
-## Оптимизация XIP без изменения режима работы памяти
+Уровень приёмки: S — source/contract review; H — host test, включая fault injection/ASan/UBSan где применимо; I — integration/mock/реальный SDK по контракту; B — штатный build/артефакты и browser checks где применимо; D — физическая плата. Это требуемые уровни закрытия, не уже полученные результаты. Полные доказательства S/H/A/G находятся в матрице аудита.
 
-- [x] Перевести внутренние ключи локализации Telegram на числовые ID и прямой поиск; сохранить все 994 строки RU/EN и форматные параметры побайтно.
-- [x] Исключить недоступный экранный runtime из сборок без встроенного LCD, сохранив модули `lvgl`/`display`, их константы и работающие `display.color`/`display.load_font`. Не менять реализацию для плат с дисплеем, Image/JPEG/Vision и настройки XIP.
-- [x] Добавить проверяемый отчёт ELF/MAP по страницам XIP, возвращаемому rodata gap и геометрическому бюджету PSRAM; явно отделить расчёт от измеренного free/minimum/largest heap.
-- [x] Сравнить `-Og` и `-Os` на одинаковой конфигурации: board-only Debug 2 745 568 B, board-only Size 2 513 840 B; включить `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` в defaults и исправить warning format-truncation. Minimum heap/largest block на финальной прошивке измерены; длинный контекст, изображения и Telegram отдельно не перепроверялись.
+### Правила релиза и реализации
 
-## Оптимизация памяти: профиль платы и временные буферы
+Два P0 обязательны. Все P1 для сохраняемых и заявленных функций закрыть до стабильного релиза либо отдельно согласовать документированное ограничение scope; не отключать существующие функции молча. MCP-04 относится к phase 2 и действительному SDK: не выдавать его за доказанный SDK-дефект; phase 2 не заявлять готовой. P2 закрывать по зависимостям и риску, не откладывая обязательные для P0/P1 регрессии. VAL-01/02 и относящиеся к scope HW gates обязательны перед sign-off. Live restore и migration имеют отдельные gates; не требуется реализовывать новые функции ради релиза исправлений.
 
-- [x] Закрепить для N16R8 профиль без внешних устройств: отключить Lua-обёртки периферийных шин, внешние сенсоры, audio/camera/IR/LCD/LVGL; сохранить встроенный WS2812, существующий button binding, BLE/Wi-Fi, программные модули, Image/JPEG и обработку входящих изображений LLM.
-- [x] Убрать повторное копирование локальных JSON-деревьев контекста и схем инструментов; освобождать значительный запас HTTP response buffer до разбора ответа, сохраняя исходный ответ при отказе уменьшения буфера.
-- [x] Выделять Markdown-экспорт Telegram по фактическому размеру и освобождать временные буферы `/help` до отправки; сохранить вывод RU/EN и прежние ограничения.
-- [x] Не пересоздавать существующую историю при OOM, ошибке чтения, разбора или индекса; проверять порядок и непересечение записей. Создавать новую пару файлов только при отсутствии обоих, с exclusive creation.
-- [x] Выделять один scratch buffer для физической compaction до изменения файлов и проверять перемещаемые записи до первой записи. Проверить ошибки выделения и сохранность истории на host fixtures; транзакционную защиту от сбоя питания не заявлять.
-- [ ] На ESP32-S3 N16R8 проверить новый профиль, LED/BLE, Telegram/Web Chat изображения, несколько tool rounds, экспорт и сохранение истории. Профиль, LED/BLE modules, heap и сохранность DATA проверены; изображения, tool rounds, экспорт и physical compaction ещё не проверялись.
+`main` — единственная рабочая ветка. Ровно одна задача/небольшой связный пакет на коммит; перед коммитом проверить актуальный HEAD, diff, tests и scope. Не форматировать DATA, не сбрасывать NVS, не удалять истории/Skills/настройки; не изменять XIP, Flash layout, GPIO38, BLE/Wi-Fi, провайдеры, RU/EN и существующую архитектуру без согласования. Не менять модель OpenCode Go, не добавлять STT и постоянные workers без обоснования. Измерять ресурсный эффект на сопоставимых сборках, не выводить runtime heap из ELF. Аппаратные тесты только отдельно согласованные и на disposable DATA с verified backup.
 
-## Web UI 2.2 и следующие задачи
+## 1. Release blockers
 
-- [x] Уточнить диагностику Flash: NVS entries, активный/неактивный OTA, версии и проверенный размер образов, read-only SYSTEM, зарезервированные разделы и полезная ёмкость FATFS. Локальные проверки логики сборщика и представления прошли.
-- [ ] Перед следующей прошивкой пересобрать frontend штатными `pnpm typecheck` и `pnpm build`: в коммите диагностики Flash исходники обновлены, канонический gzip оставлен прежним, ручной подмены bundle нет. Выполнить `node tools/visual-check/storage-contract.mjs`, полную сборку ESP-IDF и реальную проверку обоих OTA-слотов, NVS, SYSTEM и DATA на RU/EN. Измерить задержку однократной проверки резервного образа и убедиться, что во время обычного polling повторного сканирования нет.
+Первый набор критических задач (11 ID). Остальные P1 в тематических разделах также обязательны для релизного scope по правилам выше. Очерёдность ниже учитывает зависимости; UI-01 намеренно последний UI-пакет.
 
-- [x] Web UI 2.2.1: общая ширина страниц и отступы, согласованная ширина Chat, полноширинные редакторы Memory, компактные поля, контраст подписей и адаптивные таблицы/диалоги. Убрать двойное открытие файла и нативные подсказки свернутой навигации. Проверены 90 сценариев геометрии на макетах Chromium и дополнительные проверки подсказок, истории и меню.
-- [x] Выполнить штатные `pnpm typecheck`, `pnpm build` и `review-ui.mjs`: 129/129 проверок, все 13 маршрутов RU/EN, 320/390/768/1280/1920 px, expanded/compact sidebar, login и setup wizard. Обнаружено расхождение встроенного gzip с исходниками; пересобрать bundle и проверить на фактической Web UI плате.
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| STO-01 | TODO | P0 | Восстанавливаемая публикация файлов без потери прежней версии | Fault injection: disconnect, ENOSPC, write/close/sync/rename; после перезапуска доступна проверенная старая или новая версия, включая copy/move/upload и boot recovery. | Общий writer primitive; STO-03; реальный FATFS | H+I+D |
+| STO-02 | TODO | P0 | Согласованные поколения history/index при physical compaction | Сбой в каждой точке публикации: согласованная пара, исходная история сохранена; OOM не начинает разрушительную запись. | STO-01; MEM-01/02 | H+I+D |
+| CORE-01 | TODO | P1 | Отмена запрещает последующий dispatch инструментов | Отмена между LLM и tool 1 и во время tool 1: tool 2 не вызывается, уже совершённый эффект не теряется. | CORE-03/02 | H+I |
+| CORE-02 | TODO | P1 | Повтор только при доказанно безопасном исходе | Mock failure после эффекта и до dispatch; не повторять выполненное/unknown; подтвердить bounded deadline и идемпотентность. | CORE-01/03; AUTO-01/05 | H+I |
+| CORE-03 | TODO | P1 | Корректный outcome и persistence после side effects | Инъекции cJSON/OOM/ошибок записи после dispatch; нет ложного completion/persisted и повторного действия. | STO-01/02; CORE-01/02 | H+I |
+| CORE-06 | TODO | P1 | Сохранение владения core при timeout остановки | Close/delete/start/retry с mock timeout: handle сохраняется, второй core не создаётся до подтверждённой остановки. | CORE-04/07; CORE-01 | H+I+D |
+| AUTO-03 | TODO | P1 | Единая deny-by-default политика полномочий и подтверждений | Матрица зарегистрированных capabilities, разрешённых действий, прямого/делегированного вызова и legacy admin; запрет при отсутствии policy/identity. | SEC-01/02; AUTO-06; CORE-02 | H+I |
+| AUTO-04 | TODO | P1 | Безопасный lifetime ID в ответе update | Регрессия реального execute_update с ASan/UBSan, валидные success/error JSON и максимальный ID; нет UAF. | Независимая малая правка | H |
+| SEC-03 | TODO | P1 | Восстанавливаемая согласованная публикация конфигурации | Ошибка на каждом NVS key/commit и restart: прежняя/новая целостная конфигурация либо явный recovery state; секреты сохранены. | SEC-02; UI-04; без reset NVS | H+I+D |
+| PERF-01 | TODO | P1 | Детерминированный профиль и partition selection | Fresh/reused sdkconfig, stale 8MB filename, LF/CRLF, generated sdkconfig.h и partition binary согласованы с N16R8; mismatch блокирует упаковку. | VAL-02; до release-quality build | H+B |
+| UI-01 | TODO | P1 | Актуальный штатный embedded bundle | После остальных UI-изменений: typecheck/build, декодированный gzip совпадает с результатом сборки и фактически включён в firmware; browser regression. | UI-02…05; UI-03/BKP-01; VAL-02 | B+I+D |
 
-- [x] Повторно проверить шесть коммитов от 09.12.2026 после 08:00 по Риге; исправить выбор модулей со старыми ID, OOM-очистку Chat JSON и строки модели, повторить host/browser/build проверки и подготовить EN/RU README с процедурой обновления без записи DATA.
-- [ ] Выполнить [последовательность аппаратных проверок после review](docs/development/2026-12-09-preflash-review.md#device-test-sequence): сохранность настроек/файлов, UI, текст/изображения, Telegram-сессии и действия, история/экспорт, автоматизация, LED/BLE, Wi-Fi recovery и показатели памяти. Плату в рамках review не прошивали.
-- [x] Сгруппировать навигацию Agent / Device / Settings, перенести часовой пояс в System, а параметры изображений — в AI Models. Сохранить прежние ссылки и черновики настроек.
-- [x] Объединить Capability Groups и Lua Modules в Developer. В Memory показывать действующие настройки контекста и зависимость очистки сессий от Telegram gateway.
-- [ ] На ESP32-S3 N16R8 проверить новую сборку, сохранение настроек и их применение после перезапуска, Web Chat Vision и обработку Telegram-фото. Использовать отдельную тестовую сессию.
-- [x] Интегрировать `memory-2.2-context-safety` в `main`, сохранив Web Chat Vision и последующие исправления. Проверены границы истории, успешность завершённого turn, блокировки памяти, LLM/Vision host-тесты и сборка N16R8; проверки на плате остаются отдельной задачей.
-- [x] Сохранить историю обеих линий разработки в `main` и закрепить её как единственную поддерживаемую ветку; дополнительные ветки и PR не создавать.
-- [x] Memory 2.2, бюджет запроса: активировать существующий `context_target_tokens`, проверять расчётный общий контекст/ответ до HTTP, учитывать инструменты и резерв Vision, ограничивать output без удаления сообщений; RU/EN настройки. Host ASan/UBSan + cJSON пройдены. [Описание](docs/development/context-budget.md).
-- [x] Memory 2.2, исходники: адаптивное окно полных turn, инкрементальные LLM summaries, два SHA-256 checkpoint-слота, fallback и повторная проверка покрытия, RU/EN настройки. Изолированные host-тесты checkpoint пройдены. [Описание](docs/development/session-summary.md).
-- [ ] Memory 2.2: штатная сборка UI/ESP-IDF, полные регрессии worker, проверка фактического summary, cancellation и нагрузки на N16R8.
-- [x] Backup & Restore, этап 1: `tools/data_backup.py` — полный/выборочный экспорт DATA на компьютер, manifest + SHA-256, повторное чтение, проверка и восстановление в новый локальный каталог. 17 host-тестов. [Инструкция](docs/development/data-backup.md).
-- [x] Backup & Restore, этап 2a: `tools/data_restore.py` — проверяемый offline-план восстановления целых корней поверх полной текущей копии, список добавлений/замен/удалений, оценка места с учётом кластеров и каталогов, подтверждение ID плана и повторная проверка восстановленного локального дерева. 16 host-тестов. [Инструкция](docs/development/data-backup.md).
-- [ ] Backup & Restore, этап 2b: интеграция в Storage & Files, режим обслуживания с блокировкой всех DATA writers, интеграция проверенного offline-плана в процедуру восстановления устройства, проверка фактического места, безопасная staging/commit/recovery и reload. Проверить на отдельной тестовой DATA; NVS отдельно и только с явным согласованием. Не использовать обычный upload для live restore.
-- [x] Storage Safety: выделять буфер HTTP upload до открытия существующего файла с `wb`; host OOM regression пройден. Это не транзакционный upload/restore.
-- [x] Storage inventory: read-only отчёт по корням DATA и inbox из проверенной резервной копии, без эвристической классификации файлов и удаления.
-- [ ] Storage Lifecycle: durable ownership и active/queued/history/retry references, независимая от Telegram очистка только подтверждённых временных файлов, preview/save, TTL и защита при OOM/сбое питания. Старые и повреждённые записи не удалять по имени.
-- [x] Automation Integration, первый этап: встроенный `scheduled_task` направляет новые обычные задачи в `automation_draft` с подтверждением; legacy Scheduler сохранён. Исправить жизненный цикл JSON, коллизии draft ID, владельца отмены/подтверждения и пути draft-файлов. Фокусные host-регрессии пройдены.
-- [ ] Собрать ESP-IDF и проверить создание/подтверждение/отмену draft из Telegram и Web Chat, отсутствие дублирования legacy расписаний, выполнение и delivery history. Проверить приоритет bundled skill над старыми копиями без перезаписи пользовательских Skills. Для миграции существующих расписаний нужен dry-run и отдельное подтверждение.
-- [ ] Knowledge Base: загрузка документов и извлечение текста в браузере.
-- [x] RGB Status Indicator, исходники: Settings → System, OFF по умолчанию, ручной RGB, автоматическая палитра и яркость. Один новый совместимый NVS-ключ; существующий Status sampler, общий реестр GPIO38, без дополнительной задачи. Host-проверки C и TS codec пройдены. [Описание](docs/development/status-indicator.md).
-- [ ] RGB Status Indicator: штатно пересобрать frontend и прошивку; проверить сохранение, физический LED, короткие/длинные стадии, Wi-Fi recovery, конфликт Lua, OFF и освобождение GPIO. Аппаратной проверки пока нет.
-- [x] MCP Management, этап 1: boot-time allowlist origin/endpoint/tool, list-only и default deny, строгий JSON, ограничение discovery, bypass HTTP reuse, запрет auto-redirect, RU/EN настройки. Host-проверки C/cJSON пройдены. [Описание](docs/development/mcp-management.md).
-- [ ] MCP Management, этап 2: полная сборка, проверка HTTP/TLS/mDNS реального SDK и сохранения прав, отдельный UI connection test; credential storage и поддерживаемая аутентификация только после проверки SDK. Не добавлять неподтверждённые транспорты.
-- [ ] Голосовые сообщения через ту же модель OpenCode Go: дождаться объявленной поддержки audio у `deepseek-v4.1-flash`, затем проверить контракт передачи файла. На 09.12.2026 каталог Go объявляет только text и image; отдельный транскрибатор не добавлять.
-- [ ] OpenCode Go Usage Manager (последний приоритет).
+## 2. Reliability & Security
 
-## Надёжность диалогов Telegram
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| CORE-04 | TODO | P2 | Ограниченный response deadline и корректная доставка по ID | Параллельные receivers, отсутствующий ID, full queue, OOM, zero poll; чужой ответ не потерян, ожидание укладывается в deadline. | CORE-06/07 | H+I |
+| CORE-05 | TODO | P2 | Различение complete и partial ответа для автоматизаций | Incomplete text/tool fixtures: полезный partial явно отмечен, автоматизация не объявлена success, baseline не обновлён. | CORE-03; LLM-01; AUTO-01 | H+I |
+| CORE-07 | TODO | P2 | Полное освобождение очередей и pending list при destroy | Mock owned request/response items, drain OOM, partial init, повторный close/create; всё освобождено ровно один раз после quiescence. | CORE-04/06 | H+I+D |
+| LLM-01 | TODO | P2 | Единый контракт завершённого Vision-результата | Для всех трёх backends final/partial/empty/tool-bearing/cancelled fixtures; неполный ответ не возвращается как успешное наблюдение. | CORE-05; PERF-02 | H+I |
+| SEC-01 | TODO | P2 | Строгий bounded JSON до мутации | Проверить весь документ, root/type, trailing bytes, duplicate keys; невалидный запрос не вызывает запись/queued action. | SEC-02; MCP-03; CORE input | H+I |
+| SEC-02 | TODO | P1 | Единая field validation API и runtime | Тип/размер/домен, UTF-8 границы, Admin ID, mixed valid/invalid; атомарный отказ без сохранения некорректных значений. | SEC-01/03; UI-05 | H+I+D |
+| SEC-04 | TODO | P2 | Fail-closed представление секретов | Синтетические короткие/длинные/пустые значения, error/capacity paths; нет раскрытия в UI/диагностике/логах/metadata; clear и keep различимы. | SEC-02; сохранить credentials | H+I |
+| SEC-05 | TODO | P2 | WebSocket lease привязан к действительной авторизации | Logout/expiry, queued notifications, reconnect и FD reuse; отзыв сессии прекращает доступ/подписку. | SEC-01; SDK WebSocket | H+I |
 
-- [x] Закреплять сессию до очереди и скачивания вложений; проверять принадлежность сессии чату и её публичный ID, включая удаление и повторное создание alias.
-- [x] Добавлять ограниченную UTF-8 цитату для текстового Reply, сохраняя полный новый текст и текущую сессию.
-- [x] Привязать Retry/Continue к сохранённому сообщению и сессии; убрать 511-байтовое усечение Retry, закреплять подтверждение за исходным запросом.
-- [x] Исправить разбор существующих `cfm:<token>` подтверждений и защитить Stop от устаревших кнопок и повторного использования run id после перезагрузки.
-- [x] Добавить `/resend` без вызова LLM и инструментов; различать повтор вычисления и повтор доставки.
-- [x] Проверять `ok` в JSON-ответах Bot API, ограничить повтор явным 429 с коротким `retry_after`, не повторять неоднозначные сетевые ошибки.
-- [ ] На ESP32-S3 N16R8 проверить новый Telegram-пакет: смену сессии во время скачивания, Reply, Retry/Continue/Stop, `/resend`, разрыв Wi-Fi и восстановление связи. Замерить minimum heap, largest free block и длительность обработки; использовать отчёт XIP текущей сборки. Рост reservation на 128 КиБ и сокращение суммарного бюджета на 70 064 байта относятся к промежуточному коммиту `c9aa25a`, до оптимизации XIP. Аппаратная проверка не выполнена.
+## 3. Storage & Backup
+
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| STO-03 | TODO | P1 | Durable ownership и защищённая идентичность вложений | Queued/active/history/retry и same-path replacement: исходные байты либо явный конфликт. Preview/save/TTL только positively owned временных файлов; unknown не удалять. | STO-01; writer inventory; LEG-047 | H+I+D |
+| STO-04 | TODO | P1 | Recoverable Router rule publication | Fault injection при rename/close/reboot; старые или новые проверенные правила и корректный reload без потери пользовательских правил. | STO-01 | H+I+D |
+| BKP-01 | TODO | P1 | Полный или явно ошибочный Web TAR export | 51+ файлов, глубина >3, empty dirs, Unicode/long names, collisions, pagination, short/failed download; нет ложного success. | BKP-02; UI-03 | H+B+I |
+| BKP-02 | TODO | P1 | Отличать readdir error от EOF | Внедрить ошибки перечисления и stat; экспорт не объявляет неполный inventory полным, корректно сообщает invalid entries. | STO-01; реальные FATFS/VFS | H+I+D |
+
+Дополнительные задачи и gates (не входят в 41 ID находок):
+
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| RESTORE-01 | BLOCKED | P1 | Live restore stage 2b и согласованная snapshot/maintenance процедура | BKP-G1: доказанный fence всех writers и открытых handles; G2: фактическая FATFS capacity и staging/rollback peak; G3: schema/dependencies/target, verified plan, recovery/reload. Disposable DATA; backup/explicit approval; не обычный upload. | STO-01…04; BKP-01/02; CORE-04/06/07; SEC-03; exhaustive writer inventory, SDK/board. LEG-044. | H+I+B+D |
+
+## 4. Memory & Context
+
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| MEM-01 | TODO | P2 | Предсказуемый hash ceiling и retention contract | Префикс ниже/на/выше 512 KiB, последовательные полные turns, oversized/incomplete history; измерить lock/read budget; raw history сохранена. | STO-02; MEM-02; MEM-V01 | H+I+D |
+| MEM-02 | TODO | P2 | Fallback на другой проверенный checkpoint при slot-local I/O error | Ошибки обоих порядков слотов и shared history; валидный слот сохранён, shared corruption fail-closed. | STO-01/02; MEM-01 | H+I+D |
+
+Дополнительные задачи и gates (не входят в 41 ID находок):
+
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| MEM-V01 | BLOCKED | P1 | Полный lifecycle Memory 2.2 и modes | Full host worker/history/memory merge, successful/failed turns, cancellation, preemption, stale generation, long history, UI settings и нагрузка; все режимы по согласованному контракту. | MEM-01/02; STO-02; MODE-01; VAL-01/02; HW-03. Нет полной среды/платы. | H+I+B+D |
+| MODE-01 | BLOCKED | P2 | Явно определить отличие Manual и Off | Владелец подтверждает semantics (manual tools, injection, summaries, history); затем truth table всех режимов; без удаления памяти и скрытых LLM requests. | Требуется решение владельца; LEG-040/041; MEM-V01 | S+H+I |
+
+## 5. Automation & Integrations
+
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| AUTO-01 | TODO | P1 | Durable acceptance расписания до advance/counter | Saturate queue, once/misfire/run now, errors и restart в каждой границе; каждая accepted occurrence имеет устойчивый ID и terminal/unknown outcome. | STO-01; CORE-02/03 | H+I+D |
+| AUTO-02 | TODO | P1 | Согласованное durable состояние definition/instruction/scheduler | Fault injection CRUD/enable/pause/resume/delete, revision conflicts, reconciliation сохраняет counters и legacy entries. | STO-01; AUTO-01 | H+I+D |
+| AUTO-05 | TODO | P1 | Однозначная доставка и раздельный execution/delivery outcome | Explicit rejection, ambiguous send, successful send + save failure/reboot; не повторять unknown, пропущенная on_change доставка видна. | STO-01; CORE-02/03; AUTO-01 | H+I |
+| AUTO-06 | TODO | P2 | Полный bounded preview и точное подтверждение draft | Длинная инструкция до 16 KiB, destination/schedule/tools/limits, UTF-8, expired/owner mismatch/discard failure; approval связан с точным draft. | AUTO-03; MIG-01 | H+I |
+| MCP-01 | TODO | P1 | Не выдавать incomplete/invalid response за success | Mock envelope и настоящий SDK: отсутствующие/неполные result/error поля дают явный статус. | MCP-04 для SDK validation | H+I |
+| MCP-02 | TODO | P2 | Явный статус clipping/pagination | Границы UTF-8, long result/list, truncated/page markers; не терять completeness. | MCP-01; MCP-04 | H+I |
+| MCP-03 | TODO | P2 | Единый strict discovery contract | Некорректные типы, пути и дополнительные поля; default-deny policy сохранена. | SEC-01; MCP-04 | H+I |
+| MCP-04 | BLOCKED | P1 | Подтвердить реальные SDK/TLS/mDNS и auth до phase 2 | Зафиксировать версию SDK, supported transport/auth, cert/hostname/redirect и bounded ownership/deadline. Отдельный connection test; credentials только после подтверждения SDK. | BLOCKED: resolved SDK/target отсутствуют; отдельная phase 2 | I+B+D |
+
+Дополнительные задачи и gates (не входят в 41 ID находок):
+
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| MIG-01 | BLOCKED | P2 | Legacy migration и приоритет bundled scheduled_task | Read-only inventory/dry-run, проверенная копия, exact mapping, owner approval, disabled staged migration, rollback; не менять пользовательские Skills и неподдержанные legacy schedules; подтвердить отсутствие двойного выполнения. | AUTO-01/02/03/06; STO-01; RESTORE-01 writer-fence contract (не требуется UI restore); LEG-049; нет live DATA/approval. | H+I+D |
+
+## 6. Web UI / UX
+
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| UI-02 | TODO | P1 | Подтверждать новый boot lifetime перед restart success | Mock старый boot HTTP 200, late restart, timeout, auth expiry; success только после нового boot_id и свежего usable status. | SEC-03; UI-04 | H+B+I+D |
+| UI-03 | TODO | P1 | Идентичность URL и имени файла во всех файловых операциях | Пробелы, Unicode, percent/fragment, missing file и encoded length; read/edit/save и archive round trip совпадают. | STO-03; BKP-01 | H+B+I |
+| UI-04 | TODO | P2 | Bounded polling/mutations и unknown outcome | Delayed/hung requests, success без ack; busy flags освобождены, state перечитан, автоматического replay нет. | SEC-03; UI-02 | H+B+I |
+| UI-05 | TODO | P2 | Нормализация legacy boolean representations | true/false/1/0/missing; UI показывает effective value и unrelated save не включает extra LLM calls. | SEC-02; MEM-V01 | H+B+I |
+
+Дополнительные задачи и gates (не входят в 41 ID находок):
+
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| DOC-01 | TODO | P2 | Проверить оставшуюся пользовательскую документацию и RU/EN описания | Список проверенных файлов, исправлены несоответствия, EN docs site не получает удалённые локали; RU/EN README и интерфейс согласованы; docs build PASS. | LEG-007/013; UI-01; VAL-02 | S+B |
+
+## 7. Performance & Hardware
+
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| PERF-02 | TODO | P2 | Учитывать реальный объём сериализации и одновременно живые allocations | All backends, escaped keys/depth, Vision, multiple tool rounds, OOM; измерить реальные peak heap/PSRAM и largest block, сохранить limits. | CORE-03; LLM-01; VAL-01 | H+B+D |
+| RGB-03 | TODO | P1 | Безопасная boot fallback необязательного RGB setting | Invalid/missing NVS field/read failure не блокирует boot; предыдущие settings сохраняются. | SEC-02/03; RGB-01/02 | H+I+D |
+| RGB-01 | TODO | P2 | Восстановление драйвера при persistent RMT refresh error | Injected driver errors и recovery на GPIO38; сохраняется корректное владение и bounded retry. | RGB-02; HW-01 | H+I+D |
+| RGB-02 | TODO | P2 | Корректное освобождение driver/lease при cleanup error | Fault injection driver/registry release; ownership сохраняется до подтверждённого cleanup; Lua/OFF переходы на плате. | RGB-01; HW-01 | H+I+D |
+
+## 8. Future Features
+
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| KB-01 | TODO | P3 | Knowledge Base: загрузка документов и извлечение текста в браузере | Поддерживаемые форматы и лимиты согласованы; извлечение/ошибки/отмена, preview и безопасное сохранение; измерить browser/firmware impact. | После reliability/storage gates; LEG-050; без новой постоянной задачи. | H+B+I |
+| AUDIO-01 | BLOCKED | P3 | Голос через ту же модель OpenCode Go | Подтверждённый официальный catalog/API contract audio у выбранной deepseek-v4.1-flash, bounded mock и target file test; без отдельного STT/model switch. Исторический каталог 09.12.2026 сообщал text/image; текущий API в A4 не запрашивался. | Внешняя поддержка audio не подтверждена; LEG-055. | I+D |
+| USAGE-01 | TODO | P3 | OpenCode Go Usage Manager (последний приоритет) | После подтверждения API/units/quota согласовать scope, проверяемые счётчики и обработку missing usage; без дополнительных запросов без обоснования. | После остальных работ; LEG-056. | H+B+I |
+
+## 9. Hardware Validation
+
+| ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
+| --- | --- | --- | --- | --- | --- | --- |
+| VAL-01 | BLOCKED | P1 | Полный native/host regression matrix и backend mock integration | Все применимые существующие suites и новые fault-injection tests PASS; зафиксировать SHA, dependencies, sanitizer results. Никаких simulated PASS вместо выполненных тестов. | Все исправления; checkout/managed SDK отсутствуют; LEG-032/037/041/049/053/057…062. | H+I |
+| VAL-02 | BLOCKED | P1 | Воспроизводимые frontend/docs/firmware builds и browser regression | Lockfile, exact board, sdkconfig.h и partition table, pnpm typecheck/build, 13 маршрутов RU/EN (320/390/768/1280/1920), auth/setup/drafts, contract scripts, docs checks/build, idf.py build/size, ELF/map/gzip hashes и SYSTEM/DATA geometry. | PERF-01; UI-01…05; DOC-01; LEG-008/029/031/032/036/041/052/054. Нет pnpm/ESP-IDF/checkout. | B+I |
+| HW-01 | BLOCKED | P1 | Boot, конфигурация, Flash, UI, GPIO38/BLE/Wi-Fi | Cold boot и 2 restart, settings и DATA hashes, active/inactive OTA/NVS/SYSTEM/usable DATA на RU/EN, отсутствие повторного скана inactive OTA при polling, GPIO38/RMT ownership/OFF, BLE presence, Wi-Fi reconnect; no unexpected reset. | VAL-02; SEC-03; RGB-01…03; LEG-027/029/033/036/052; плата и согласование отсутствуют. | D |
+| HW-02 | BLOCKED | P1 | Web Chat, Telegram, провайдеры и media на целевой плате | Отдельная session, 128/256/512 KiB valid images, multiple rounds, Reply/Retry/Continue/Stop/Resend и смена сессии при download, stale callback rejected, delivery/reconnect и экспорт; без повторного side effect; размеры, latency и heap min/largest. | VAL-01/02; CORE-01…07; LLM-01; STO-03; SEC-01/02; LEG-017/027/033/036/057…063. | I+D |
+| HW-03 | BLOCKED | P1 | Нагрузка, Memory, Automation, FATFS и долгий прогон | Изолированные fixtures: scheduler/drafts/confirm/cancel/delivery/misfire, Memory modes/worker/compaction, queue/locks, storage-full/power failure только disposable DATA; после workload освобождены leases/tasks, сохранены данные, замер heap/min/largest, DMA, HWM, fragmentation, latency, no unexpected reset. | VAL-01/02; STO/CORE/AUTO/MEM/PERF gates; LEG-017/027/033/041/049. Платы нет. | I+D |
+
+## Очерёдность исправлений
+
+Начать со STO-01. Это порядок выполнения, а не разрешение на большой рефакторинг. Связанные задачи имеют общие контракты и регрессии; не трактовать двусторонние ссылки как циклическую блокировку. Каждая правка проходит собственную проверку и отдельный коммит.
+
+| Пакет | Порядок | Граница |
+| --- | --- | --- |
+| 1 | STO-01 → STO-02 | Общий recoverable writer primitive, затем согласованные поколения истории. Не удалять старые DATA и не менять разметку. |
+| 2 | PERF-01 | Исправить build-helper и проверить generated partition contract до первого release-quality build. Не менять геометрию. |
+| 3 | CORE-01 → CORE-03 → CORE-02 | Сначала остановка нового dispatch, затем честный outcome/persistence, затем безопасная retry eligibility. |
+| 4 | CORE-04 → CORE-06 → CORE-07 | Согласованный контракт response/deadline и cooperative close/drain; отдельные коммиты, общий regression. |
+| 5 | AUTO-04 → SEC-01 → SEC-02 → AUTO-03 → SEC-03 → SEC-04 → SEC-05 | UAF, валидаторы, transitive policy и конфигурация; сохранить права администратора и настройки. |
+| 6 | LLM-01 → CORE-05 → AUTO-01 → AUTO-02 → AUTO-05 | Complete/partial/unknown outcomes и durable acceptance/delivery без слепого replay. |
+| 7 | STO-04 → STO-03 → BKP-02 → UI-03 → BKP-01 | Общий writer/attachment contract, затем корректный export. До proof ownership TTL не включать. |
+| 8 | MEM-02 → MEM-01 → PERF-02 | Checkpoint fallback/retention, физический memory estimator и worker validation; MODE-01 только после согласования semantics. |
+| 9 | RGB-03 → RGB-01 → RGB-02 → MCP-01 → MCP-02 → MCP-03 → AUTO-06 | Optional-setting fallback, driver lifecycle, scoped MCP phase 1, exact draft preview. SDK validation остаётся gate MCP-04. |
+| 10 | UI-04 → UI-02 → UI-05 → DOC-01 → UI-01 | После всех UI-изменений штатно пересобрать gzip, затем VAL-01/02 и HW-01…03. |
+| Отдельно | RESTORE-01; MIG-01; MCP-04 | Не начинать live restore, migration или MCP phase 2 до закрытия соответствующих gates. Затем future features KB-01/AUDIO-01/USAGE-01. |
+
+После исправления всех release gates — полный validation matrix и решение владельца по тесту на плате. Аудит завершён в доступном объёме; код не готов к стабильному релизу.

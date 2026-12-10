@@ -1,6 +1,6 @@
 # Automations — implementation progress
 
-Status: stages A–E implemented and verified on the device (2026-12-08).
+Historical record: stages A–E were implemented and exercised on the device on 2026-12-08. These measurements and corrective-pass results describe their original builds, not the current firmware. The [10 December independent audit](repository-audit-2026-12-10.md) identifies remaining lifecycle, policy and persistence defects; the [current TODO](../../TODO.md) supersedes this historical backlog.
 
 ## Stage A — Automation Manager
 
@@ -33,7 +33,7 @@ Status: stages A–E implemented and verified on the device (2026-12-08).
   detection, deduplication key, baseline preserved on failure.
 - Result persisted before delivery; delivery failures become `delivery_failed`.
 - Read-only capability authorizer for autonomous runs; capability-task deny list.
-- Storage guard on creation and low-storage boot repair.
+- Storage guard on creation and historical low-storage boot repair (automatic repair/format removed in the later corrective audit; do not restore it).
 
 ## Stage E — Documentation and checks
 
@@ -77,13 +77,11 @@ replace, explicit state-directory creation.
 * UI bundle: 184 322 B gzip (673 257 B uncompressed).
 * Worker stack: 16 KiB in PSRAM; one task, one queue, no per-task tasks.
 
-## Remaining work
+## Original remaining work — superseded by later corrective passes
 
-- Enforce `max_output_tokens` per request.
-- Implement `misfire: run_once` recovery.
-- Use `retries` for explicitly transient, safe operations.
-- Per-task tool allowlists with explicit user permission.
-- Optional timezone database for arbitrary zones.
+- Per-request `max_output_tokens`, transient Agent retries and per-task tool-list enforcement were implemented in the later passes below. Remaining outcome/policy defects are CORE-02/05 and AUTO-03, not missing mechanisms.
+- `misfire: run_once` recovery code exists; the historical device catch-up test remained unsuccessful. AUTO-01/02 cover the remaining durable acceptance/recovery contract.
+- Optional timezone database remains a future consideration, not a current release requirement; no change to the existing POSIX TZ contract is requested.
 
 ## Corrective audit (a0753454)
 

@@ -1,5 +1,7 @@
 # Autonomous Tasks and Automations
 
+**Current status (10 December 2026):** the manager, draft flow, per-request limits, retries, tool-list policy and journal/reconciliation mechanisms are implemented. They are not fully validated on the current firmware. See the [independent audit](repository-audit-2026-12-10.md#automation-integration--implemented--partial-validation) and [prioritized TODO](../../TODO.md). Historical device checks below belong to their stated revisions; release gates AUTO-01…06 and CORE/Storage/Security remain open.
+
 The Automation Manager turns the existing scheduler into a small autonomous-task
 system. It does **not** replace the scheduler or the event router:
 
@@ -38,15 +40,14 @@ the scheduler component avoids a new component and an extra dependency cycle.
 | `limits` | `timeout_ms`, `token_budget`, `max_output_tokens`, `max_tool_calls`, `max_iterations`, `retries` |
 | `misfire` | `skip` (default) or `run_once` |
 | `compare` | deterministic monitoring: `path`, `op` (`gt/lt/ge/le/eq/ne`), `threshold` |
-| `tools` | reserved allowlist metadata (not yet enforced per task) |
+| `tools` | exclusive per-task tool list when present; runtime authorizer rechecks it, but policy/caller coverage is incomplete (AUTO-03) |
 | `revision` | optimistic concurrency for updates |
 
 Defaults: timeout 300 s, token budget 16 384, retries 0, one concurrent run,
 notification policy `always` for reminders and `on_change` is recommended for
 monitoring.
 
-Secrets are never stored in a definition. Telegram uses the configured admin chat;
-the Web UI only shows the destination, never a token.
+Do not put secrets in instructions, definitions or tool inputs. Telegram uses the configured admin chat; the normal Web UI shows the destination rather than the bot token. The settings/diagnostic confidentiality contracts are covered separately in the security audit.
 
 ## Storage layout (DATA/automations)
 
@@ -56,6 +57,7 @@ instructions/<id>.txt       instruction, max 16 KiB
 state/<id>.json             last successful baseline (hash, summary, dedup key, data)
 history/<id>/<exec>.json    execution records, newest first by mtime
 drafts/<id>.json            natural-language drafts awaiting confirmation
+txn/<id>.json               definition/instruction/scheduler transaction journal
 ```
 
 Writes use a journaled replace: the complete new content is flushed to
@@ -63,8 +65,7 @@ Writes use a journaled replace: the complete new content is flushed to
 place, and `.bak` is removed. On boot the store scans `defs/`, `instructions/`,
 `state/`, `drafts/` and per-task history directories and restores a valid `.bak`
 when the main file is missing, discards an unpublished `.new`, and removes stale
-`.used` draft claims. A crash therefore leaves either the old or the complete new
-content, never a truncated definition.
+`.used` draft claims. This is a recovery mechanism, not a verified power-loss atomicity guarantee. Multi-file definition/scheduler state and individual write/error boundaries still require STO-01, AUTO-01 and AUTO-02 acceptance tests.
 
 History is bounded to **20 executions per automation** and **512 KiB total**; the
 oldest files are removed first. Instructions and results are never all loaded at
@@ -93,10 +94,7 @@ supports the reference (Europe/Riga/EET) region; other zones must be configured 
 the device settings.
 
 **Misfire**: the scheduler skips missed runs (default) and increments
-`missed_count`. No mass catch-up is performed. `run_once` is stored in the
-definition and exposed by the API, but the current scheduler tick already advances
-past the missed slot; automatic one-shot recovery is not implemented yet. This is a
-documented limitation rather than a silent behavior change.
+`missed_count`. No mass catch-up is intended. `run_once` has implemented recovery and interval catch-up paths, but the historical on-device catch-up test did not succeed. It remains experimental; durable occurrence acceptance, reboot behavior and duplicate protection require AUTO-01/02 validation.
 
 ## Execution lifecycle
 
@@ -114,15 +112,12 @@ queued -> running -> success | no_changes | failed | timeout | cancelled |
 * Before submitting an Agent Core request the worker waits up to 30 s while
   interactive sessions or queued interactive requests exist, giving user traffic
   priority.
-* A successful scheduler publication is **not** a successful execution: the worker
-  waits for the Agent Core response (or capability return) and records the real
-  outcome.
+* A successful scheduler publication is **not** durable acceptance or successful execution: the worker attempts to wait for the Agent Core response (or capability return). The publication/queue, partial-result and persistence contracts remain open (AUTO-01, CORE-03/05).
 * Timeout cancels the request and drains the response; cancellation
   (`POST /api/automations/action` with `cancel`) cancels only that request.
 * At boot, execution records left in `running`/`queued` are rewritten to
   `interrupted`; they are never re-run automatically.
-* The worker uses a 16 KiB stack allocated in PSRAM. No task is created per
-  automation.
+* The worker uses a 16 KiB stack with PSRAM preference and an internal-memory fallback; no task is created per automation. Verify actual stack placement and high-water marks on N16R8.
 
 ### Limits
 
@@ -130,39 +125,31 @@ queued -> running -> success | no_changes | failed | timeout | cancelled |
 | --- | --- |
 | `timeout_ms` | enforced by the response wait; cancels the request |
 | `token_budget` | enforced in the Agent Core loop between LLM rounds; exceeding it fails the run |
-| `max_output_tokens` | stored and exposed; the LLM transport currently inherits the global `max_tokens`, so it is not yet applied per request |
-| `max_tool_calls`, `max_iterations` | checked after the run; exceeding them marks it failed |
-| `retries` | stored; automatic retries are intentionally not performed for side-effect operations |
+| `max_output_tokens` | applied as a per-request output cap, further constrained by configured model/output and remaining estimated context/token budget |
+| `max_tool_calls`, `max_iterations` | enforced in the Agent Loop before the next dispatch/round; cumulative accounting and error/cancel handling require regression validation |
+| `retries` | implemented for classified transient Agent failures under a shared deadline and budget; capability tasks are not automatically rerun by that path. The current Agent retry guard does not prove that earlier tools had no effects (CORE-02). |
 
 ## Results, notifications and deduplication
 
-The execution result is persisted **before** delivery. A Telegram failure changes
-the state to `delivery_failed` and never reruns the agent.
+The manager attempts to persist the execution result with delivery pending before delivery, and suppresses delivery if that save fails. Execution and delivery have separate statuses. Delivery retry does not intentionally rerun the agent, but ambiguous send failures and final publication/recovery remain unsafe to replay (AUTO-05).
 
 * Reminder: the instruction itself is the result (no LLM, no tokens).
 * Capability/monitoring: the capability output is the result. Monitoring uses
   `compare` when configured, otherwise a normalized FNV-1a hash of the result.
 * Agent task: the final text is the result. If the model returns a JSON object with
   `summary`, `changed`, `should_notify`, `deduplication_key` and `data`, those
-  fields drive the policy; otherwise the text is the summary.
+  fields drive the policy; otherwise the text is the summary, and unstructured agent output is treated as no change for on_change.
 
 Notification policy: `always`, `on_change` (hash/compare changed), `on_error`
 (only failures), `never`. The previous successful baseline is only replaced on
-success; failures keep the last good baseline. A repeated `deduplication_key`
-suppresses `on_change` delivery. The baseline contains only the hash, summary,
+execution success; execution failures keep the last good baseline. Delivery may fail independently while the observation baseline advances (AUTO-05). A repeated `deduplication_key` suppresses `on_change` delivery. The baseline contains only the hash, summary,
 dedup key and optional structured data — never the whole execution history.
 
 ## Security
 
-Autonomous Agent runs are restricted by a capability authorizer: when the request
-channel is `automation`, only read-only capabilities are allowed
-(`web_search`, `memory_list`, `get_system_info`, `time_now`, `inspect_image`).
-Side-effect capabilities are denied at execution time, not only in the prompt.
-Deterministic capability tasks are validated at creation time and reject
-side-effect namespaces (`system`, `files_*`, `memory_store/forget`, `scheduler_*`,
-`router_*`, `lua_*`, `skill_*`, `app_*`, `mcp_*`, `wifi_*`, `config*`,
-`automation_*`). Credentials and system configuration are therefore out of reach
-for an automation by default. An explicit per-task allowlist model is future work.
+Autonomous Agent runs use a runtime capability authorizer and deterministic capability tasks have an explicit allowlist. An explicit per-automation tool list is exclusive when present; otherwise the default safe list applies. Direct administrative automation capabilities are not LLM-callable.
+
+These mechanisms are implemented but do not establish transitive authorization for every capability or delegated Lua path. AUTO-03 requires a typed deny-by-default policy, trusted caller provenance and fail-closed behavior for missing automation identity/policy. Preserve explicit owner/admin administration; do not claim that a prompt or tool-list metadata alone is an authorization boundary.
 
 ## Web API
 
@@ -227,16 +214,14 @@ their owner, expire after 15 minutes, are limited to 8, and are claimed with an
 atomic rename before creation, so repeated or concurrent confirmation cannot
 create two tasks. `automation_create`, `automation_update`, `automation_delete`,
 `automation_run_now`, `automation_cancel` and `automation_confirm` are **not**
-LLM-callable; an agent cannot activate or modify a task without a user action.
-The confirmation card shows the actual instruction, schedule, destination, policy,
-timeout and token budget.
+directly LLM-callable. The intended flow requires user confirmation; delegated paths must still satisfy AUTO-03. The Web card shows structured draft fields; the Telegram preview is bounded and may omit material details for long instructions (AUTO-06).
 
 ## Resource usage and storage recovery
 
-* One worker task, 16 KiB stack in PSRAM, one mutex and one binary semaphore.
+* One worker task, 16 KiB stack with PSRAM preference, one mutex and one binary semaphore.
 * Queue 8; history 20 per task / 512 KiB; instruction 16 KiB; API body 24 KiB.
 * Definitions and history are streamed from DATA; large results are truncated in
-  the history record (2 KiB) and never kept in RAM.
+  the history record (2 KiB); transient response and JSON allocations still require peak-memory measurement.
 * Writes happen only on state transitions (queued/running/final) and baseline
   changes; no progress is written to flash.
 * Creation checks DATA free space and fails with a clear error below 8 KiB.
@@ -263,9 +248,9 @@ At runtime the manager:
 Residual FATFS directory entries with invalid names (from an older crash) are
 left untouched and only logged/skipped; they are not a reason to format.
 
-## Verification
+## Historical verification
 
-Device (ESP32-S3 N16R8, `ota_1`):
+Device (ESP32-S3 N16R8, `ota_1`), previous build; not a current release sign-off:
 
 * `idf.py build` passes; firmware ≈3.26 MB (38% of the OTA slot free).
 * Boot: `claw_automation: started`, `46 commands`, `9 router rules`.
@@ -313,7 +298,7 @@ Device (ESP32-S3 N16R8, `ota_1`):
   `format_if_mount_failed` is `false`.
 * Draft confirmation now copies the instruction before deleting the JSON root
   (use-after-free fixed), checks owner/TTL, and claims the draft atomically.
-* Journaled writes with boot recovery replaced remove+rename.
+* Journaled writes with boot recovery replaced remove+rename in the reviewed manager store; this historical change is not a proof of global writer safety.
 * Create/update hold the manager lock across revision check, definition write and
   scheduler sync; a sync failure rolls the definition/instruction back and returns
   an error.
@@ -328,16 +313,13 @@ Device (ESP32-S3 N16R8, `ota_1`):
   `max_tool_calls` before executing a round's tools; the remaining token budget is
   passed as the per-request output cap, and missing provider usage is estimated
   conservatively.
-* Deterministic tasks use an explicit read-only allowlist; autonomous Agent runs
-  use the safe list plus the task's explicit `tools` list, with hard denial of
-  scheduler/router/files/automation/Lua/app/MCP/system namespaces.
+* Deterministic tasks use an explicit read-only allowlist; autonomous Agent runs use the configured safe policy and per-task tool selection. The intended hard-denial coverage is incomplete (AUTO-03); the later exclusive-list rule below supersedes any additive interpretation.
 * Delivery status is independent from execution status; `notified` is true only
   after a successful delivery; delivery is retried twice without rerunning the
   agent.
 * Threshold monitoring notifies only when the crossing state changes; state files
   cap `last_result` at 512 B and structured data at 1 KiB.
-* Retry policy used only for transient Agent timeouts; no retry for capability
-  side effects.
+* Retry policy used for classified transient Agent failures, not direct capability-task retries. CORE-02 identifies the remaining risk after earlier tool side effects within an Agent attempt.
 * Result persistence now writes `delivery=pending` before any send and updates
   delivery afterwards; an execution that cannot be saved is never delivered.
 * A cancelled Agent request is drained to completion before the active slot is
@@ -379,11 +361,10 @@ Device (ESP32-S3 N16R8, `ota_1`):
 
 ## Limitations
 
-* `max_output_tokens` is not applied per request (inherits the global LLM limit).
-* `misfire: run_once` is stored but not yet executed automatically.
-* `retries` are stored but not used for automatic retries.
-* Per-task tool allowlists are not enforced; autonomous runs use the global
-  read-only allowlist.
+* Per-request output caps, per-task exclusive tool lists and bounded transient retry mechanisms exist; complete/partial outcome, uncertain replay and authorization coverage are not yet release-validated (CORE-02/05, AUTO-03).
+* `misfire: run_once` recovery exists but is experimental; the historical catch-up device test did not succeed (AUTO-01/02).
+* Durable acceptance, definition/scheduler reconciliation, notification delivery uncertainty, capability-update lifetime and full confirmation preview remain open (AUTO-01…06).
+* Actual current full build, runtime regression and board validation remain pending. See the audit and TODO rather than treating historical tests as current guarantees.
 * History list is capped by the 512 KiB budget; execution detail keeps a 2 KiB
   result.
 * Timezones require a configured POSIX TZ string; no timezone database is bundled.
