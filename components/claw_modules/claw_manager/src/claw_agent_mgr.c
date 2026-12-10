@@ -96,6 +96,7 @@ typedef struct {
     char parent_target_chat_id[96];
     bool background;
     bool closing;
+    bool stop_failed;
     claw_core_handle_t core;
     claw_cap_core_call_user_ctx_t cap_user_ctx;
     uint32_t last_request_id;
@@ -582,6 +583,9 @@ static esp_err_t claw_agent_mgr_start_agent_core(claw_agent_mgr_agent_t *agent)
     if (!agent) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (agent->closing || agent->stop_failed) {
+        return ESP_ERR_INVALID_STATE;
+    }
     if (agent->core) {
         return ESP_OK;
     }
@@ -739,7 +743,9 @@ static esp_err_t claw_agent_mgr_start_run_to_agent(
     const claw_core_request_t *request,
     uint32_t timeout_ms)
 {
-    if (!agent || !agent->core || !request) return ESP_ERR_INVALID_STATE;
+    if (!agent || !agent->core || agent->closing || agent->stop_failed || !request) {
+        return ESP_ERR_INVALID_STATE;
+    }
     esp_err_t err = claw_core_start_run(agent->core, request, timeout_ms);
     claw_agent_mgr_record_delivery(agent, request->request_id, err);
     return err;
@@ -1270,21 +1276,27 @@ esp_err_t claw_agent_mgr_close_agent(const claw_cap_call_context_t *ctx,
         claw_agent_mgr_unlock();
         return ESP_OK;
     }
-    agent->core = NULL;
-    agent->status = CLAW_AGENT_MGR_STATUS_CLOSED;
+    /* Keep ownership until destruction is confirmed. A failed stop leaves the
+     * core alive; dropping the pointer would allow a replacement to be created
+     * while the old task still owns queues and locks. */
     agent->closing = true;
+    agent->stop_failed = false;
+    agent->status = CLAW_AGENT_MGR_STATUS_CLOSED;
     claw_agent_mgr_unlock();
 
     err = claw_core_destroy(core);
 
     claw_agent_mgr_lock();
     agent = claw_agent_mgr_find_locked(agent_id);
-    if (agent && agent->closing && !agent->core) {
+    if (agent && agent->closing && agent->core == core) {
         agent->closing = false;
         if (err != ESP_OK) {
+            agent->stop_failed = true;
             agent->status = CLAW_AGENT_MGR_STATUS_ERROR;
             snprintf(agent->last_error, sizeof(agent->last_error), "%s", esp_err_to_name(err));
         } else {
+            agent->core = NULL;
+            agent->stop_failed = false;
             agent->status = CLAW_AGENT_MGR_STATUS_CLOSED;
         }
     }
@@ -1337,9 +1349,9 @@ esp_err_t claw_agent_mgr_delete_agent(const claw_cap_call_context_t *ctx,
     }
     if (agent) {
         agent->closing = true;
+        agent->stop_failed = false;
         if (agent->core) {
             core = agent->core;
-            agent->core = NULL;
             agent->status = CLAW_AGENT_MGR_STATUS_CLOSED;
         }
     }
@@ -1349,12 +1361,15 @@ esp_err_t claw_agent_mgr_delete_agent(const claw_cap_call_context_t *ctx,
         err = claw_core_destroy(core);
         claw_agent_mgr_lock();
         agent = claw_agent_mgr_find_locked(agent_id_copy);
-        if (agent && agent->closing && !agent->core) {
+        if (agent && agent->closing && agent->core == core) {
             if (err != ESP_OK) {
                 agent->closing = false;
+                agent->stop_failed = true;
                 agent->status = CLAW_AGENT_MGR_STATUS_ERROR;
                 snprintf(agent->last_error, sizeof(agent->last_error), "%s", esp_err_to_name(err));
             } else {
+                agent->core = NULL;
+                agent->stop_failed = false;
                 agent->status = CLAW_AGENT_MGR_STATUS_CLOSED;
             }
         }
