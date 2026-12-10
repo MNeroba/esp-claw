@@ -3,8 +3,10 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * Deny-by-default capability policy for autonomous (automation) executions and
- * for the context-free Lua capability bridge.
+ * Deny-by-default capability policy for autonomous (automation) executions.
+ * Delegated Lua execution is governed by the non-overridable provenance model
+ * in claw_cap_provenance.h, which reuses this table as its single source of
+ * truth for capability side effects.
  *
  * The table is the single source of truth for capability side effects. It is
  * deliberately free of ESP-IDF, FreeRTOS and cJSON dependencies so the exact
@@ -154,18 +156,6 @@ claw_cap_auth_decision_t claw_cap_policy_validate_tools(const char *tools_csv);
  * Used by deterministic capability tasks that execute without an LLM.
  */
 bool claw_cap_policy_default_read_only(const char *capability_id);
-
-/**
- * True when the context-free Lua capability bridge must refuse this ID.
- *
- * The bridge currently cannot prove its caller provenance, so it denies the
- * automation-control and file-mutation classes outright. Unknown IDs also fail
- * closed here. Scheduler and message-sending capabilities stay available
- * because bundled trusted scripts and the legacy scheduler workflow depend on
- * them; that delegated-context gap is documented in
- * docs/development/automations.md.
- */
-bool claw_cap_policy_bridge_denied(const char *capability_id);
 
 /** Human-readable effect name for logs. */
 const char *claw_cap_effect_name(claw_cap_effect_t effect);

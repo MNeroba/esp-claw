@@ -16,12 +16,129 @@
 #include "cJSON.h"
 #include "claw_cap.h"
 #include "claw_core.h"
+#include "claw_paths.h"
 #include "esp_check.h"
 #include "esp_log.h"
 
 #include "cap_lua_internal.h"
 
 static const char *TAG = "cap_lua";
+
+/* The pure provenance unit mirrors claw_cap_caller_t numerically so host tests
+ * do not need claw_core/FreeRTOS headers. Keep the two enums in lock-step. */
+_Static_assert((int)CLAW_CAP_CALLER_SYSTEM ==
+               (int)CLAW_CAP_PROVENANCE_CALLER_SYSTEM,
+               "caller enum mirror drift");
+_Static_assert((int)CLAW_CAP_CALLER_AGENT ==
+               (int)CLAW_CAP_PROVENANCE_CALLER_AGENT,
+               "caller enum mirror drift");
+_Static_assert((int)CLAW_CAP_CALLER_CONSOLE ==
+               (int)CLAW_CAP_PROVENANCE_CALLER_CONSOLE,
+               "caller enum mirror drift");
+_Static_assert((int)CLAW_CAP_CALLER_SUB_AGENT ==
+               (int)CLAW_CAP_PROVENANCE_CALLER_SUB_AGENT,
+               "caller enum mirror drift");
+
+/* Bounded firmware-owned trusted-script markers. Registration happens during
+ * capability bootstrap, before module registration is locked. */
+#define CAP_LUA_MAX_TRUSTED_SCRIPTS 8
+
+static char s_trusted_scripts[CAP_LUA_MAX_TRUSTED_SCRIPTS][CAP_LUA_JOB_PATH_MAX];
+static size_t s_trusted_script_count;
+
+static bool cap_lua_root_paths_match(const char *a, const char *b)
+{
+    size_t len_a;
+    size_t len_b;
+
+    if (!a || !b) {
+        return false;
+    }
+    len_a = strlen(a);
+    len_b = strlen(b);
+    while (len_a > 1 && a[len_a - 1] == '/') {
+        len_a--;
+    }
+    while (len_b > 1 && b[len_b - 1] == '/') {
+        len_b--;
+    }
+    return len_a == len_b && strncmp(a, b, len_a) == 0;
+}
+
+static bool cap_lua_script_path_is_trusted(const char *resolved_path)
+{
+    const char *system_root = claw_paths_get(CLAW_PATH_SYSTEM);
+    const char *data_root = claw_paths_get(CLAW_PATH_DATA);
+    const char *relative = NULL;
+    size_t root_len;
+    size_t i;
+
+    if (!system_root || !system_root[0] || !resolved_path ||
+            s_trusted_script_count == 0) {
+        return false;
+    }
+    /* A marker is only meaningful when SYSTEM is a distinct read-only root.
+     * Configurations that point SYSTEM at writable DATA cannot prove that the
+     * script is firmware-baked, so they never upgrade. */
+    if (!data_root || !data_root[0] ||
+            cap_lua_root_paths_match(system_root, data_root)) {
+        return false;
+    }
+    root_len = strlen(system_root);
+    while (root_len > 1 && system_root[root_len - 1] == '/') {
+        root_len--;
+    }
+    if (strncmp(resolved_path, system_root, root_len) != 0) {
+        return false;
+    }
+    relative = resolved_path + root_len;
+    if (relative[0] != '/') {
+        return false;
+    }
+    for (i = 0; i < s_trusted_script_count; i++) {
+        if (strcmp(relative, s_trusted_scripts[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void cap_lua_apply_trusted_script(const char *resolved_path,
+                                         bool asynchronous,
+                                         claw_cap_provenance_t *provenance)
+{
+    if (!provenance ||
+            !claw_cap_provenance_can_upgrade_script(provenance) ||
+            !cap_lua_script_path_is_trusted(resolved_path)) {
+        return;
+    }
+    ESP_LOGI(TAG, "trusted script launch: %s", resolved_path);
+    claw_cap_provenance_upgrade_trusted_script(provenance);
+    provenance->asynchronous = asynchronous;
+}
+
+/* Capture the dispatcher caller before any script-controlled data is read.
+ * Script opts/args never reach this function. */
+static void cap_lua_capture_provenance(const claw_cap_call_context_t *ctx,
+                                       bool asynchronous,
+                                       claw_cap_provenance_t *out)
+{
+    if (!out) {
+        return;
+    }
+    if (!ctx) {
+        claw_cap_provenance_reset(out);
+        return;
+    }
+
+    claw_cap_provenance_capture(out,
+                                (claw_cap_provenance_caller_t)ctx->caller,
+                                ctx->channel,
+                                ctx->session_id,
+                                ctx->chat_id,
+                                ctx->source_cap,
+                                asynchronous);
+}
 
 typedef struct cap_lua_exit_cleanup_node {
     cap_lua_exit_cleanup_fn_t cleanup_fn;
@@ -255,10 +372,11 @@ static esp_err_t cap_lua_group_start(void)
     return cap_lua_async_start();
 }
 
-static esp_err_t cap_lua_run_script_execute(const char *input_json,
-                                            const claw_cap_call_context_t *ctx,
-                                            char *output,
-                                            size_t output_size)
+static esp_err_t cap_lua_run_script_execute_with_provenance(
+    const char *input_json,
+    const claw_cap_provenance_t *provenance,
+    char *output,
+    size_t output_size)
 {
     cJSON *root = NULL;
     const char *path = NULL;
@@ -267,9 +385,15 @@ static esp_err_t cap_lua_run_script_execute(const char *input_json,
     char *args_json = NULL;
     uint32_t timeout_ms = 0;
     cap_lua_async_job_t job = {0};
+    claw_cap_provenance_t effective_provenance = {0};
     esp_err_t err;
 
-    (void)ctx;
+    if (!claw_cap_provenance_is_valid(provenance)) {
+        snprintf(output,
+                 output_size,
+                 "Error: Lua execution refused: missing or ambiguous caller provenance");
+        return ESP_ERR_INVALID_STATE;
+    }
 
     root = cJSON_Parse(input_json);
     if (!root) {
@@ -285,6 +409,8 @@ static esp_err_t cap_lua_run_script_execute(const char *input_json,
         snprintf(output, output_size, "Error: path must be an absolute .lua path");
         return ESP_ERR_INVALID_ARG;
     }
+    effective_provenance = *provenance;
+    cap_lua_apply_trusted_script(resolved_path, false, &effective_provenance);
 
     timeout_item = cJSON_GetObjectItem(root, "timeout_ms");
     if (timeout_item && (!cJSON_IsNumber(timeout_item) || timeout_item->valueint <= 0)) {
@@ -317,9 +443,24 @@ static esp_err_t cap_lua_run_script_execute(const char *input_json,
     job.log_bytes = CAP_LUA_ASYNC_LOG_DEFAULT_BYTES;
     job.sync_waiter = true;
     job.created_at = time(NULL);
+    job.provenance = &effective_provenance;
     err = cap_lua_async_run_and_wait(&job, timeout_ms, output, output_size);
     free(args_json);
     return err;
+}
+
+static esp_err_t cap_lua_run_script_execute(const char *input_json,
+                                            const claw_cap_call_context_t *ctx,
+                                            char *output,
+                                            size_t output_size)
+{
+    claw_cap_provenance_t provenance = {0};
+
+    cap_lua_capture_provenance(ctx, false, &provenance);
+    return cap_lua_run_script_execute_with_provenance(input_json,
+                                                      &provenance,
+                                                      output,
+                                                      output_size);
 }
 
 static const char *cap_lua_basename_from_path(const char *path)
@@ -333,10 +474,11 @@ static const char *cap_lua_basename_from_path(const char *path)
     return slash ? slash + 1 : path;
 }
 
-static esp_err_t cap_lua_run_script_async_execute(const char *input_json,
-                                                  const claw_cap_call_context_t *ctx,
-                                                  char *output,
-                                                  size_t output_size)
+static esp_err_t cap_lua_run_script_async_execute_with_provenance(
+    const char *input_json,
+    const claw_cap_provenance_t *provenance,
+    char *output,
+    size_t output_size)
 {
     cJSON *root = NULL;
     const char *path = NULL;
@@ -354,9 +496,15 @@ static esp_err_t cap_lua_run_script_async_execute(const char *input_json,
     char job_id[CAP_LUA_JOB_ID_LEN] = {0};
     char err_buf[256] = {0};
     bool replace = false;
+    claw_cap_provenance_t effective_provenance = {0};
     esp_err_t err;
 
-    (void)ctx;
+    if (!claw_cap_provenance_is_valid(provenance)) {
+        snprintf(output,
+                 output_size,
+                 "Error: Lua async execution refused: missing or ambiguous caller provenance");
+        return ESP_ERR_INVALID_STATE;
+    }
 
     root = cJSON_Parse(input_json);
     if (!root) {
@@ -373,6 +521,8 @@ static esp_err_t cap_lua_run_script_async_execute(const char *input_json,
         return ESP_ERR_INVALID_ARG;
     }
     strlcpy(request_path, path ? path : resolved_path, sizeof(request_path));
+    effective_provenance = *provenance;
+    cap_lua_apply_trusted_script(resolved_path, true, &effective_provenance);
 
     {
         struct stat script_stat;
@@ -447,6 +597,7 @@ static esp_err_t cap_lua_run_script_async_execute(const char *input_json,
     job.log_bytes = log_bytes;
     job.replace = replace;
     job.created_at = time(NULL);
+    job.provenance = &effective_provenance;
     err = cap_lua_async_submit(&job, job_id, sizeof(job_id), err_buf, sizeof(err_buf));
     free(args_json);
     if (err != ESP_OK) {
@@ -497,6 +648,20 @@ static esp_err_t cap_lua_run_script_async_execute(const char *input_json,
              request_path,
              job_id);
     return ESP_OK;
+}
+
+static esp_err_t cap_lua_run_script_async_execute(const char *input_json,
+                                                  const claw_cap_call_context_t *ctx,
+                                                  char *output,
+                                                  size_t output_size)
+{
+    claw_cap_provenance_t provenance = {0};
+
+    cap_lua_capture_provenance(ctx, true, &provenance);
+    return cap_lua_run_script_async_execute_with_provenance(input_json,
+                                                            &provenance,
+                                                            output,
+                                                            output_size);
 }
 
 static esp_err_t cap_lua_stop_async_job_execute(const char *input_json,
@@ -819,11 +984,12 @@ esp_err_t cap_lua_register_group(void)
     return claw_cap_register_group(&s_lua_group);
 }
 
-esp_err_t cap_lua_run_script(const char *path,
-                             const char *args_json,
-                             uint32_t timeout_ms,
-                             char *output,
-                             size_t output_size)
+esp_err_t cap_lua_run_script_ex(const claw_cap_provenance_t *provenance,
+                                const char *path,
+                                const char *args_json,
+                                uint32_t timeout_ms,
+                                char *output,
+                                size_t output_size)
 {
     cJSON *root = NULL;
     cJSON *args = NULL;
@@ -832,6 +998,14 @@ esp_err_t cap_lua_run_script(const char *path,
 
     if (!path) {
         return ESP_ERR_INVALID_ARG;
+    }
+    if (!claw_cap_provenance_is_valid(provenance)) {
+        if (output && output_size > 0) {
+            snprintf(output,
+                     output_size,
+                     "Error: Lua execution refused: missing or ambiguous caller provenance");
+        }
+        return ESP_ERR_INVALID_STATE;
     }
 
     root = cJSON_CreateObject();
@@ -862,19 +1036,43 @@ esp_err_t cap_lua_run_script(const char *path,
         return ESP_ERR_NO_MEM;
     }
 
-    err = cap_lua_run_script_execute(input_json, NULL, output, output_size);
+    err = cap_lua_run_script_execute_with_provenance(input_json,
+                                                     provenance,
+                                                     output,
+                                                     output_size);
     free(input_json);
     return err;
 }
 
-esp_err_t cap_lua_run_script_async(const char *path,
-                                   const char *args_json,
-                                   uint32_t timeout_ms,
-                                   const char *name,
-                                   const char *exclusive,
-                                   bool replace,
-                                   char *output,
-                                   size_t output_size)
+esp_err_t cap_lua_run_script(const char *path,
+                             const char *args_json,
+                             uint32_t timeout_ms,
+                             char *output,
+                             size_t output_size)
+{
+    const claw_cap_provenance_t *provenance = cap_lua_current_provenance();
+
+    if (!provenance) {
+        if (output && output_size > 0) {
+            snprintf(output,
+                     output_size,
+                     "Error: Lua execution refused: no caller provenance in this context");
+        }
+        return ESP_ERR_INVALID_STATE;
+    }
+    return cap_lua_run_script_ex(provenance, path, args_json, timeout_ms,
+                                 output, output_size);
+}
+
+esp_err_t cap_lua_run_script_async_ex(const claw_cap_provenance_t *provenance,
+                                      const char *path,
+                                      const char *args_json,
+                                      uint32_t timeout_ms,
+                                      const char *name,
+                                      const char *exclusive,
+                                      bool replace,
+                                      char *output,
+                                      size_t output_size)
 {
     cJSON *root = NULL;
     cJSON *args = NULL;
@@ -883,6 +1081,12 @@ esp_err_t cap_lua_run_script_async(const char *path,
 
     if (!path || !output || output_size == 0) {
         return ESP_ERR_INVALID_ARG;
+    }
+    if (!claw_cap_provenance_is_valid(provenance)) {
+        snprintf(output,
+                 output_size,
+                 "Error: Lua async execution refused: missing or ambiguous caller provenance");
+        return ESP_ERR_INVALID_STATE;
     }
 
     root = cJSON_CreateObject();
@@ -925,9 +1129,35 @@ esp_err_t cap_lua_run_script_async(const char *path,
         return ESP_ERR_NO_MEM;
     }
 
-    err = cap_lua_run_script_async_execute(input_json, NULL, output, output_size);
+    err = cap_lua_run_script_async_execute_with_provenance(input_json,
+                                                           provenance,
+                                                           output,
+                                                           output_size);
     free(input_json);
     return err;
+}
+
+esp_err_t cap_lua_run_script_async(const char *path,
+                                   const char *args_json,
+                                   uint32_t timeout_ms,
+                                   const char *name,
+                                   const char *exclusive,
+                                   bool replace,
+                                   char *output,
+                                   size_t output_size)
+{
+    const claw_cap_provenance_t *provenance = cap_lua_current_provenance();
+
+    if (!provenance) {
+        if (output && output_size > 0) {
+            snprintf(output,
+                     output_size,
+                     "Error: Lua async execution refused: no caller provenance in this context");
+        }
+        return ESP_ERR_INVALID_STATE;
+    }
+    return cap_lua_run_script_async_ex(provenance, path, args_json, timeout_ms,
+                                       name, exclusive, replace, output, output_size);
 }
 
 size_t cap_lua_collect_active_jobs(cap_lua_job_snapshot_t *out, size_t max)
@@ -1005,6 +1235,35 @@ esp_err_t cap_lua_get_job(const char *job_id, char *output, size_t output_size)
                                         output_size);
     free(input_json);
     return err;
+}
+
+esp_err_t cap_lua_register_trusted_script(const char *system_relative_path)
+{
+    size_t i;
+
+    if (!system_relative_path || system_relative_path[0] != '/' ||
+            strstr(system_relative_path, "..") != NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (strlen(system_relative_path) >= CAP_LUA_JOB_PATH_MAX) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (s_module_registration_locked) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    for (i = 0; i < s_trusted_script_count; i++) {
+        if (strcmp(s_trusted_scripts[i], system_relative_path) == 0) {
+            return ESP_OK;
+        }
+    }
+    if (s_trusted_script_count >= CAP_LUA_MAX_TRUSTED_SCRIPTS) {
+        return ESP_ERR_NO_MEM;
+    }
+    strlcpy(s_trusted_scripts[s_trusted_script_count],
+            system_relative_path,
+            sizeof(s_trusted_scripts[s_trusted_script_count]));
+    s_trusted_script_count++;
+    return ESP_OK;
 }
 
 esp_err_t cap_lua_register_module(const char *name, lua_CFunction open_fn)

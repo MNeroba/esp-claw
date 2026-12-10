@@ -606,6 +606,15 @@ static esp_err_t app_cap_prepare_lua(const app_claw_config_t *config,
     snprintf(path_temp, sizeof(path_temp), "%s/scripts/builtin/lib", system_root);
     cap_lua_add_package_path_dir(path_temp);
 
+    /* This firmware-baked downloader is the only bundled script the Agent is
+     * instructed to launch that needs an effectful capability (http_request).
+     * Mark it explicitly; administrative scripts such as the legacy scheduler
+     * helper stay delegated and read-only. */
+    ESP_RETURN_ON_ERROR(cap_lua_register_trusted_script(
+                            "/skills/skills_lab_downloader/scripts/download_package.lua"),
+                        TAG,
+                        "Failed to register trusted Lua script");
+
     return app_lua_modules_register(config, paths->fatfs_base_path);
 }
 

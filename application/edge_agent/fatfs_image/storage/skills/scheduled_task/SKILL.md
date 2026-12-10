@@ -46,18 +46,24 @@ Example: daily fixed-text reminder (Telegram uses the current chat ID):
 {"name":"Drink water","type":"reminder","instruction":"Time to drink water.","schedule":{"kind":"daily","time":"17:06"},"delivery":{"channel":"telegram","policy":"always"}}
 ```
 
-## Legacy scheduler administration (explicit request only)
+## Legacy scheduler administration (trusted CLI/system only)
 
 The remaining instructions describe the retained compatibility script for
 explicit low-level scheduler/router or Lua-script requests. They are not the
-default user automation workflow. Do not use them to bypass Automation Manager
-confirmation, budgets, or permission checks.
+default user automation workflow.
 
-Run exactly one bundled Lua script with `lua_run_script`:
+**Do not launch this script through the Agent `lua_run_script` tool.** Lua
+launched by an Agent, sub-agent or event-router rule is delegated: the
+capability bridge permits read-only capability calls only, so this script's
+`scheduler_add`, `add_router_rule` and `delete_router_rule` calls are refused.
+The script is retained for an explicitly trusted local console/CLI or another
+explicitly marked system launch. Do not retry the refusal from the Agent and do
+not bypass it with raw router rules.
 
-```json
-{"path":"{CUR_SKILL_DIR}/scripts/add_scheduled_task.lua","args":{},"timeout_ms":60000}
-```
+Trusted local launch: run
+`skills/scheduled_task/scripts/add_scheduled_task.lua` from the console against
+the mounted DATA root. The DATA mount point is board dependent; do not assume
+`/fatfs` and do not use the Agent `lua_run_script` tool.
 
 If script execution returns an error, report that error directly to the user.
 Do not retry with changed arguments or run another script in the same turn unless the user explicitly asks.
@@ -127,7 +133,12 @@ Do not retry with changed arguments or run another script in the same turn unles
 }
 ```
 
-## Tool Call Inputs
+## Tool Call Inputs (trusted CLI/system launches only)
+
+These payloads document the retained script's arguments for an explicitly
+trusted launch. The Agent `lua_run_script` tool cannot mutate scheduler or
+router state with this script because its delegated provenance allows
+read-only capability calls only.
 
 Send a fixed IM message every day at 17:06:
 

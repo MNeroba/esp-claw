@@ -335,36 +335,6 @@ static const char *const REGISTERED_IDS[] = {
     "session_command", "llm_config_command", "run_cli_command",
 };
 
-typedef struct {
-    const char *id;
-    bool expected;
-} bridge_case_t;
-
-static const bridge_case_t BRIDGE_CASES[] = {
-    {"automation_create", true},
-    {"automation_update", true},
-    {"automation_delete", true},
-    {"automation_run_now", true},
-    {"automation_cancel", true},
-    {"automation_confirm", true},
-    {"automation_dispatch", true},
-    {"automation_draft", true},
-    {"write_file", true},
-    {"delete_file", true},
-    {"copy_file", true},
-    {"move_file", true},
-    {"unknown_capability", true},
-    /* Preserved delegated paths; the residual gap is documented. */
-    {"scheduler_add", false},
-    {"add_router_rule", false},
-    {"tg_send_message", false},
-    {"http_request", false},
-    {"memory_store", false},
-    {"web_search", false},
-    {"read_file", false},
-    {"automation_list", false},
-};
-
 static int test_authorization_table(void)
 {
     size_t i;
@@ -439,24 +409,6 @@ static int test_default_read_only_set(void)
     return 0;
 }
 
-static int test_bridge_denials(void)
-{
-    size_t i;
-
-    for (i = 0; i < ARRAY_SIZE(BRIDGE_CASES); i++) {
-        bool actual = claw_cap_policy_bridge_denied(BRIDGE_CASES[i].id);
-
-        if (actual != BRIDGE_CASES[i].expected) {
-            fprintf(stderr, "FAIL bridge case '%s': expected %d, got %d\n",
-                    BRIDGE_CASES[i].id, BRIDGE_CASES[i].expected, actual);
-            return 1;
-        }
-    }
-    CHECK(claw_cap_policy_bridge_denied(NULL));
-    CHECK(claw_cap_policy_bridge_denied(""));
-    return 0;
-}
-
 typedef struct {
     const char *csv;
     claw_cap_auth_decision_t expected;
@@ -504,7 +456,6 @@ int main(void)
     CHECK(test_null_request() == 0);
     CHECK(test_policy_table_is_complete_and_grouped() == 0);
     CHECK(test_default_read_only_set() == 0);
-    CHECK(test_bridge_denials() == 0);
     CHECK(strcmp(claw_cap_auth_decision_name(CLAW_CAP_AUTH_ALLOWED),
                  "allowed") == 0);
     CHECK(strcmp(claw_cap_auth_decision_name(CLAW_CAP_AUTH_TRUSTED),
@@ -514,8 +465,8 @@ int main(void)
                  "denied_file_mutation") == 0);
     CHECK(strcmp(claw_cap_effect_name(CLAW_CAP_EFFECT_AUTOMATION_CONTROL),
                  "automation_control") == 0);
-    printf("PASS cap policy: %zu auth cases, %zu tools cases, %zu registered ids, %zu bridge cases\n",
+    printf("PASS cap policy: %zu auth cases, %zu tools cases, %zu registered ids\n",
            ARRAY_SIZE(AUTH_CASES), ARRAY_SIZE(TOOLS_CASES),
-           ARRAY_SIZE(REGISTERED_IDS), ARRAY_SIZE(BRIDGE_CASES));
+           ARRAY_SIZE(REGISTERED_IDS));
     return 0;
 }

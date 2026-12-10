@@ -382,18 +382,6 @@ bool claw_cap_policy_default_read_only(const char *capability_id)
            entry->default_safe;
 }
 
-bool claw_cap_policy_bridge_denied(const char *capability_id)
-{
-    const claw_cap_policy_entry_t *entry = claw_cap_policy_lookup(capability_id);
-
-    if (!entry) {
-        /* Unknown IDs fail closed through a context-free delegation path. */
-        return true;
-    }
-    return entry->effect == CLAW_CAP_EFFECT_FILE_MUTATION ||
-           entry->effect == CLAW_CAP_EFFECT_AUTOMATION_CONTROL;
-}
-
 const char *claw_cap_effect_name(claw_cap_effect_t effect)
 {
     switch (effect) {

@@ -21,6 +21,11 @@ child script's global `args` table. `opts.timeout_ms` controls runtime timeout;
 async timeout `0` means run until cancelled. Async `opts` also accepts `name`,
 `exclusive`, and `replace`.
 
+Child jobs inherit the parent script's caller provenance. An Agent-launched
+script stays delegated (read-only capability calls), while a trusted system
+script stays trusted; Lua cannot set or elevate provenance. A child launched
+outside a Lua job fails closed.
+
 ### `thread.sync`
 
 - `thread.sync.queue_create(name, opts)` creates a queue. `opts.depth` defaults

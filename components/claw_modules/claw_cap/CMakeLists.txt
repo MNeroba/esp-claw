@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "src/claw_cap.c"
         "src/claw_cap_policy.c"
+        "src/claw_cap_provenance.c"
     INCLUDE_DIRS
         "include"
     REQUIRES

@@ -105,6 +105,7 @@ static int lua_func(int argc, char **argv)
     esp_err_t err = ESP_OK;
     uint32_t timeout_ms = 0;
     bool sync_run = false;
+    claw_cap_provenance_t provenance = {0};
 
     if (nerrors != 0) {
         arg_print_errors(stderr, lua_args.end, argv[0]);
@@ -140,25 +141,30 @@ static int lua_func(int argc, char **argv)
             free(result);
             return 1;
         }
-        err = cap_lua_run_script(lua_args.path->sval[0],
-                                 lua_args.args_json->count ? lua_args.args_json->sval[0] : NULL,
-                                 timeout_ms,
-                                 result,
-                                 4096);
+        /* The local console is an explicit trusted administration path. */
+        claw_cap_provenance_init_trusted_console(&provenance, false);
+        err = cap_lua_run_script_ex(&provenance,
+                                    lua_args.path->sval[0],
+                                    lua_args.args_json->count ? lua_args.args_json->sval[0] : NULL,
+                                    timeout_ms,
+                                    result,
+                                    4096);
     } else if (lua_args.run_async->count) {
         if (!lua_args.path->count) {
             printf("'--run-async' requires '--path'\n");
             free(result);
             return 1;
         }
-        err = cap_lua_run_script_async(lua_args.path->sval[0],
-                                       lua_args.args_json->count ? lua_args.args_json->sval[0] : NULL,
-                                       timeout_ms,
-                                       NULL,
-                                       NULL,
-                                       false,
-                                       result,
-                                       4096);
+        claw_cap_provenance_init_trusted_console(&provenance, true);
+        err = cap_lua_run_script_async_ex(&provenance,
+                                          lua_args.path->sval[0],
+                                          lua_args.args_json->count ? lua_args.args_json->sval[0] : NULL,
+                                          timeout_ms,
+                                          NULL,
+                                          NULL,
+                                          false,
+                                          result,
+                                          4096);
     } else if (lua_args.jobs->count) {
         err = cap_lua_list_jobs(lua_args.status->count ? lua_args.status->sval[0] : NULL,
                                 result,

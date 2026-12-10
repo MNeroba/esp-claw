@@ -59,6 +59,8 @@ typedef struct {
     char *args_json;
     uint32_t timeout_ms;
     volatile bool *stop_requested;
+    /* Copied from the launching caller; never rebuilt from script input. */
+    claw_cap_provenance_t provenance;
 } cap_lua_job_ctx_t;
 
 static SemaphoreHandle_t s_job_lock;
@@ -479,6 +481,7 @@ static void cap_lua_job_task(void *arg)
                                        ctx->args_json,
                                        ctx->job_id,
                                        ctx->timeout_ms,
+                                       &ctx->provenance,
                                        ctx->stop_requested,
                                        cap_lua_async_log_callback,
                                        ctx,
@@ -862,6 +865,15 @@ static esp_err_t cap_lua_async_submit_once(const cap_lua_async_job_t *job,
     if (!job || !job->path[0]) {
         return ESP_ERR_INVALID_ARG;
     }
+    /* The async worker runs on a different task, so the launcher must hand
+     * over a valid, bounded provenance token before the job is queued. */
+    if (!job->provenance || !claw_cap_provenance_is_valid(job->provenance)) {
+        if (err_out && err_out_size > 0) {
+            snprintf(err_out, err_out_size,
+                     "Lua job refused: missing or ambiguous caller provenance");
+        }
+        return ESP_ERR_INVALID_STATE;
+    }
     if (!s_job_lock || !s_runner_started) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -975,6 +987,12 @@ static esp_err_t cap_lua_async_submit_once(const cap_lua_async_job_t *job,
     if (!ctx) {
         return ESP_ERR_NO_MEM;
     }
+    if (!claw_cap_provenance_copy(&ctx->provenance, job->provenance)) {
+        free(ctx);
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* Keep the copied mode metadata truthful for the execution record. */
+    ctx->provenance.asynchronous = !job->sync_waiter;
     cap_lua_generate_job_id(ctx->job_id, sizeof(ctx->job_id));
     strlcpy(ctx->path, job->path, sizeof(ctx->path));
     ctx->timeout_ms = job->timeout_ms;

@@ -413,6 +413,7 @@ static bool app_claw_app_action_is_lua_script(const char *action)
 static void app_claw_app_select_cb(const system_ui_launcher_item_t *selection, void *user_ctx)
 {
     char output[APP_CLAW_LAUNCHER_OUTPUT_LEN] = {0};
+    claw_cap_provenance_t provenance = {0};
 
     (void)user_ctx;
     if (selection == NULL || !app_claw_app_action_is_lua_script(selection->action)) {
@@ -421,14 +422,17 @@ static void app_claw_app_select_cb(const system_ui_launcher_item_t *selection, v
         return;
     }
 
-    esp_err_t err = cap_lua_run_script_async(selection->action,
-                                             selection->args_json,
-                                             0,
-                                             selection->id,
-                                             "display",
-                                             true,
-                                             output,
-                                             sizeof(output));
+    /* The local System UI launcher is an explicit trusted system path. */
+    claw_cap_provenance_init_trusted_system(&provenance, true);
+    esp_err_t err = cap_lua_run_script_async_ex(&provenance,
+                                                selection->action,
+                                                selection->args_json,
+                                                0,
+                                                selection->id,
+                                                "display",
+                                                true,
+                                                output,
+                                                sizeof(output));
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "launcher action failed: title=%s action=%s err=%s output=%s",
                  selection->title ? selection->title : "(null)",

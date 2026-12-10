@@ -38,6 +38,8 @@ typedef struct {
     cap_lua_runtime_log_fn_t log_fn;
     void *log_ctx;
     char job_id[CAP_LUA_JOB_ID_LEN];
+    /* Non-overridable caller provenance captured before the launch. */
+    claw_cap_provenance_t provenance;
     /* Owner tag handed out by cap_lua_current_owner_tag(); must outlive
      * every C callback that runs on this task. */
     char owner_tag[CAP_LUA_OWNER_TAG_MAX];
@@ -49,6 +51,7 @@ typedef struct {
  * returning from an inner invocation restores the outer owner tag. */
 typedef struct cap_lua_owner_tag_frame {
     const char *tag;
+    const claw_cap_provenance_t *provenance;
     struct cap_lua_owner_tag_frame *prev;
 } cap_lua_owner_tag_frame_t;
 
@@ -82,7 +85,9 @@ static esp_err_t cap_lua_ensure_owner_tag_lock(void)
     return ESP_OK;
 }
 
-static void cap_lua_owner_tag_register(TaskHandle_t task, const char *tag)
+static void cap_lua_owner_tag_register(TaskHandle_t task,
+                                       const char *tag,
+                                       const claw_cap_provenance_t *provenance)
 {
     cap_lua_owner_tag_frame_t *frame;
 
@@ -95,6 +100,7 @@ static void cap_lua_owner_tag_register(TaskHandle_t task, const char *tag)
         return;
     }
     frame->tag = tag;
+    frame->provenance = provenance;
     if (xSemaphoreTake(s_owner_tag_lock, portMAX_DELAY) != pdTRUE) {
         free(frame);
         return;
@@ -175,6 +181,32 @@ const char *cap_lua_current_owner_tag(void)
     }
     xSemaphoreGive(s_owner_tag_lock);
     return tag;
+}
+
+const claw_cap_provenance_t *cap_lua_current_provenance(void)
+{
+    TaskHandle_t task;
+    const claw_cap_provenance_t *provenance = NULL;
+
+    if (!s_owner_tag_lock) {
+        return NULL;
+    }
+    task = xTaskGetCurrentTaskHandle();
+    if (!task) {
+        return NULL;
+    }
+    if (xSemaphoreTake(s_owner_tag_lock, portMAX_DELAY) != pdTRUE) {
+        return NULL;
+    }
+    for (int i = 0; i < CAP_LUA_ASYNC_MAX_CONCURRENT; i++) {
+        if (s_owner_tag_slots[i].task == task) {
+            provenance = s_owner_tag_slots[i].top ?
+                         s_owner_tag_slots[i].top->provenance : NULL;
+            break;
+        }
+    }
+    xSemaphoreGive(s_owner_tag_lock);
+    return provenance;
 }
 
 static void cap_lua_output_append(cap_lua_exec_ctx_t *ctx,
@@ -377,6 +409,16 @@ const char *cap_lua_runtime_job_id(lua_State *L)
     return ctx && ctx->job_id[0] ? ctx->job_id : NULL;
 }
 
+const claw_cap_provenance_t *cap_lua_runtime_provenance(lua_State *L)
+{
+    cap_lua_exec_ctx_t *ctx = cap_lua_get_exec_ctx(L);
+
+    if (!ctx || !claw_cap_provenance_is_valid(&ctx->provenance)) {
+        return NULL;
+    }
+    return &ctx->provenance;
+}
+
 static void cap_lua_load_registered_modules(lua_State *L)
 {
     size_t i;
@@ -558,6 +600,7 @@ esp_err_t cap_lua_runtime_execute_file(const char *path,
                                        const char *args_json,
                                        const char *job_id,
                                        uint32_t timeout_ms,
+                                       const claw_cap_provenance_t *provenance,
                                        volatile bool *stop_requested,
                                        cap_lua_runtime_log_fn_t log_fn,
                                        void *log_ctx,
@@ -578,6 +621,14 @@ esp_err_t cap_lua_runtime_execute_file(const char *path,
     if (!job_id || !job_id[0]) {
         return ESP_ERR_INVALID_ARG;
     }
+    /* Fail closed before creating any Lua state: a delegated script must never
+     * run without a captured caller provenance. */
+    if (!claw_cap_provenance_is_valid(provenance)) {
+        snprintf(output,
+                 output_size,
+                 "Error: Lua execution refused: missing or ambiguous caller provenance");
+        return ESP_ERR_INVALID_STATE;
+    }
     if (cap_lua_ensure_owner_tag_lock() != ESP_OK) {
         snprintf(output, output_size, "Error: failed to initialize Lua runtime lock");
         return ESP_ERR_NO_MEM;
@@ -586,6 +637,11 @@ esp_err_t cap_lua_runtime_execute_file(const char *path,
     if (!ctx) {
         snprintf(output, output_size, "Error: failed to allocate Lua runtime context");
         return ESP_ERR_NO_MEM;
+    }
+    if (!claw_cap_provenance_copy(&ctx->provenance, provenance)) {
+        free(ctx);
+        snprintf(output, output_size, "Error: failed to copy Lua caller provenance");
+        return ESP_ERR_INVALID_STATE;
     }
     ctx->buf = output;
     ctx->size = output_size;
@@ -600,7 +656,7 @@ esp_err_t cap_lua_runtime_execute_file(const char *path,
     owning_task = xTaskGetCurrentTaskHandle();
     job_seq = (unsigned)atomic_fetch_add(&s_owner_tag_next_id, 1);
     snprintf(ctx->owner_tag, sizeof(ctx->owner_tag), "lua/job/%u", job_seq);
-    cap_lua_owner_tag_register(owning_task, ctx->owner_tag);
+    cap_lua_owner_tag_register(owning_task, ctx->owner_tag, &ctx->provenance);
 
     if (!cap_lua_run_path_is_valid(path)) {
         snprintf(output, output_size, "Error: Lua path must be a valid .lua script path");

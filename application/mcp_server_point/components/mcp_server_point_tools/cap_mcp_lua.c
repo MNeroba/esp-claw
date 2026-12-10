@@ -112,6 +112,7 @@ static esp_err_t cap_mcp_server_lua_invoke(cap_mcp_server_lua_op_t op,
                                              size_t output_size)
 {
     const cap_mcp_server_lua_args_t a = args ? *args : (cap_mcp_server_lua_args_t){0};
+    claw_cap_provenance_t provenance = {0};
 
     switch (op) {
     case CAP_MCP_SERVER_LUA_RUN_SCRIPT: {
@@ -121,11 +122,15 @@ static esp_err_t cap_mcp_server_lua_invoke(cap_mcp_server_lua_op_t op,
             snprintf(output, output_size, "Error: path must be a relative or absolute .lua path");
             return ESP_ERR_INVALID_ARG;
         }
-        return cap_lua_run_script(run_path,
-                                  a.args_json,
-                                  cap_mcp_server_lua_parse_u32(a.timeout_ms_str),
-                                  output,
-                                  output_size);
+        /* MCP input is external: scripts may run, but they must not inherit
+         * system capability authority. */
+        claw_cap_provenance_init_delegated_external(&provenance, false);
+        return cap_lua_run_script_ex(&provenance,
+                                     run_path,
+                                     a.args_json,
+                                     cap_mcp_server_lua_parse_u32(a.timeout_ms_str),
+                                     output,
+                                     output_size);
     }
     case CAP_MCP_SERVER_LUA_RUN_SCRIPT_ASYNC: {
         char run_path[384];
@@ -134,14 +139,16 @@ static esp_err_t cap_mcp_server_lua_invoke(cap_mcp_server_lua_op_t op,
             snprintf(output, output_size, "Error: path must be a relative or absolute .lua path");
             return ESP_ERR_INVALID_ARG;
         }
-        return cap_lua_run_script_async(run_path,
-                                        a.args_json,
-                                        cap_mcp_server_lua_parse_u32(a.timeout_ms_str),
-                                        a.name,
-                                        a.exclusive,
-                                        cap_mcp_server_lua_parse_bool_default_false(a.replace_str),
-                                        output,
-                                        output_size);
+        claw_cap_provenance_init_delegated_external(&provenance, true);
+        return cap_lua_run_script_async_ex(&provenance,
+                                           run_path,
+                                           a.args_json,
+                                           cap_mcp_server_lua_parse_u32(a.timeout_ms_str),
+                                           a.name,
+                                           a.exclusive,
+                                           cap_mcp_server_lua_parse_bool_default_false(a.replace_str),
+                                           output,
+                                           output_size);
     }
     case CAP_MCP_SERVER_LUA_LIST_JOBS:
         return cap_lua_list_jobs(a.status, output, output_size);

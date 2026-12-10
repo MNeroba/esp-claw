@@ -204,23 +204,48 @@ empty or effectful entry rejects the save or invalidates the whole run. Direct
 administrative automation capabilities remain non-LLM-callable; deterministic
 capability tasks execute only IDs from the default read-only row.
 
-The Lua `capability` module still cannot prove the original caller: the Lua
-runtime does not carry the capability caller/channel/session through a script,
-and the bridge currently constructs a `SYSTEM` caller from script-visible
-fields. Instead of accepting that as authority, the bridge denies
-automation-control and file-mutation IDs (and unknown IDs) outright. Bundled
-trusted scripts continue to use `web_search`, `http_request` and the legacy
-scheduler path (`scheduler_add`, `add_router_rule`), which are intentionally
-not denied. **Residual delegated-context gap:** a Lua script launched from an
-autonomous Agent run can still reach scheduler administration, memory mutation,
-message sending, `http_request` (including its `save_path` file writer) and
-similar effects through the bridge because the script context is not
-authenticated. Closing that gap requires threading
-trusted caller provenance (including the non-overridable channel/session) from
-the Agent request through synchronous and asynchronous Lua execution, which is
-a redesign rather than a policy-table change. Do not treat script-supplied
-`channel`/`session_id` as a trusted authorization boundary. Lua `storage` and
-other Lua modules also remain outside capability authorization; their direct
+The Lua `capability` module no longer constructs a caller from script-visible
+fields. Before a script is launched, the Lua capability captures the original
+capability caller into a bounded provenance record (magic, opaque token,
+caller class, channel, session, chat and source cap). The record is copied into
+the synchronous or asynchronous job context and then into the Lua runtime; the
+bridge reads it from the runtime, not from Lua globals. Script `opts`/`args`
+may supply only a destination `chat_id`, `source_cap` attribution and
+`max_output_bytes`; `channel` and `session_id` are ignored because they are
+authorization-bearing. Missing, zeroed, truncated or internally inconsistent
+provenance denies every bridge call.
+
+Agent and sub-agent launches are delegated: only the immutable policy table's
+`CLAW_CAP_EFFECT_READ_ONLY` IDs are allowed. Automation
+creation/confirmation/control, file mutation, scheduler administration, memory
+mutation, messaging/HTTP and other effects are denied before dispatch; unknown
+IDs fail closed. Explicitly trusted system and console launches (CLI `lua run`,
+System UI launcher, test harness, or a trusted C host using the explicit
+`cap_lua_run_script_ex()` provenance API) keep the pre-existing effectful
+access. A SYSTEM caller on the `automation` channel is downgraded to an Agent
+caller so the deny-by-default automation authorizer stays transitive, and an
+event-router `run_script` dispatch is downgraded to delegated router authority.
+Nested `thread` launches inherit the running script's provenance, and the async
+worker receives a private copy and refuses a job without valid provenance.
+
+Trusted system scripts are marked explicitly, not by a broad path rule. The Lua
+capability keeps a bounded list of SYSTEM-relative paths
+(`cap_lua_register_trusted_script()`); only an Agent/sub-agent launch of exactly
+that read-only firmware-baked script may be upgraded to trusted authority.
+Upgrades are refused when SYSTEM and DATA resolve to the same writable root, and
+router, autonomous and external launches never upgrade. The SYSTEM-image
+`skills_lab_downloader` script is registered because it is the only
+firmware-baked Agent-launched script that needs an effectful capability
+(`http_request`); the legacy scheduler helper is intentionally not registered
+and therefore stays read-only for Agent launches.
+
+Residual delegated-authority paths are documented rather than implied secure:
+event-router `run_script` dispatches are downgraded to delegated router
+authority because rule authorship is not tracked, so an agent-created rule
+cannot turn its script into system authority. The router can still execute
+non-Lua `call_cap` actions with the rule's configured caller (a separate
+event-routing policy concern). Lua `storage`, hardware, `thread` job control and
+other direct Lua modules remain outside capability authorization; their direct
 file writes are covered by the storage audit (STO-01), not by this policy
 table.
 
@@ -296,10 +321,9 @@ discard as a failure instead of claiming success. `automation_create`,
 `automation_update`, `automation_delete`,
 `automation_run_now`, `automation_cancel` and `automation_confirm` are **not**
 directly LLM-callable. The intended flow requires user confirmation; the Lua
-capability bridge refuses these automation-control IDs instead of accepting
-script-supplied `SYSTEM` authority, and full delegated provenance remains the
-residual AUTO-03 gap described under Security. The Web card shows structured
-draft fields.
+capability bridge refuses these automation-control IDs for delegated Agent
+scripts and accepts only explicitly trusted system/console provenance, as
+described under Security. The Web card shows structured draft fields.
 
 ## Resource usage and storage recovery
 
@@ -398,7 +422,7 @@ Device (ESP32-S3 N16R8, `ota_1`), previous build; not a current release sign-off
   `max_tool_calls` before executing a round's tools; the remaining token budget is
   passed as the per-request output cap, and missing provider usage is estimated
   conservatively.
-* Deterministic tasks and autonomous Agent runs share the deny-by-default policy table (`claw_cap_policy.c`); deterministic tasks accept only the default read-only set, Agent runs additionally accept exactly validated per-task read-only lists. The policy slice of AUTO-03 is implemented; full Lua delegated-context provenance remains open as described under Security.
+* Deterministic tasks and autonomous Agent runs share the deny-by-default policy table (`claw_cap_policy.c`); deterministic tasks accept only the default read-only set, Agent runs additionally accept exactly validated per-task read-only lists. The policy slice of AUTO-03 is implemented. Lua delegated-context provenance is captured from the original dispatcher, copied through the synchronous/asynchronous job lifecycle and enforced in the Lua capability bridge; host tests cover agent, trusted, missing-provenance and async cases. Device direct/legacy validation and the event-router rule-authorship residual remain open as described under Security.
 * Delivery status is independent from execution status; `notified` is true only
   after a confirmed Telegram delivery. The manager performs no outer delivery
   retry, so an ambiguous send is never replayed (AUTO-05).
@@ -448,7 +472,7 @@ Device (ESP32-S3 N16R8, `ota_1`), previous build; not a current release sign-off
 
 ## Limitations
 
-* Per-request output caps, per-task exclusive tool lists and bounded transient retry mechanisms exist; complete/partial outcome, uncertain replay and full Lua delegated-context authorization coverage are not yet release-validated (CORE-02/05, AUTO-03). The deny-by-default autonomous policy and fail-closed definition validation are implemented and host-tested. AUTO-06 draft preview and exact-draft confirmation are implemented and host-validated; device validation remains pending.
+* Per-request output caps, per-task exclusive tool lists and bounded transient retry mechanisms exist; complete/partial outcome, uncertain replay and full Lua delegated-context authorization coverage are not yet release-validated on device (CORE-02/05, AUTO-03). The deny-by-default autonomous policy, fail-closed definition validation and non-overridable Lua caller provenance are implemented and host-tested. AUTO-06 draft preview and exact-draft confirmation are implemented and host-validated; device validation remains pending.
 * `misfire: run_once` recovery exists but is experimental; the historical catch-up device test did not succeed (AUTO-01/02).
 * Durable occurrence acceptance and definition/scheduler reconciliation remain open (AUTO-01/02). The capability-update lifetime (AUTO-04) and explicit delivery journal (AUTO-05) have scoped implementations but still need their acceptance regressions; the delivery journal is not proof of real transport acceptance.
 * Actual current full build, runtime regression and board validation remain pending. See the audit and TODO rather than treating historical tests as current guarantees.

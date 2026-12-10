@@ -41,6 +41,9 @@ typedef struct {
     bool replace;
     bool sync_waiter;
     time_t created_at;
+    /* Borrowed for the duration of submit; submit copies it into the async
+     * job context. NULL/invalid provenance fails the launch closed. */
+    const claw_cap_provenance_t *provenance;
 } cap_lua_async_job_t;
 
 size_t cap_lua_get_package_path_dir_count(void);
@@ -55,6 +58,7 @@ esp_err_t cap_lua_runtime_execute_file(const char *path,
                                        const char *args_json,
                                        const char *job_id,
                                        uint32_t timeout_ms,
+                                       const claw_cap_provenance_t *provenance,
                                        volatile bool *stop_requested,
                                        cap_lua_runtime_log_fn_t log_fn,
                                        void *log_ctx,

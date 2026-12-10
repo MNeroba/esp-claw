@@ -466,10 +466,17 @@ static void run_lua_case(const char *case_name, uint32_t timeout_ms, const char 
 {
     char args_json[160];
     esp_err_t err;
+    claw_cap_provenance_t provenance = {0};
 
     memset(s_lua_case_output, 0, sizeof(s_lua_case_output));
     snprintf(args_json, sizeof(args_json), "{\"case\":\"%s\",\"base\":\"%s\"}", case_name, TEST_AUDIO_DIR);
-    err = cap_lua_run_script(TEST_HARNESS_PATH, args_json, timeout_ms, s_lua_case_output, sizeof(s_lua_case_output));
+    claw_cap_provenance_init_trusted_system(&provenance, false);
+    err = cap_lua_run_script_ex(&provenance,
+                                TEST_HARNESS_PATH,
+                                args_json,
+                                timeout_ms,
+                                s_lua_case_output,
+                                sizeof(s_lua_case_output));
     printf("Lua case '%s' returned %s\n%s\n", case_name, esp_err_to_name(err), s_lua_case_output);
     TEST_ASSERT_EQUAL(ESP_OK, err);
     if (expected) {
