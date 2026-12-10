@@ -33,6 +33,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
+#include "http_server_secrets.h"
 #include "nvs.h"
 #include "apps/esp_sntp.h"
 #include "freertos/task.h"
@@ -221,6 +222,19 @@ static const char *reset_reason_name(esp_reset_reason_t reason)
 static bool text_contains(const char *text, const char *needle)
 {
     return text && needle && needle[0] && strstr(text, needle) != NULL;
+}
+
+/* Redact any diagnostic text that contains one of the configured credentials.
+ * The field list is shared with config GET/POST so a newly added secret cannot
+ * be masked on one path while leaking through status diagnostics. */
+static bool text_contains_configured_secret(const char *text, const app_config_t *config)
+{
+    if (!text || !config) return false;
+#define CHECK_CONFIG_SECRET(field) \
+    if (text_contains(text, config->field)) return true;
+    HTTP_SERVER_SECRET_CONFIG_FIELDS(CHECK_CONFIG_SECRET)
+#undef CHECK_CONFIG_SECRET
+    return false;
 }
 
 /* Detect "scheme://user:password@host" fragments without allocating. */
@@ -691,13 +705,8 @@ static void collect_llm_error(status_snapshot_t *snapshot, const app_config_t *c
     error[sizeof(error) - 1] = '\0';
     if (!error[0]) return;
     if (text_contains_credential_url(error) ||
-        text_contains(error, config->llm_api_key) ||
-        text_contains(error, config->llm_base_url) ||
-        text_contains(error, config->tg_bot_token) ||
-        text_contains(error, config->search_brave_key) ||
-        text_contains(error, config->search_tavily_key) ||
-        text_contains(error, config->wifi_password) ||
-        text_contains(error, config->ap_password)) {
+        text_contains_configured_secret(error, config) ||
+        text_contains(error, config->llm_base_url)) {
         strlcpy(snapshot->llm_last_error, STATUS_REDACTED_ERROR_TEXT, sizeof(snapshot->llm_last_error));
         return;
     }

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "http_server_priv.h"
+#include "http_server_secrets.h"
 #include "app_capabilities.h"
 #include "claw_context_budget.h"
 
@@ -22,6 +23,17 @@
  * in `app_config_t` at the given offset. Keeping the table in one place
  * lets both the GET (partial read) and POST (partial write) handlers share
  * the same serialisation logic.
+ *
+ * Credential fields are NOT marked here. Their single source of truth is
+ * HTTP_SERVER_SECRET_CONFIG_FIELDS in http_server_secrets.h, which also
+ * drives GET masking, POST keep-on-placeholder handling and diagnostic
+ * redaction. Do not add per-field masking logic to this handler.
+ *
+ * `llm_base_url` and `tg_admin_user_id` are intentionally returned unmodified:
+ * the authenticated settings UI must edit them, and they are configuration
+ * identifiers rather than stored bearer credentials. Provider-error redaction
+ * still treats `llm_base_url` as credential-bearing because it can embed URL
+ * userinfo (see http_server_status_collect.c and http_server_llm_test_support.c).
  */
 
 #define CONFIG_FIELD(group, field) { \
@@ -196,81 +208,6 @@ static bool is_reasoning_effort(const char *value)
             strcmp(value, "max") == 0);
 }
 
-static bool is_sensitive_config_field(const char *name)
-{
-    static const char *SENSITIVE_FIELDS[] = {
-        "wifi_password",
-        "ap_password",
-        "llm_api_key",
-        "tg_bot_token",
-        "search_brave_key",
-        "search_tavily_key",
-        NULL,
-    };
-
-    for (const char **cursor = SENSITIVE_FIELDS; *cursor != NULL; cursor++) {
-        if (strcmp(name, *cursor) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* Mask secrets for GET responses: reveal prefix/suffix, replace the middle
- * with equal-length asterisks. Empty strings are returned unchanged. */
-static void mask_secret_value(const char *input, char *output, size_t output_size)
-{
-    if (!output || output_size == 0) {
-        return;
-    }
-    if (!input) {
-        output[0] = '\0';
-        return;
-    }
-
-    size_t len = strlen(input);
-    if (len == 0) {
-        output[0] = '\0';
-        return;
-    }
-
-    if (len <= 2) {
-        strlcpy(output, input, output_size);
-        return;
-    }
-
-    size_t prefix_len;
-    size_t suffix_len;
-    if (len > 20) {
-        prefix_len = 6;
-        suffix_len = 5;
-    } else if (len > 10) {
-        prefix_len = 2;
-        suffix_len = 2;
-    } else {
-        prefix_len = 1;
-        suffix_len = 1;
-    }
-
-    if (prefix_len + suffix_len >= len) {
-        strlcpy(output, input, output_size);
-        return;
-    }
-
-    size_t masked_len = len;
-    if (masked_len + 1 > output_size) {
-        strlcpy(output, input, output_size);
-        return;
-    }
-
-    memcpy(output, input, prefix_len);
-    memset(output + prefix_len, '*', len - prefix_len - suffix_len);
-    memcpy(output + prefix_len + (len - prefix_len - suffix_len),
-           input + len - suffix_len,
-           suffix_len);
-    output[masked_len] = '\0';
-}
-
 static esp_err_t validate_wifi_config_fields(const app_config_t *config, const char **message)
 {
     return app_config_validate_wifi(config, message);
@@ -297,9 +234,9 @@ static esp_err_t emit_config(httpd_req_t *req,
             continue;
         }
         const char *raw = field_value(config, field);
-        if (is_sensitive_config_field(field->name) && raw[0] != '\0') {
-            char masked[APP_CONFIG_STR_LEN];
-            mask_secret_value(raw, masked, sizeof(masked));
+        if (http_server_config_field_is_secret(field->name)) {
+            char masked[HTTP_SERVER_SECRET_PLACEHOLDER_LEN + 1];
+            http_server_secret_present(raw, masked, sizeof(masked));
             http_server_json_add_string(root, field->name, masked);
         } else {
             http_server_json_add_string(root, field->name, raw);
@@ -445,6 +382,16 @@ static esp_err_t config_post_handler(httpd_req_t *req)
             free(config);
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
                                        "Configuration value is too long");
+        }
+        /* A GET response represents any stored secret as an all-asterisk
+         * placeholder. If a client echoes it back, keep the value already
+         * loaded from NVS (or keep it empty) instead of overwriting it with a
+         * non-secret placeholder or a truncated variant of it. An empty string
+         * is still an explicit clear and a different value still replaces it. */
+        if (http_server_config_field_is_secret(field->name) &&
+                http_server_secret_is_placeholder(item->valuestring)) {
+            applied_count++;
+            continue;
         }
         if (strcmp(field->name, "search_provider") == 0 &&
                 (!cJSON_IsString(item) || (strcmp(item->valuestring, "tavily") != 0 &&

@@ -32,6 +32,7 @@ set(http_server_srcs
     "http_server_automation_api.c"
     "http_server_json.c"
     "http_server_runtime_diag.c"
+    "http_server_secrets.c"
     "http_server_utils.c"
 )
 

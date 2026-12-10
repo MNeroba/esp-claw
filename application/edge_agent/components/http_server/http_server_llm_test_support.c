@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "http_server_llm_test_support.h"
+#include "http_server_secrets.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -16,6 +17,8 @@
 #define LLM_TEST_MIN_SECRET_LENGTH  4
 #define LLM_TEST_MASK_SLACK         8
 #define LLM_TEST_MARKER_MAX         32
+#define LLM_TEST_REDACTED_MESSAGE \
+    "Provider error details redacted because they contained a credential."
 #define LLM_TEST_TOOL_NAME          "esp_claw_test"
 #define LLM_TEST_TOOL_RESULT_JSON   "{\"ok\":true}"
 
@@ -211,12 +214,38 @@ static void strip_url_credentials(char *buffer, size_t capacity)
     }
 }
 
+static void sanitize_configured_secrets(const app_config_t *config,
+                                        char *out,
+                                        size_t out_size)
+{
+    if (!config || !out || out_size == 0) {
+        return;
+    }
+    /* Secrets shorter than the safe masking threshold cannot be replaced
+     * without corrupting unrelated text; redact the whole diagnostic instead
+     * of leaving a fragment of a configured credential in it. */
+#define MASK_CONFIG_SECRET(field) \
+    do { \
+        if (config->field[0] != '\0') { \
+            if (strlen(config->field) < LLM_TEST_MIN_SECRET_LENGTH) { \
+                if (strstr(out, config->field) != NULL) { \
+                    strlcpy(out, LLM_TEST_REDACTED_MESSAGE, out_size); \
+                    return; \
+                } \
+            } else { \
+                mask_literal(out, out_size, config->field); \
+            } \
+        } \
+    } while (0);
+    HTTP_SERVER_SECRET_CONFIG_FIELDS(MASK_CONFIG_SECRET)
+#undef MASK_CONFIG_SECRET
+}
+
 void sanitize_error_message(const app_config_t *config,
                             const char *input,
                             char *out,
                             size_t out_size)
 {
-    const char *secrets[6];
     size_t copy_limit;
     size_t i;
 
@@ -239,17 +268,7 @@ void sanitize_error_message(const app_config_t *config,
     }
 
     if (config) {
-        secrets[0] = config->llm_api_key;
-        secrets[1] = config->tg_bot_token;
-        secrets[2] = config->search_brave_key;
-        secrets[3] = config->search_tavily_key;
-        secrets[4] = config->wifi_password;
-        secrets[5] = config->ap_password;
-        for (i = 0; i < sizeof(secrets) / sizeof(secrets[0]); i++) {
-            if (secrets[i] && secrets[i][0]) {
-                mask_literal(out, out_size, secrets[i]);
-            }
-        }
+        sanitize_configured_secrets(config, out, out_size);
     }
     for (i = 0; i < sizeof(LLM_TEST_SECRET_PATTERNS) / sizeof(LLM_TEST_SECRET_PATTERNS[0]); i++) {
         mask_pattern(out, out_size, &LLM_TEST_SECRET_PATTERNS[i]);

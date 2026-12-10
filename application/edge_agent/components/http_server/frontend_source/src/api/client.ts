@@ -3,11 +3,7 @@ import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 
-const TAR_BLOCK = 512;
-const TAR_MAX_DEPTH = 3;
-const TAR_MAX_FILES = 50;
-
-type BlobBytes = Uint8Array<ArrayBuffer>;
+import { downloadFolderArchive } from './folderArchive';
 
 export type AppConfig = {
   wifi_ssid: string;
@@ -113,7 +109,7 @@ export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
 };
 
 /** Sensitive NVS fields masked on GET (must stay in sync with
- * is_sensitive_config_field() in http_server_config_api.c). */
+ * HTTP_SERVER_SECRET_CONFIG_FIELDS in http_server_secrets.h). */
 export const SECRET_CONFIG_FIELDS: readonly (keyof AppConfig)[] = [
   'wifi_password',
   'ap_password',
@@ -1073,95 +1069,18 @@ export async function deletePath(path: string, options: { recursive?: boolean } 
   return request<unknown>(url, { method: 'DELETE' }, 'Failed to delete path');
 }
 
-function makeBlobBytes(size: number): BlobBytes {
-  return new Uint8Array(new ArrayBuffer(size));
-}
-
-function tarHeader(name: string, size: number): BlobBytes {
-  const buf = makeBlobBytes(TAR_BLOCK);
-  const enc = new TextEncoder();
-  const write = (offset: number, len: number, val: string) => {
-    const bytes = enc.encode(val);
-    buf.set(bytes.subarray(0, Math.min(bytes.length, len)), offset);
-  };
-  write(0, 100, name);
-  write(100, 8, '0000644\0');
-  write(108, 8, '0000000\0');
-  write(116, 8, '0000000\0');
-  write(124, 12, size.toString(8).padStart(11, '0') + '\0');
-  write(136, 12, '00000000000\0');
-  buf[156] = 48; // '0' = regular file
-  // checksum placeholder (spaces)
-  for (let i = 148; i < 156; i++) buf[i] = 32;
-  let chksum = 0;
-  for (const byte of buf) chksum += byte;
-  write(148, 7, chksum.toString(8).padStart(6, '0') + '\0');
-  buf[155] = 32;
-  return buf;
-}
-
-type CollectedFile = { path: string; relativeName: string; size: number };
-
-async function collectFiles(
-  basePath: string,
-  prefix: string,
-  depth: number,
-  result: CollectedFile[],
-  signal?: AbortSignal,
-): Promise<void> {
-  if (depth > TAR_MAX_DEPTH || result.length >= TAR_MAX_FILES) return;
-  signal?.throwIfAborted();
-  let offset = 0;
-  while (result.length < TAR_MAX_FILES) {
-    const data = await fetchFileList(basePath, { signal, offset, limit: 200 });
-    const entries = data.entries ?? [];
-    for (const entry of entries) {
-      signal?.throwIfAborted();
-      if (result.length >= TAR_MAX_FILES) break;
-      /* A corrupt/inaccessible slot has no safe path; never recurse into it. */
-      if (entry.accessible === false || entry.invalid_name || !entry.path) continue;
-      const name = prefix ? prefix + '/' + entry.name : entry.name;
-      if (entry.is_dir) {
-        await collectFiles(entry.path, name, depth + 1, result, signal);
-      } else {
-        result.push({ path: entry.path, relativeName: name, size: entry.size });
-      }
-    }
-    if (!data.has_more || entries.length === 0) break;
-    offset += entries.length;
-  }
-}
-
+/** Build a folder TAR only after the whole tree has been listed and every
+ * file matched its listed size; rejects instead of returning a partial blob. */
 export async function downloadFolderTar(
   path: string,
   onProgress?: (done: number, total: number) => void,
   signal?: AbortSignal,
 ): Promise<Blob> {
-  const files: CollectedFile[] = [];
-  await collectFiles(path, '', 1, files, signal);
-  if (files.length === 0) {
-    throw new Error('No files found in directory');
-  }
-
-  const total = files.length;
-  const parts: BlobPart[] = [];
-
-  for (const [i, f] of files.entries()) {
-    signal?.throwIfAborted();
-    const resp = await fetch(fileUrl(f.path), { cache: 'no-store', signal });
-    if (!resp.ok) throw new Error(`Failed to download ${f.path}`);
-    const content: BlobBytes = new Uint8Array(await resp.arrayBuffer());
-
-    parts.push(tarHeader(f.relativeName, content.length));
-    parts.push(content);
-    const pad = (TAR_BLOCK - (content.length % TAR_BLOCK)) % TAR_BLOCK;
-    if (pad > 0) parts.push(makeBlobBytes(pad));
-
-    onProgress?.(i + 1, total);
-  }
-
-  parts.push(makeBlobBytes(TAR_BLOCK * 2));
-  return new Blob(parts, { type: 'application/x-tar' });
+  return downloadFolderArchive(
+    path,
+    { list: fetchFileList, fileUrl },
+    { onProgress, signal },
+  );
 }
 
 export async function restartDevice() {
