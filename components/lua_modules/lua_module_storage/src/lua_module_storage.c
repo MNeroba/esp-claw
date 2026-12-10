@@ -18,6 +18,7 @@
 #include "cap_lua.h"
 #include "claw_paths.h"
 #include "claw_utils_file.h"
+#include "claw_utils_file_pin.h"
 #include "nvs.h"
 
 #define LUA_STORAGE_NVS_NAMESPACE "lua_apps"
@@ -187,6 +188,15 @@ static int lua_module_storage_mkdir(lua_State *L)
     return 1;
 }
 
+/* Absolute DATA paths can be checked against the transient attachment pin
+ * registry. Relative paths are not resolved here and remain a documented
+ * STO-03 gap; do not pretend an unprovable path is safe. */
+static bool lua_storage_path_pinned(const char *path, bool descendants)
+{
+    if (!path || path[0] != '/') return false;
+    return claw_utils_file_pin_check_mutation(path, descendants) != ESP_OK;
+}
+
 static int lua_module_storage_write_file(lua_State *L)
 {
     size_t path_len = 0;
@@ -194,6 +204,9 @@ static int lua_module_storage_write_file(lua_State *L)
     luaL_argcheck(L, strlen(path) == path_len, 1, "path contains a NUL byte");
     size_t content_len = 0;
     const char *content = luaL_checklstring(L, 2, &content_len);
+    if (lua_storage_path_pinned(path, false)) {
+        return luaL_error(L, "write refused for pinned path: %s", path);
+    }
     esp_err_t err = claw_utils_file_write_atomic(path, content, content_len);
     if (err != ESP_OK) {
         return luaL_error(L, "write not confirmed for %s (%s); check destination and recovery files before retrying",
@@ -309,6 +322,9 @@ static int lua_module_storage_remove(lua_State *L)
     const char *path = luaL_checklstring(L, 1, &path_len);
     luaL_argcheck(L, strlen(path) == path_len, 1, "path contains a NUL byte");
 
+    if (lua_storage_path_pinned(path, true)) {
+        return luaL_error(L, "remove refused for pinned path: %s", path);
+    }
     /* ESP-IDF remove() may only unlink; directories require rmdir(). */
     int result = unlink(path);
     if (result != 0 && errno == EISDIR) {
@@ -408,6 +424,9 @@ static int lua_module_storage_remove_tree(lua_State *L)
         if (error) break;
         tree->path[i] = '/';
     }
+    if (!error && lua_storage_path_pinned(tree->path, true)) {
+        return luaL_error(L, "remove_tree refused for pinned path: %s", tree->path);
+    }
     if (!error) error = storage_remove_tree(tree, 0);
     if (error && !missing_parent) {
         lua_pushnil(L);
@@ -423,6 +442,9 @@ static int lua_module_storage_rename(lua_State *L)
     const char *old_path = luaL_checkstring(L, 1);
     const char *new_path = luaL_checkstring(L, 2);
 
+    if (lua_storage_path_pinned(old_path, true) || lua_storage_path_pinned(new_path, true)) {
+        return luaL_error(L, "rename refused for pinned path: %s -> %s", old_path, new_path);
+    }
     if (rename(old_path, new_path) != 0) {
         return luaL_error(L, "rename failed from %s to %s: %s", old_path, new_path, strerror(errno));
     }
