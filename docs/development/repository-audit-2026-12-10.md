@@ -1260,3 +1260,9 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - CORE-03 alignment: packed index entries no longer take addresses of uint32_t members; UBSan reports are gone.
 - VAL-01/02/PARTIAL: validation snapshot records 25 host PASS suites, frontend/docs/firmware builds, macOS toolchain-blocked suites and baseline harness gaps. Board/Telegram/FATFS/power-loss gates remain.
 - UI-01: final gzip 229,675 B, 127+129 checks PASS.
+
+### Round 11 implementation slices
+
+- STO-03/PARTIAL: shared attachment store + pure mutation fence; Files/cap_files/absolute Lua conflicts, manifest self-protection, tracked media read-time verification, bounded Web Chat history statuses and Telegram photo/document identity. Consumer/fence/store suites PASS. Non-cooperating writers, relative Lua paths, 24-record window, FATFS power loss and real-device attachment cycles remain.
+- VAL-01/PARTIAL: six previously failing host harnesses moved to PASS; Linux-only GNU-ld/Lua suites remain explicit SKIP; validation snapshot and toolchain gaps documented.
+- VAL-02/HW-01/PARTIAL: final clean firmware flashed to both OTA slots; two restarts, UI byte identity/no-store, preserved DATA/config, authenticated route smoke and manifest self-protection verified. GPIO38/RMT, BLE/Wi-Fi stress, OTA switching, Telegram and power-loss matrices remain.

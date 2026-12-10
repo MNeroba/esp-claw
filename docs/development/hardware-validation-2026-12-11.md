@@ -1,0 +1,34 @@
+# Hardware validation — 2026-12-11
+
+Board: ESP32-S3 N16R8, `/dev/cu.usbmodem5D010888401`, WiFi `192.168.8.207`.
+Firmware: `v0.1.0-425-g398d3625`, clean git commit, IDF 5.5.3, app 2,612,256 B,
+SHA-256 `9bdffc82c2ffea7422b8355e849b11a989a8b0ee4b2ddbc65913ff5696d53996`.
+Both `ota_0` and `ota_1` were written with this image; otadata reports the active
+entry valid.
+
+## Verified
+
+- Power-on boot and two authenticated software restarts; each returned a new
+  `boot_id`, `Software restart`, same clean git version, no unexpected reset.
+- UI served from the device is byte-identical to the tracked gzip:
+  229,675 B, SHA-256 `d61af2bb8b8deb5bc7353795873f99ccacdbfee70ead906c95c0d42e10c9765f`,
+  `Content-Encoding: gzip`, one `Cache-Control: no-store, max-age=0`.
+- DATA memory files unchanged before/after flash and restarts:
+  `identity.md 7e1cf620…f990`, `soul.md ff897c18…3fdf`,
+  `user.md 43518ec4…2ccd`, `memory_records.jsonl 466a8cf6…0c51`,
+  `memory_index.json be5d3f18…a06a`.
+- Config preserved (`led_indicator=1,off…`, `memory_mode=smart`,
+  `auto_compaction=true`, `context_target_tokens=16384`, `recent_messages=12`).
+- Authenticated routes `/api/status`, `/api/config`, `/api/automations`,
+  `/api/webim/sessions`, `/api/files`, `/api/skills`, `/api/lua-modules`,
+  `/api/capabilities` return 200.
+- Manifest self-protection: uploading `/attachment_manifest.txt` returns
+  HTTP 409 `attachment_manifest_conflict` and creates no file.
+- Internal heap ≈184.6 KiB free, PSRAM ≈5.39 MiB free after boot.
+
+## Not yet verified on hardware
+
+GPIO38/RMT visual behavior and recovery, BLE presence/Wi-Fi reconnect stress,
+OTA slot switching/rollback, Telegram live send/retry, attachment manifest
+power-loss/reboot with real tracked files, FATFS fault injection, full RU/EN
+browser matrix and LLM requests. These remain HW/VAL gates.

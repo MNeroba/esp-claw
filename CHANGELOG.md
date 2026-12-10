@@ -2,6 +2,19 @@
 
 ## 2026-12-10
 
+### Durable attachment fencing, consumers and hardware smoke
+
+* Fence tracked attachments in Files, cap_files and absolute Lua storage;
+  protect the manifest/quarantine/txn files and verify tracked media/history
+  consumers with explicit unavailable/changed results (Telegram identity included).
+* Add a process-wide locked attachment store and host consumer/fence suites.
+* Repair six host harnesses (FreeRTOS stub, scoped cJSON warnings, upload
+  extraction) so VAL can run more of the matrix on macOS.
+* Flash both OTA slots with clean `v0.1.0-425-g398d3625`; two restarts, exact UI
+  gzip/no-store, preserved DATA/config, route smoke and 409 manifest
+  self-protection verified on the board. GPIO38/RMT, BLE/Wi-Fi stress, OTA
+  switching, Telegram, FATFS power loss and full browser matrix remain.
+
 ### Durable attachment manifest, delivery retry and validation snapshot
 
 * Persist a bounded versioned attachment manifest under DATA with atomic
