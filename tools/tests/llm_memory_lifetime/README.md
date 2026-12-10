@@ -35,6 +35,18 @@ tool fixtures. Context array assembly allocates only its parsed tree; wrapping
 does not allocate another copy of a schema's large string. The existing fallback
 for a malformed descriptor schema is retained.
 
+The CORE-03 outcome test compiles the current production definitions of the
+assistant tool-call append, tool-result builder, final-text finalizer,
+tool-round persistence callback and message rollback helper. It drives a mocked
+capability dispatch through real cJSON allocation hooks and fails every
+allocation position of a two-tool round. Each failure must return an error,
+roll the runtime message list back to its pre-round state (no orphan assistant
+tool call or partial tool result), keep bounded dispatch evidence, and never
+re-invoke a capability. It also covers capability errors, cancellation before
+and after the first dispatch, missing tool-call ids, malformed runtime
+destinations, final-text allocation failure and a persistence-failure truth
+table for the completion observer's `context_persisted` flag.
+
 The same allocation ledger checks the actual backend init/deinit definitions,
 including failure to allocate the context, model and optional reasoning string.
 Configuration values survive successful initialization; every failed allocation

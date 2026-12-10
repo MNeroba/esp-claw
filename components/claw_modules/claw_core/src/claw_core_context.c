@@ -206,7 +206,7 @@ esp_err_t claw_core_append_assistant_tool_calls(cJSON *messages,
 {
     cJSON *assistant = NULL;
 
-    if (!messages || !response) {
+    if (!messages || !response || !cJSON_IsArray(messages)) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!response->raw_message_json || !response->raw_message_json[0]) {
@@ -214,23 +214,35 @@ esp_err_t claw_core_append_assistant_tool_calls(cJSON *messages,
     }
 
     assistant = cJSON_ParseWithOpts(response->raw_message_json, NULL, 1);
-    if (!assistant) {
+    if (!assistant || !cJSON_IsObject(assistant)) {
         cJSON_Delete(assistant);
         return ESP_ERR_INVALID_STATE;
     }
-    cJSON_AddItemToArray(messages, assistant);
+    if (!cJSON_AddItemToArray(messages, assistant)) {
+        cJSON_Delete(assistant);
+        return ESP_ERR_INVALID_ARG;
+    }
     return ESP_OK;
 }
 
-void claw_core_finish_from_plain_text(uint32_t request_id,
-                                      const claw_core_llm_response_t *llm_response,
-                                      claw_core_response_t *response)
+esp_err_t claw_core_finish_from_plain_text(uint32_t request_id,
+                                           const claw_core_llm_response_t *llm_response,
+                                           claw_core_response_t *response)
 {
     const char *text = (llm_response && llm_response->text) ? llm_response->text : "";
+    char *text_copy;
+
+    if (!response) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    text_copy = claw_utils_string_dup(text);
+    if (!text_copy) {
+        return ESP_ERR_NO_MEM;
+    }
 
     response->completion_type = CLAW_CORE_COMPLETION_DONE;
     free(response->text);
-    response->text = claw_utils_string_dup(text);
+    response->text = text_copy;
     free(response->error_message);
     response->error_message = NULL;
 
@@ -239,6 +251,26 @@ void claw_core_finish_from_plain_text(uint32_t request_id,
              claw_core_log_snippet_len(text),
              claw_core_log_snippet(text),
              claw_core_log_snippet_suffix(text));
+    return ESP_OK;
+}
+
+/** Drop every message appended after `keep`. A failed tool round must not
+ *  leave an assistant tool call without its matching result messages. */
+static void truncate_message_array(cJSON *messages, size_t keep)
+{
+    int count;
+
+    if (!messages || !cJSON_IsArray(messages)) {
+        return;
+    }
+    while ((count = cJSON_GetArraySize(messages)) > (int)keep) {
+        cJSON *item = cJSON_DetachItemFromArray(messages, count - 1);
+
+        if (!item) {
+            break;
+        }
+        cJSON_Delete(item);
+    }
 }
 
 esp_err_t claw_core_append_tool_results_messages(claw_core_state_t *core,
@@ -247,20 +279,33 @@ esp_err_t claw_core_append_tool_results_messages(claw_core_state_t *core,
                                                  const claw_core_request_t *request,
                                                  char *tool_summary,
                                                  size_t tool_summary_size,
-                                                 char **out_tool_results_json)
+                                                 char **out_tool_results_json,
+                                                 claw_core_tool_round_outcome_t *out_outcome)
 {
     cJSON *tool_results = NULL;
     char *tool_results_json = NULL;
+    size_t runtime_message_count;
     size_t i;
     esp_err_t ret = ESP_OK;
+    claw_core_tool_round_outcome_t outcome = {0};
 
+    if (out_outcome) {
+        *out_outcome = (claw_core_tool_round_outcome_t) {0};
+    }
     if (!core || !runtime_messages || !response || !request || !out_tool_results_json) {
         return ESP_ERR_INVALID_ARG;
     }
+    *out_tool_results_json = NULL;
     if (!core->call_cap) {
         return ESP_ERR_INVALID_STATE;
     }
-    *out_tool_results_json = NULL;
+    if (!cJSON_IsArray(runtime_messages)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (response->tool_call_count > 0 && !response->tool_calls) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    runtime_message_count = (size_t)cJSON_GetArraySize(runtime_messages);
 
     tool_results = cJSON_CreateArray();
     if (!tool_results) {
@@ -279,6 +324,7 @@ esp_err_t claw_core_append_tool_results_messages(claw_core_state_t *core,
             ESP_LOGW(TAG, "tool_call request=%" PRIu32 " cancelled before dispatch",
                      request->request_id);
             ret = CLAW_ENDPOINT_ERR_CANCELLED;
+            outcome.incomplete = outcome.dispatched > 0;
             goto cleanup;
         }
 
@@ -289,16 +335,33 @@ esp_err_t claw_core_append_tool_results_messages(claw_core_state_t *core,
                  claw_core_log_snippet(response->tool_calls[i].arguments_json),
                  claw_core_log_snippet_suffix(response->tool_calls[i].arguments_json));
 
+        /* Count the dispatch before entering it: a capability may complete an
+         * external action and still fail while handing its output back. */
+        outcome.dispatched++;
         err = core->call_cap(response->tool_calls[i].name,
                              response->tool_calls[i].arguments_json,
                              request,
                              &tool_output,
                              core->cap_user_ctx);
+
+        /* Keep bounded evidence of every dispatched call even if the result
+         * message itself cannot be allocated below. */
+        if (tool_summary && tool_summary_size > 0 && response->tool_calls[i].name) {
+            esp_err_t summary_err = claw_core_append_tool_summary_line(tool_summary,
+                                                                       tool_summary_size,
+                                                                       response->tool_calls[i].name,
+                                                                       err == ESP_OK);
+            if (summary_err != ESP_OK) {
+                ESP_LOGW(TAG, "tool summary truncated for request=%" PRIu32, request->request_id);
+            }
+        }
+
         if (err != ESP_OK && !tool_output) {
             tool_output = claw_utils_string_dup(esp_err_to_name(err));
         }
         if (!tool_output) {
-            ret = ESP_ERR_NO_MEM;
+            ret = err == ESP_OK ? ESP_ERR_INVALID_RESPONSE : ESP_ERR_NO_MEM;
+            outcome.incomplete = true;
             goto cleanup;
         }
 
@@ -310,53 +373,76 @@ esp_err_t claw_core_append_tool_results_messages(claw_core_state_t *core,
                  claw_core_log_snippet(tool_output),
                  claw_core_log_snippet_suffix(tool_output));
 
-        if (tool_summary && tool_summary_size > 0 && response->tool_calls[i].name) {
-            esp_err_t summary_err = claw_core_append_tool_summary_line(tool_summary,
-                                                                       tool_summary_size,
-                                                                       response->tool_calls[i].name,
-                                                                       err == ESP_OK);
-            if (summary_err != ESP_OK) {
-                ESP_LOGW(TAG, "tool summary truncated for request=%" PRIu32, request->request_id);
-            }
-        }
-
         tool_message = cJSON_CreateObject();
         if (!tool_message) {
             free(tool_output);
             ret = ESP_ERR_NO_MEM;
+            outcome.incomplete = true;
             goto cleanup;
         }
 
-        cJSON_AddStringToObject(tool_message, "role", "tool");
-        cJSON_AddStringToObject(tool_message, "tool_call_id", response->tool_calls[i].id);
-        cJSON_AddStringToObject(tool_message, "content", tool_output);
-        cJSON_AddBoolToObject(tool_message, "is_error", err != ESP_OK);
+        if (!cJSON_AddStringToObject(tool_message, "role", "tool") ||
+                !cJSON_AddStringToObject(tool_message, "tool_call_id",
+                                         response->tool_calls[i].id) ||
+                !cJSON_AddStringToObject(tool_message, "content", tool_output) ||
+                !cJSON_AddBoolToObject(tool_message, "is_error", err != ESP_OK)) {
+            cJSON_Delete(tool_message);
+            free(tool_output);
+            ret = ESP_ERR_NO_MEM;
+            outcome.incomplete = true;
+            goto cleanup;
+        }
         free(tool_output);
+        tool_output = NULL;
 
         runtime_copy = cJSON_Duplicate(tool_message, true);
         if (!runtime_copy) {
             cJSON_Delete(tool_message);
             ret = ESP_ERR_NO_MEM;
+            outcome.incomplete = true;
             goto cleanup;
         }
-        cJSON_AddItemToArray(runtime_messages, runtime_copy);
-        cJSON_AddItemToArray(tool_results, tool_message);
+        if (!cJSON_AddItemToArray(runtime_messages, runtime_copy)) {
+            cJSON_Delete(runtime_copy);
+            cJSON_Delete(tool_message);
+            ret = ESP_ERR_INVALID_ARG;
+            outcome.incomplete = true;
+            goto cleanup;
+        }
+        runtime_copy = NULL;
+        if (!cJSON_AddItemToArray(tool_results, tool_message)) {
+            cJSON_Delete(tool_message);
+            ret = ESP_ERR_INVALID_ARG;
+            outcome.incomplete = true;
+            goto cleanup;
+        }
+        tool_message = NULL;
+        outcome.result_messages++;
     }
 
     tool_results_json = cJSON_PrintUnformatted(tool_results);
     if (!tool_results_json) {
         ret = ESP_ERR_NO_MEM;
+        outcome.incomplete = true;
         goto cleanup;
     }
 
     *out_tool_results_json = tool_results_json;
     tool_results_json = NULL;
+    outcome.incomplete = outcome.dispatched > outcome.result_messages;
+    ret = ESP_OK;
 
 cleanup:
+    if (ret != ESP_OK) {
+        truncate_message_array(runtime_messages, runtime_message_count);
+    }
     if (tool_results_json) {
         cJSON_free(tool_results_json);
     }
     cJSON_Delete(tool_results);
+    if (out_outcome) {
+        *out_outcome = outcome;
+    }
     return ret;
 }
 

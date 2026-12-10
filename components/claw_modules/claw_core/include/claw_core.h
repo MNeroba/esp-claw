@@ -230,6 +230,20 @@ struct claw_core_response {
     uint32_t prompt_tokens;
     uint32_t completion_tokens;
     bool usage_estimated;
+    /* Truthful side-effect accounting for retry/automation clients. A
+     * capability can complete an external action even when its result cannot
+     * be attached, serialized or persisted afterwards. */
+    /** Capability dispatch attempts, not merely tool calls requested by the
+     *  model. Non-zero means retrying the whole run could repeat an effect;
+     *  non-idempotent capabilities must not be replayed automatically. */
+    uint32_t tool_calls_dispatched;
+    /** At least one dispatched capability has no fully built and persisted
+     *  tool result. The effect happened or may have happened: never report it
+     *  as "not executed" and do not retry it automatically. */
+    bool tool_effects_uncertain;
+    /** All user messages, completed tool rounds and the final answer were
+     *  saved by the configured context persistence callback. */
+    bool context_persisted;
 };
 
 typedef struct {
@@ -238,7 +252,9 @@ typedef struct {
     const char *final_text;            /* may be NULL or empty */
     const char *context_providers_csv; /* providers that injected non-empty content */
     const char *tool_calls_csv;        /* tool calls invoked across all rounds */
-    /** All user messages consumed by this run and its final answer were saved. */
+    /** All user messages consumed by this run, every completed tool round and
+     *  the final answer were saved. False when any part of the history is
+     *  known to be missing. */
     bool context_persisted;
 } claw_core_completion_summary_t;
 

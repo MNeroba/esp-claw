@@ -150,6 +150,14 @@ esp_err_t claw_core_persist_context_final_if_configured(claw_core_state_t *core,
     return persist_context_batch_if_configured(core, request, records, record_count, true, turn_successful);
 }
 
+bool claw_core_context_persistence_complete(bool user_messages_persisted,
+                                            bool tool_rounds_persisted,
+                                            bool final_message_persisted)
+{
+    return user_messages_persisted && tool_rounds_persisted &&
+           final_message_persisted;
+}
+
 char *claw_core_build_context_failure_trace(const char *error_message,
                                             const char *tool_summary)
 {

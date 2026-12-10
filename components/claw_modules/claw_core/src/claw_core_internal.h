@@ -81,6 +81,16 @@ typedef struct {
     char *content;
 } claw_core_cached_context_t;
 
+/** Per-round capability accounting. `dispatched` counts calls that entered the
+ *  capability dispatch path, including calls that may have changed external
+ *  state even when no complete result message could be built. */
+typedef struct {
+    uint32_t dispatched;
+    uint32_t result_messages;
+    /** A dispatched call has no complete result message for this round. */
+    bool incomplete;
+} claw_core_tool_round_outcome_t;
+
 typedef enum {
     CLAW_CORE_CONTROL_ABORT_REASON_NONE = 0,
     CLAW_CORE_CONTROL_ABORT_REASON_CANCEL,
@@ -220,10 +230,11 @@ esp_err_t claw_core_append_tool_results_messages(claw_core_state_t *core,
                                                  const claw_core_request_t *request,
                                                  char *tool_summary,
                                                  size_t tool_summary_size,
-                                                 char **out_tool_results_json);
-void claw_core_finish_from_plain_text(uint32_t request_id,
-                                      const claw_core_llm_response_t *llm_response,
-                                      claw_core_response_t *response);
+                                                 char **out_tool_results_json,
+                                                 claw_core_tool_round_outcome_t *out_outcome);
+esp_err_t claw_core_finish_from_plain_text(uint32_t request_id,
+                                           const claw_core_llm_response_t *llm_response,
+                                           claw_core_response_t *response);
 
 void claw_core_control_set_phase(claw_core_state_t *core, claw_core_agent_loop_phase_t phase);
 void claw_core_control_set_current_tool(claw_core_state_t *core, const char *tool_name);
@@ -260,6 +271,10 @@ esp_err_t claw_core_persist_context_final_if_configured(claw_core_state_t *core,
                                                         const char *assistant_final_json,
                                                         const char *assistant_text,
                                                         bool turn_successful);
+/** Combine the persistence outcomes that make up a complete run history. */
+bool claw_core_context_persistence_complete(bool user_messages_persisted,
+                                            bool tool_rounds_persisted,
+                                            bool final_message_persisted);
 void claw_core_log_context_persist_failure(const claw_core_request_t *request,
                                            const char *operation,
                                            esp_err_t err);

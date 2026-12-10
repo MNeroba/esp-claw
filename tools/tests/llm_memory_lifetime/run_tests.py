@@ -47,11 +47,12 @@ def main() -> None:
     cjson = args.cjson_dir.resolve()
     if not all((cjson / name).is_file() for name in ("cJSON.c", "cJSON.h")):
         parser.error("--cjson-dir must contain cJSON.c and cJSON.h")
-    includes = [ENDPOINT / "include", cjson, MODULES / "claw_core/src"]
+    includes = [HERE / "include", ENDPOINT / "include", cjson, MODULES / "claw_core/src"]
     includes += [MODULES / name / "include" for name in
                  ("claw_endpoint", "claw_utils", "claw_http", "claw_core", "claw_cap")]
     common = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-Wall", "-Wextra",
-              "-Werror", "-Wno-unused-parameter", "-fno-omit-frame-pointer",
+              "-Werror", "-Wno-unused-parameter", "-Wno-macro-redefined",
+              "-Wno-deprecated-declarations", "-fno-omit-frame-pointer",
               "-include", str(ENDPOINT / "include/host_compat.h")]
     if args.sanitize:
         common += ["-fsanitize=address,undefined"]
@@ -65,6 +66,23 @@ def main() -> None:
             "append_message_array_json", "append_tool_array_json"]))
         (temp / "cap_functions.inc").write_text(definitions(cap, [
             "claw_cap_add_capped_description", "claw_cap_build_llm_tools_json"]))
+        (temp / "tool_context_functions.inc").write_text(definitions(context, [
+            "truncate_message_array",
+            "claw_core_append_assistant_tool_calls",
+            "claw_core_append_tool_results_messages",
+            "claw_core_finish_from_plain_text"]))
+        (temp / "tool_utils_functions.inc").write_text(definitions(
+            MODULES / "claw_core/src/claw_core_utils.c",
+            ["claw_core_append_tool_summary_line"]))
+        (temp / "tool_persist_functions.inc").write_text(definitions(
+            MODULES / "claw_core/src/claw_core_context_persist.c", [
+                "persist_context_batch_if_configured",
+                "claw_core_persist_context_tool_round_if_configured",
+                "claw_core_context_persistence_complete"]))
+        (temp / "tool_agent_loop_functions.inc").write_text(definitions(
+            MODULES / "claw_core/src/claw_core_agent_loop.c", [
+                "tool_call_is_valid",
+                "rollback_runtime_messages"]))
         backend_context = re.search(
             r"^typedef struct \{[^}]*\} openai_compatible_backend_ctx_t;",
             backend.read_text(), re.M)
@@ -85,6 +103,11 @@ def main() -> None:
         subprocess.run(common + ["-I" + str(temp), str(HERE / "test_json_lifetime.c"),
                        str(cjson / "cJSON.c"), "-lm", "-o", str(json_binary)], check=True)
         subprocess.run([str(json_binary)], check=True)
+
+        tool_binary = temp / "test_tool_outcome"
+        subprocess.run(common + ["-I" + str(temp), str(HERE / "test_tool_outcome.c"),
+                       str(cjson / "cJSON.c"), "-lm", "-o", str(tool_binary)], check=True)
+        subprocess.run([str(tool_binary)], check=True)
 
         sources = [HERE / "test_transport.c", ENDPOINT / "host_crypto.c",
                    ENDPOINT / "host_platform.c",
