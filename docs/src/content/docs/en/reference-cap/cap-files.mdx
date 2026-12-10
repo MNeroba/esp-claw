@@ -1,6 +1,6 @@
 ---
 title: cap_files — filesystem operations
-description: Filesystem reference capability—read, write, edit, copy, move, and delete operations over a managed FATFS tree with path-safety rules.
+description: File read, write, copy, move, list, and delete operations over the configured DATA and SYSTEM roots.
 ---
 
 import LinkToSource from '@/components/LinkToSource.astro';
@@ -10,140 +10,53 @@ Source: <LinkToSource relativePath="components/claw_capabilities/cap_files/src/c
 
 ## Role
 
-`cap_files` is the **reference filesystem capability**: it exposes file read/write, edit, copy, move, and delete operations on a managed FATFS directory to the LLM and automation rules, and shows how to wrap filesystem access as tools safely on embedded targets.
-
-The default managed root is `/fatfs`; change it at init with `cap_files_set_base_dir()`.
+`cap_files` exposes filesystem operations on the configured storage roots. It resolves both roots through `claw_paths`: DATA is writable; SYSTEM is the read-only firmware filesystem. The DATA mount can be flash storage or an SD card. At least one configured root is required before registering the capability group.
 
 ## Tools exposed
 
 | Tool ID | Purpose | Input |
 |---------|---------|-------|
 | `read_file` | Read a text file | `path` |
-| `write_file` | Create or overwrite a file | `path`, `content` |
-| `edit_file` | Replace the first matching substring | `path`, `old_string`, `new_string` |
-| `delete_file` | Delete a file | `path` |
-| `copy_file` | Copy a file to a new path | `src_path`, `dst_path` |
-| `move_file` | Move a file to a new path | `src_path`, `dst_path` |
-| `list_dir` | Recursively list files under the tree | optional `keyword` |
+| `write_file` | Create or overwrite a text file | `path`, `content` |
+| `delete_file` | Delete a regular file | `path` |
+| `copy_file` | Copy a regular file to a new or existing path | `src_path`, `dst_path` |
+| `move_file` | Move a regular file within writable DATA | `src_path`, `dst_path` |
+| `list_dir` | Recursively list files across configured roots | optional `keyword` |
 
-All tools are flagged `CLAW_CAP_FLAG_CALLABLE_BY_LLM`.
+The descriptors have the `CLAW_CAP_FLAG_CALLABLE_BY_LLM` flag. Actual access also depends on the caller's capability policy; the flag does not authorize an automation to mutate files.
 
 ## Path safety
 
-The core guard is strict boundary checks to block path traversal:
-
-```c
-static bool cap_files_path_is_valid(const char *path)
-{
-    // Disallow ".." (stay under base_dir)
-    if (strstr(path, "..") != NULL) return false;
-
-    // Path must start with base_dir
-    if (strncmp(path, s_files_base_dir, base_len) != 0) return false;
-
-    // Allow exact base_dir or base_dir/… children
-    return path[base_len] == '\0' || path[base_len] == '/';
-}
-```
-
-`cap_files_resolve_path` accepts **absolute** and **relative** inputs:
-
-```c
-// Absolute: validate under base_dir
-// "/fatfs/notes/hello.txt" → OK
-
-// Relative: join under base_dir
-// "notes/hello.txt" → "/fatfs/notes/hello.txt"
-snprintf(resolved, resolved_size, "%s/%s", s_files_base_dir, path);
-```
-
-This lets the LLM use short relative paths while keeping a hard sandbox.
+Use absolute paths under the current configured roots. Relative paths, escaping roots, paths containing `..` or backslashes, invalid UTF-8 and control characters are rejected by path validation. Writes, deletes and move endpoints must be under writable DATA. Reading SYSTEM and copying a SYSTEM file into DATA are allowed; moving a SYSTEM file is not.
 
 ## Tool behavior
 
 ### `read_file`: size cap
 
-Reads are capped at 32 KB (`CAP_FILES_MAX_FILE_SIZE`); extra bytes are truncated so huge files cannot blow the LLM context:
+Reads are capped by the response buffer and 32 KiB. If the file exceeds the returned data, a truncation notice is added when there is room.
 
-```c
-max_read = output_size - 1;
-if (max_read > CAP_FILES_MAX_FILE_SIZE) {
-    max_read = CAP_FILES_MAX_FILE_SIZE;
-}
-read_size = fread(output, 1, max_read, file);
-output[read_size] = '\0';
-```
+### `write_file`: parent directories and staged publication
 
-### `write_file`: parent dirs
+Missing parent directories are created automatically. The new contents (including empty files) are staged, checked with flush, sync, close and a size check, and only then published. A failed stage write does not truncate the existing destination.
 
-`write_file` recursively creates missing parents—no manual `mkdir`:
+### `copy_file` / `move_file`: safe replacement
 
-```c
-cap_files_ensure_parent_dirs(resolved_path);
-// e.g. /fatfs → /fatfs/notes → /fatfs/notes/2026 …
-```
+Both tools reject identical paths and create missing destination parents. Copy streams the source through a bounded buffer, verifies its length and close, then publishes the staged destination. It leaves the source in place.
 
-### `copy_file` / `move_file`: sandboxed paths and destination preparation
+Move transfers the source by rename within writable DATA. For an existing destination, the previous file is retained as a backup while publication is attempted. If a failed rename leaves the source and an absent destination, the helper attempts to restore the prior destination. A rename error (including a cross-filesystem error) does **not** trigger automatic copy-and-delete. An exceptional cross-volume transfer must be handled as separate copy, verification and explicit deletion.
 
-Both `copy_file` and `move_file` require the source and destination to stay under the managed root, and they reject identical source/destination paths.
+### Recovery boundaries
 
-Missing parent directories for the destination are created automatically.
+The shared helper uses an exclusive adjacent transaction directory named with the suffix `.claw-txn` on the target path. A staged replacement uses `new`; the previous version is retained as `old` during publication. Moves also acquire the corresponding source transaction directory. Existing transaction names are not adopted or deleted. Uncertain publication or rollback keeps recovery files and returns an error; subsequent attempts can be blocked by the retained transaction directory. Stop other writers and inspect the source, destination and recovery files with a verified backup before explicit recovery. Do not automatically delete files or retry based on a suffix alone.
 
-`move_file` tries `rename()` first. If direct rename is unavailable for the underlying filesystem path, it falls back to copy-then-delete so callers still get move semantics.
+<Aside type="caution">
+  This is staged, recoverable publication under the helper's ownership contract, not verified power-loss atomicity on FATFS. It does not fence every other DATA writer or prove stable source content during concurrent changes. The implementation and failure-path tests are tracked in the repository audit.
+</Aside>
 
-### `edit_file`: first match only
+### `list_dir`: recursion and keyword
 
-`edit_file` does **one** substring replace (`strstr` + memcpy), not global replace:
-
-```c
-match = strstr(buffer, old_string);
-if (!match) {
-    snprintf(output, output_size, "Error: old_string not found in %s", resolved_path);
-    return ESP_ERR_NOT_FOUND;
-}
-// prefix + new_string + suffix, write back once
-```
-
-That gives precise edits and clear errors when `old_string` is wrong.
-
-### `list_dir`: recursion + keyword
-
-```c
-// Walk base_dir recursively, emit full paths per file
-// Optional case-insensitive keyword filter on the full path
-cap_files_list_recursive(s_files_base_dir, keyword, output, output_size, &offset, &count);
-```
-
-Output is one absolute path per line:
-```
-/fatfs/notes/hello.txt
-/fatfs/scripts/blink.lua
-/fatfs/skills/cap_lua/SKILL.md
-```
-
-Empty trees return `"(no files found)"` instead of a blank string so the LLM does not misread silence.
+The tool walks the configured roots, skips dot-prefixed entries, and can filter absolute paths by a case-insensitive keyword. Output is one absolute path per line. No files found returns `(no files found)`. This bounded listing is not a complete backup inventory.
 
 ## Boundary with `cap_lua`
 
-`cap_files` and `cap_lua` manage different subtrees:
-
-| Module | Tree | File types |
-|--------|------|------------|
-| `cap_files` | `/fatfs` (configurable) | Any text file |
-| `cap_lua` | `/fatfs/scripts` (default) | `.lua` only |
-
-The LLM can edit Lua with `cap_files` and run with `cap_lua`, or read `.md` skills managed by `cap_skill`.
-
-## Configuration
-
-```c
-// Change base dir (before register_group)
-cap_files_set_base_dir("/sdcard");
-
-// Register with claw_cap
-cap_files_register_group();
-```
-
-<Aside type="caution">
-  `write_file`, `edit_file`, `copy_file`, and `move_file` all change managed files, including skills and Lua. Treat this capability carefully for multi-tenant or untrusted models, or narrow writable paths with access control.
-</Aside>
+Lua scripts, skills and user-generated files can be stored in writable DATA. File mutation is not equivalent to permission to execute a script. Respect the active capability policy and the SYSTEM read-only boundary.

@@ -35,7 +35,7 @@
 
 | ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
 | --- | --- | --- | --- | --- | --- | --- |
-| STO-01 | PARTIAL | P0 | Восстанавливаемая публикация файлов без потери прежней версии | Первый пакет: общий staged writer и HTTP upload, host ASan/UBSan PASS (disconnect, ENOSPC, flush/sync/close, rename, rollback и interruption fixtures). Остаются copy/move, Lua, HTTP download-to-file, attachment, boot recovery и другие writers; явная recovery procedure и FATFS power-loss validation. | [Результат STO-01.1](docs/development/repository-audit-2026-12-10.md#sto-011--staged-publication-and-http-upload); STO-03; реальный FATFS | H+I+D |
+| STO-01 | PARTIAL | P0 | Восстанавливаемая публикация файлов без потери прежней версии | Пакеты STO-01.1/01.2: staged writer, HTTP upload, capability write/copy/move; host ASan/UBSan PASS. Move — recoverable rename внутри DATA, без destructive copy+delete fallback. Остаются Lua, HTTP download-to-file, attachment, boot recovery и другие writers; explicit recovery и FATFS power-loss validation. | [STO-01.1](docs/development/repository-audit-2026-12-10.md#sto-011--staged-publication-and-http-upload), [STO-01.2](docs/development/repository-audit-2026-12-10.md#sto-012--file-capability-write-copy-and-move); STO-03; реальный FATFS | H+I+D |
 | STO-02 | TODO | P0 | Согласованные поколения history/index при physical compaction | Сбой в каждой точке публикации: согласованная пара, исходная история сохранена; OOM не начинает разрушительную запись. | STO-01; MEM-01/02 | H+I+D |
 | CORE-01 | TODO | P1 | Отмена запрещает последующий dispatch инструментов | Отмена между LLM и tool 1 и во время tool 1: tool 2 не вызывается, уже совершённый эффект не теряется. | CORE-03/02 | H+I |
 | CORE-02 | TODO | P1 | Повтор только при доказанно безопасном исходе | Mock failure после эффекта и до dispatch; не повторять выполненное/unknown; подтвердить bounded deadline и идемпотентность. | CORE-01/03; AUTO-01/05 | H+I |
@@ -152,7 +152,7 @@
 
 ## Очерёдность исправлений
 
-Продолжить STO-01 (первый пакет helper/upload реализован и проверен на host; задача остаётся PARTIAL). Это порядок выполнения, а не разрешение на большой рефакторинг. Связанные задачи имеют общие контракты и регрессии; не трактовать двусторонние ссылки как циклическую блокировку. Каждая правка проходит собственную проверку и отдельный коммит.
+Продолжить STO-01 (helper/upload и capability write/copy/move реализованы и проверены на host; следующий пакет — Lua Storage / HTTP save_path; задача остаётся PARTIAL). Это порядок выполнения, а не разрешение на большой рефакторинг. Связанные задачи имеют общие контракты и регрессии; не трактовать двусторонние ссылки как циклическую блокировку. Каждая правка проходит собственную проверку и отдельный коммит.
 
 | Пакет | Порядок | Граница |
 | --- | --- | --- |

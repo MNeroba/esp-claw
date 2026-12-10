@@ -18,6 +18,7 @@
 #include "cJSON.h"
 #include "claw_cap.h"
 #include "claw_paths.h"
+#include "claw_utils_file.h"
 #include "esp_log.h"
 
 static const char *TAG = "cap_files";
@@ -364,64 +365,55 @@ static esp_err_t cap_files_list_recursive(const char *dir_path,
     return ESP_OK;
 }
 
+#define CAP_FILES_COPY_BUFFER_SIZE 1024U
+
 static esp_err_t cap_files_copy_file_internal(const char *src_path, const char *dst_path)
 {
-    FILE *src = NULL;
-    FILE *dst = NULL;
-    uint8_t buffer[1024];
-    struct stat st = {0};
-    esp_err_t err = ESP_OK;
-
-    if (!cap_files_path_is_valid(src_path) || !cap_files_path_is_valid(dst_path)) {
+    struct stat st;
+    if (!cap_files_path_is_valid(src_path) || !cap_files_path_is_valid(dst_path) ||
+            !cap_files_path_is_writable(dst_path) || strcmp(src_path, dst_path) == 0) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (strcmp(src_path, dst_path) == 0) {
-        return ESP_ERR_INVALID_ARG;
-    }
+    if (stat(src_path, &st) != 0) return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    if (!S_ISREG(st.st_mode) || st.st_size < 0) return ESP_ERR_INVALID_ARG;
 
-    if (stat(src_path, &st) != 0 || !S_ISREG(st.st_mode)) {
-        return ESP_ERR_NOT_FOUND;
-    }
+    /* Allocate bounded scratch on heap, not a 1 KiB task-stack array. */
+    uint8_t *buffer = malloc(CAP_FILES_COPY_BUFFER_SIZE);
+    if (!buffer) return ESP_ERR_NO_MEM;
+    FILE *src = fopen(src_path, "rb");
+    claw_utils_file_txn_t txn = NULL;
+    esp_err_t err = ESP_FAIL;
+    if (!src) goto done;
+    if (fstat(fileno(src), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) goto done;
+    const uintmax_t expected = (uintmax_t)st.st_size;
+    uintmax_t copied = 0;
 
-    if (cap_files_ensure_parent_dirs(dst_path) != ESP_OK) {
-        return ESP_FAIL;
-    }
-
-    src = fopen(src_path, "rb");
-    if (!src) {
-        ESP_LOGE(TAG, "fopen src %s: errno=%d", src_path, errno);
-        return ESP_FAIL;
-    }
-
-    dst = fopen(dst_path, "wb");
-    if (!dst) {
-        ESP_LOGE(TAG, "fopen dst %s: errno=%d", dst_path, errno);
-        fclose(src);
-        return ESP_FAIL;
-    }
-
-    while (!feof(src)) {
-        size_t read_size = fread(buffer, 1, sizeof(buffer), src);
-
-        if (read_size > 0 && fwrite(buffer, 1, read_size, dst) != read_size) {
-            ESP_LOGE(TAG, "fwrite %s: errno=%d", dst_path, errno);
+    if (cap_files_ensure_parent_dirs(dst_path) != ESP_OK) goto done;
+    err = claw_utils_file_txn_begin(dst_path, &txn);
+    if (err != ESP_OK) goto done;
+    for (;;) {
+        size_t count = fread(buffer, 1, CAP_FILES_COPY_BUFFER_SIZE, src);
+        if (ferror(src) || count > expected - copied || (!count && !feof(src))) {
             err = ESP_FAIL;
             break;
         }
-        if (ferror(src)) {
-            ESP_LOGE(TAG, "fread %s: errno=%d", src_path, errno);
-            err = ESP_FAIL;
-            break;
-        }
+        err = claw_utils_file_txn_write(txn, buffer, count);
+        if (err != ESP_OK) break;
+        copied += count;
+        if (feof(src)) break;
+    }
+    /* Detect short reads, growth/truncation and a failed source close before
+     * publication. Same-size concurrent changes are outside this contract. */
+    if (err == ESP_OK && (copied != expected || fstat(fileno(src), &st) != 0 ||
+            !S_ISREG(st.st_mode) || st.st_size < 0 || (uintmax_t)st.st_size != expected)) {
+        err = ESP_FAIL;
     }
 
-    fclose(dst);
-    fclose(src);
-
-    if (err != ESP_OK) {
-        unlink(dst_path);
-    }
-
+done:
+    if (src && fclose(src) != 0 && err == ESP_OK) err = ESP_FAIL;
+    free(buffer);
+    if (err == ESP_OK) return claw_utils_file_txn_commit(txn);
+    claw_utils_file_txn_abort(txn);
     return err;
 }
 
@@ -515,9 +507,7 @@ static esp_err_t cap_files_write_file_execute(const char *input_json,
     const char *path = NULL;
     const char *content = NULL;
     char resolved_path[256];
-    FILE *file = NULL;
     size_t content_len;
-    size_t written;
 
     (void)ctx;
 
@@ -552,28 +542,15 @@ static esp_err_t cap_files_write_file_execute(const char *input_json,
         return ESP_FAIL;
     }
 
-    file = fopen(resolved_path, "wb");
-    if (!file) {
-        cJSON_Delete(root);
-        snprintf(output, output_size, "Error: cannot open file for writing: %s", resolved_path);
-        return ESP_FAIL;
-    }
-
     content_len = strlen(content);
-    written = fwrite(content, 1, content_len, file);
-    fclose(file);
+    esp_err_t err = claw_utils_file_write_atomic(resolved_path, content, content_len);
     cJSON_Delete(root);
-
-    if (written != content_len) {
-        ESP_LOGE(TAG, "fwrite %s: %d/%d bytes, errno=%d", resolved_path, (int)written, (int)content_len, errno);
-        snprintf(output, output_size, "Error: wrote %d of %d bytes to %s",
-                 (int)written,
-                 (int)content_len,
-                 resolved_path);
-        return ESP_FAIL;
+    if (err != ESP_OK) {
+        snprintf(output, output_size, "Error: write not confirmed: %s; check destination and recovery files before retrying", resolved_path);
+        return err;
     }
 
-    snprintf(output, output_size, "OK: wrote %d bytes to %s", (int)written, resolved_path);
+    snprintf(output, output_size, "OK: wrote %zu bytes to %s", content_len, resolved_path);
     return ESP_OK;
 }
 
@@ -673,7 +650,7 @@ static esp_err_t cap_files_copy_file_execute(const char *input_json,
         return err;
     }
     if (err != ESP_OK) {
-        snprintf(output, output_size, "Error: failed to copy %s to %s", resolved_src_path, resolved_dst_path);
+        snprintf(output, output_size, "Error: copy not confirmed: %s to %s; check destination and recovery files before retrying", resolved_src_path, resolved_dst_path);
         return err;
     }
 
@@ -740,29 +717,14 @@ static esp_err_t cap_files_move_file_execute(const char *input_json,
         return ESP_FAIL;
     }
 
-    if (rename(resolved_src_path, resolved_dst_path) != 0) {
-        esp_err_t err;
-
-        /* rename() across mount points is not supported; fall back to copy+delete */
-        ESP_LOGW(TAG, "rename errno=%d, fallback copy: %s -> %s", errno, resolved_src_path, resolved_dst_path);
-        err = cap_files_copy_file_internal(resolved_src_path, resolved_dst_path);
-
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "copy failed: %s -> %s", resolved_src_path, resolved_dst_path);
-            cJSON_Delete(root);
-            snprintf(output, output_size, "Error: failed to move %s to %s", resolved_src_path, resolved_dst_path);
-            return err;
-        }
-        if (unlink(resolved_src_path) != 0) {
-            ESP_LOGE(TAG, "unlink src %s: errno=%d", resolved_src_path, errno);
-            unlink(resolved_dst_path);
-            cJSON_Delete(root);
-            snprintf(output, output_size, "Error: failed to remove source after moving: %s", resolved_src_path);
-            return ESP_FAIL;
-        }
-    }
-
+    /* Both paths are in the writable DATA root. Transfer by rename, not a
+     * copy+delete fallback that can lose data or delete an aliased source. */
+    esp_err_t err = claw_utils_file_move_atomic(resolved_src_path, resolved_dst_path);
     cJSON_Delete(root);
+    if (err != ESP_OK) {
+        snprintf(output, output_size, "Error: move not confirmed: %s to %s; check source, destination and recovery files before retrying", resolved_src_path, resolved_dst_path);
+        return err;
+    }
     snprintf(output, output_size, "OK: moved %s to %s", resolved_src_path, resolved_dst_path);
     return ESP_OK;
 }
@@ -861,7 +823,7 @@ static const claw_cap_descriptor_t s_files_descriptors[] = {
         .id = "move_file",
         .name = "move_file",
         .family = "files",
-        .description = "Move a file.",
+        .description = "Move a file within the writable DATA filesystem.",
         .kind = CLAW_CAP_KIND_CALLABLE,
         .cap_flags = CLAW_CAP_FLAG_CALLABLE_BY_LLM,
         .input_schema_json = "{\"type\":\"object\",\"properties\":{\"src_path\":{\"type\":\"string\",\"description\":\"Absolute source path under a writable directory\"},\"dst_path\":{\"type\":\"string\",\"description\":\"Absolute destination path under a writable directory\"}},\"required\":[\"src_path\",\"dst_path\"]}",

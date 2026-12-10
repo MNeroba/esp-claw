@@ -70,7 +70,7 @@ void claw_utils_file_txn_abort(claw_utils_file_txn_t txn)
     free(txn);
 }
 
-esp_err_t claw_utils_file_txn_begin(const char *path, claw_utils_file_txn_t *out)
+static esp_err_t txn_acquire(const char *path, claw_utils_file_txn_t *out)
 {
     if (!out) return ESP_ERR_INVALID_ARG;
     *out = NULL;
@@ -109,6 +109,16 @@ esp_err_t claw_utils_file_txn_begin(const char *path, claw_utils_file_txn_t *out
         free(txn);
         return error == EEXIST ? ESP_ERR_INVALID_STATE : ESP_FAIL;
     }
+    *out = txn;
+    return ESP_OK;
+}
+
+esp_err_t claw_utils_file_txn_begin(const char *path, claw_utils_file_txn_t *out)
+{
+    esp_err_t err = txn_acquire(path, out);
+    if (err != ESP_OK) return err;
+    claw_utils_file_txn_t txn = *out;
+    *out = NULL;
     int fd = open(txn->stage, O_WRONLY | O_CREAT | O_EXCL, 0666);
     if (fd < 0) {
         claw_utils_file_txn_abort(txn);
@@ -140,52 +150,53 @@ esp_err_t claw_utils_file_txn_write(claw_utils_file_txn_t txn, const void *data,
     return ESP_OK;
 }
 
-esp_err_t claw_utils_file_txn_commit(claw_utils_file_txn_t txn)
+static bool name_absent(const char *path)
 {
-    if (!txn) return ESP_ERR_INVALID_ARG;
-    /* Even a zero-length write must be flushed, synced, closed and checked. */
-    bool ok = !txn->failed && !ferror(txn->file) &&
-              fflush(txn->file) == 0 && fsync(fileno(txn->file)) == 0;
-    if (fclose(txn->file) != 0) ok = false;
-    txn->file = NULL;
-    if (!ok || !file_size_matches(txn->stage, txn->bytes)) {
-        claw_utils_file_txn_abort(txn);
-        return ESP_FAIL;
-    }
+    struct stat st;
+    return regular_file_info(path, &st) == 0;
+}
 
+static bool restore_backup(claw_utils_file_txn_t txn, uintmax_t bytes)
+{
+    return name_absent(txn->path) && file_size_matches(txn->backup, bytes) &&
+           rename(txn->backup, txn->path) == 0 && file_size_matches(txn->path, bytes);
+}
+
+/* The caller owns the destination transaction and, for move, the source
+ * transaction too. Publish by rename within the filesystem, never by unlinking
+ * a live file. The stage and any original backup stay available on uncertainty. */
+static esp_err_t txn_publish(claw_utils_file_txn_t txn, const char *source,
+                             uintmax_t bytes, bool moving)
+{
     struct stat original;
     const int exists = regular_file_info(txn->path, &original);
-    if (exists < 0) {
-        claw_utils_file_txn_abort(txn);
-        return ESP_FAIL;
-    }
-    /* FATFS rename does not replace an existing target. Always retain the
-     * original under the owned directory before publishing the new file.
-     * On any ambiguous namespace error, do not destroy recovery material. */
+    if (exists < 0 || !file_size_matches(source, bytes)) goto failed;
+
     if (exists == 1) {
-        struct stat backup;
-        if (regular_file_info(txn->backup, &backup) != 0 ||
+        if (!name_absent(txn->backup) ||
             rename(txn->path, txn->backup) != 0 ||
             !file_size_matches(txn->backup, (uintmax_t)original.st_size)) {
             goto retained;
         }
     }
-    struct stat current;
-    if (regular_file_info(txn->path, &current) != 0) goto retained;
-    if (rename(txn->stage, txn->path) != 0) {
-        /* Restore only into an absent name. If the operation actually took
-         * effect or another writer recreated the name, preserve both versions. */
-        if (exists == 1 && regular_file_info(txn->path, &current) == 0 &&
-            file_size_matches(txn->backup, (uintmax_t)original.st_size) &&
-            rename(txn->backup, txn->path) == 0 &&
-            file_size_matches(txn->path, (uintmax_t)original.st_size)) {
-            claw_utils_file_txn_abort(txn);
-            return ESP_FAIL;
+    if (!name_absent(txn->path)) goto retained;
+    /* In particular, a FAT alias of the old destination can now be missing.
+     * Restore the original rather than treating the alias as a distinct file. */
+    if (!file_size_matches(source, bytes)) {
+        if (exists == 1 && restore_backup(txn, (uintmax_t)original.st_size)) goto failed;
+        goto retained;
+    }
+    if (rename(source, txn->path) != 0) {
+        /* Restore only if the failed rename did not consume the source or
+         * publish another destination. EXDEV is a failure, not copy+delete. */
+        if (name_absent(txn->path) && file_size_matches(source, bytes) &&
+            (exists == 0 || restore_backup(txn, (uintmax_t)original.st_size))) {
+            goto failed;
         }
         goto retained;
     }
     txn->stage_owned = false;
-    if (!file_size_matches(txn->path, txn->bytes)) goto retained;
+    if (!file_size_matches(txn->path, bytes) || (moving && !name_absent(source))) goto retained;
 
     /* The new name is published. Do not turn a cleanup failure into a false
      * failed-write result, which could cause a retry of an already committed
@@ -198,10 +209,58 @@ esp_err_t claw_utils_file_txn_commit(claw_utils_file_txn_t txn)
     free(txn);
     return ESP_OK;
 
+failed:
+    claw_utils_file_txn_abort(txn);
+    return ESP_FAIL;
 retained:
     ESP_LOGE(TAG, "Publication outcome uncertain for %s; recovery files retained in %s", txn->path, txn->dir);
     free(txn);
     return ESP_ERR_INVALID_STATE;
+}
+
+esp_err_t claw_utils_file_txn_commit(claw_utils_file_txn_t txn)
+{
+    if (!txn) return ESP_ERR_INVALID_ARG;
+    /* Even a zero-length write must be flushed, synced, closed and checked. */
+    bool ok = !txn->failed && !ferror(txn->file) &&
+              fflush(txn->file) == 0 && fsync(fileno(txn->file)) == 0;
+    if (fclose(txn->file) != 0) ok = false;
+    txn->file = NULL;
+    if (!ok) {
+        claw_utils_file_txn_abort(txn);
+        return ESP_FAIL;
+    }
+    return txn_publish(txn, txn->stage, txn->bytes, false);
+}
+
+esp_err_t claw_utils_file_move_atomic(const char *source, const char *destination)
+{
+    if (!source || !destination || strcmp(source, destination) == 0) return ESP_ERR_INVALID_ARG;
+    struct stat st;
+    if (regular_file_info(source, &st) != 1) return ESP_ERR_INVALID_ARG;
+    claw_utils_file_txn_t src = NULL, dst = NULL;
+    esp_err_t err = txn_acquire(source, &src);
+    if (err != ESP_OK) return err;
+    err = txn_acquire(destination, &dst);
+    if (err != ESP_OK) {
+        claw_utils_file_txn_abort(src);
+        return err;
+    }
+    if (regular_file_info(src->path, &st) != 1) {
+        claw_utils_file_txn_abort(dst);
+        claw_utils_file_txn_abort(src);
+        return ESP_FAIL;
+    }
+    err = txn_publish(dst, src->path, (uintmax_t)st.st_size, true);
+    if (err == ESP_ERR_INVALID_STATE) {
+        /* Do not release the source lease on an uncertain move. The two
+         * transaction directories require explicit inspection/recovery. */
+        ESP_LOGW(TAG, "Move outcome uncertain; source lease retained in %s", src->dir);
+        free(src);
+    } else {
+        claw_utils_file_txn_abort(src);
+    }
+    return err;
 }
 
 esp_err_t claw_utils_file_write_atomic(const char *path, const void *data, size_t size)

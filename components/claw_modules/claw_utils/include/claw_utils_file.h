@@ -34,6 +34,12 @@ void claw_utils_file_txn_abort(claw_utils_file_txn_t txn);
 
 esp_err_t claw_utils_file_write_atomic(const char *path, const void *data, size_t size);
 
+/* Move a regular file by rename on the same filesystem. Both source and
+ * destination transaction names must be available. Never fall back to
+ * copy+delete on a rename error (including EXDEV). Preserve backup and leases
+ * on uncertain publication; no automatic recovery or power-loss guarantee. */
+esp_err_t claw_utils_file_move_atomic(const char *source, const char *destination);
+
 #ifdef __cplusplus
 }
 #endif
