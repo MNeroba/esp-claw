@@ -2,6 +2,28 @@
 
 ## 2026-12-10
 
+### Response mailbox, config publication and MCP/router contracts
+
+* Replace the core response queue/pending list with a bounded request-id
+  mailbox: deadline includes lock acquisition, unrelated responses are never
+  dropped, zero-time polling works, and concurrent receivers route correctly.
+  Mailbox and responses are freed without teardown allocation.
+* Commit all settings through one NVS batch, snapshot/restore on commit or
+  readback failure, and reject non-string/oversized config values plus invalid
+  timeout/retention/recent-message domains before save.
+* Publish router rules through the journaled transaction helper; remove the
+  destructive remove-and-retry fallback and refuse writes with unresolved
+  transactions.
+* Validate MCP result schemas/envelopes and add explicit
+  complete/partial/truncated/unsupported status metadata; malformed results no
+  longer report success.
+* Mark truncated final text incomplete so automation keeps the partial output
+  but does not count the task as successful. Encode file URL segments so
+  spaces/#/?/Unicode preserve file identity.
+* Host: core dispatch 8 scenarios, router 10 groups, MCP 4 suites, retry 16+7,
+  config/UI typecheck. Firmware builds. FATFS power-loss, real MCP transport,
+  NVS injection and device tests remain open; no DATA/NVS touched.
+
 ### STO-01/STO-02 generation safety and transaction ownership
 
 * Add a fixed journal to every staged file transaction. Recovery acts only for a

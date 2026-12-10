@@ -43,7 +43,7 @@
 | CORE-06 | PARTIAL | P1 | Сохранение владения core при timeout остановки | Close/delete/start/retry с mock timeout: handle сохраняется, второй core не создаётся до подтверждённой остановки. | CORE-04/07; CORE-01 | H+I+D |
 | AUTO-03 | TODO | P1 | Единая deny-by-default политика полномочий и подтверждений | Матрица зарегистрированных capabilities, разрешённых действий, прямого/делегированного вызова и legacy admin; запрет при отсутствии policy/identity. | SEC-01/02; AUTO-06; CORE-02 | H+I |
 | AUTO-04 | PARTIAL | P1 | Безопасный lifetime ID в ответе update | Регрессия реального execute_update с ASan/UBSan, валидные success/error JSON и максимальный ID; нет UAF. | Независимая малая правка | H |
-| SEC-03 | TODO | P1 | Восстанавливаемая согласованная публикация конфигурации | Ошибка на каждом NVS key/commit и restart: прежняя/новая целостная конфигурация либо явный recovery state; секреты сохранены. | SEC-02; UI-04; без reset NVS | H+I+D |
+| SEC-03 | PARTIAL | P1 | Восстанавливаемая согласованная публикация конфигурации | Ошибка на каждом NVS key/commit и restart: прежняя/новая целостная конфигурация либо явный recovery state; секреты сохранены. | SEC-02; UI-04; без reset NVS | H+I+D |
 | PERF-01 | PARTIAL | P1 | Детерминированный профиль и partition selection | Fresh/reused sdkconfig, stale 8MB filename, LF/CRLF, generated sdkconfig.h и partition binary согласованы с N16R8; mismatch блокирует упаковку. | VAL-02; до release-quality build | H+B |
 | UI-01 | TODO | P1 | Актуальный штатный embedded bundle | После остальных UI-изменений: typecheck/build, декодированный gzip совпадает с результатом сборки и фактически включён в firmware; browser regression. | UI-02…05; UI-03/BKP-01; VAL-02 | B+I+D |
 
@@ -51,12 +51,12 @@
 
 | ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
 | --- | --- | --- | --- | --- | --- | --- |
-| CORE-04 | TODO | P2 | Ограниченный response deadline и корректная доставка по ID | Параллельные receivers, отсутствующий ID, full queue, OOM, zero poll; чужой ответ не потерян, ожидание укладывается в deadline. | CORE-06/07 | H+I |
-| CORE-05 | TODO | P2 | Различение complete и partial ответа для автоматизаций | Incomplete text/tool fixtures: полезный partial явно отмечен, автоматизация не объявлена success, baseline не обновлён. | CORE-03; LLM-01; AUTO-01 | H+I |
+| CORE-04 | PARTIAL | P2 | Ограниченный response deadline и корректная доставка по ID | Параллельные receivers, отсутствующий ID, full queue, OOM, zero poll; чужой ответ не потерян, ожидание укладывается в deadline. | CORE-06/07 | H+I |
+| CORE-05 | PARTIAL | P2 | Различение complete и partial ответа для автоматизаций | Incomplete text/tool fixtures: полезный partial явно отмечен, автоматизация не объявлена success, baseline не обновлён. | CORE-03; LLM-01; AUTO-01 | H+I |
 | CORE-07 | PARTIAL | P2 | Полное освобождение очередей и pending list при destroy | Mock owned request/response items, drain OOM, partial init, повторный close/create; всё освобождено ровно один раз после quiescence. | CORE-04/06 | H+I+D |
 | LLM-01 | PARTIAL | P2 | Единый контракт завершённого Vision-результата | Для всех трёх backends final/partial/empty/tool-bearing/cancelled fixtures; неполный ответ не возвращается как успешное наблюдение. | CORE-05; PERF-02 | H+I |
 | SEC-01 | PARTIAL | P2 | Строгий bounded JSON до мутации | Проверить весь документ, root/type, trailing bytes, duplicate keys; невалидный запрос не вызывает запись/queued action. | SEC-02; MCP-03; CORE input | H+I |
-| SEC-02 | TODO | P1 | Единая field validation API и runtime | Тип/размер/домен, UTF-8 границы, Admin ID, mixed valid/invalid; атомарный отказ без сохранения некорректных значений. | SEC-01/03; UI-05 | H+I+D |
+| SEC-02 | PARTIAL | P1 | Единая field validation API и runtime | Тип/размер/домен, UTF-8 границы, Admin ID, mixed valid/invalid; атомарный отказ без сохранения некорректных значений. | SEC-01/03; UI-05 | H+I+D |
 | SEC-04 | TODO | P2 | Fail-closed представление секретов | Синтетические короткие/длинные/пустые значения, error/capacity paths; нет раскрытия в UI/диагностике/логах/metadata; clear и keep различимы. | SEC-02; сохранить credentials | H+I |
 | SEC-05 | TODO | P2 | WebSocket lease привязан к действительной авторизации | Logout/expiry, queued notifications, reconnect и FD reuse; отзыв сессии прекращает доступ/подписку. | SEC-01; SDK WebSocket | H+I |
 
@@ -65,7 +65,7 @@
 | ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
 | --- | --- | --- | --- | --- | --- | --- |
 | STO-03 | TODO | P1 | Durable ownership и защищённая идентичность вложений | Queued/active/history/retry и same-path replacement: исходные байты либо явный конфликт. Preview/save/TTL только positively owned временных файлов; unknown не удалять. | STO-01; writer inventory; LEG-047 | H+I+D |
-| STO-04 | TODO | P1 | Recoverable Router rule publication | Fault injection при rename/close/reboot; старые или новые проверенные правила и корректный reload без потери пользовательских правил. | STO-01 | H+I+D |
+| STO-04 | PARTIAL | P1 | Recoverable Router rule publication | Fault injection при rename/close/reboot; старые или новые проверенные правила и корректный reload без потери пользовательских правил. | STO-01 | H+I+D |
 | BKP-01 | TODO | P1 | Полный или явно ошибочный Web TAR export | 51+ файлов, глубина >3, empty dirs, Unicode/long names, collisions, pagination, short/failed download; нет ложного success. | BKP-02; UI-03 | H+B+I |
 | BKP-02 | PARTIAL | P1 | Отличать readdir error от EOF | Внедрить ошибки перечисления и stat; экспорт не объявляет неполный inventory полным, корректно сообщает invalid entries. | STO-01; реальные FATFS/VFS | H+I+D |
 
@@ -97,8 +97,8 @@
 | AUTO-02 | TODO | P1 | Согласованное durable состояние definition/instruction/scheduler | Fault injection CRUD/enable/pause/resume/delete, revision conflicts, reconciliation сохраняет counters и legacy entries. | STO-01; AUTO-01 | H+I+D |
 | AUTO-05 | TODO | P1 | Однозначная доставка и раздельный execution/delivery outcome | Explicit rejection, ambiguous send, successful send + save failure/reboot; не повторять unknown, пропущенная on_change доставка видна. | STO-01; CORE-02/03; AUTO-01 | H+I |
 | AUTO-06 | TODO | P2 | Полный bounded preview и точное подтверждение draft | Длинная инструкция до 16 KiB, destination/schedule/tools/limits, UTF-8, expired/owner mismatch/discard failure; approval связан с точным draft. | AUTO-03; MIG-01 | H+I |
-| MCP-01 | TODO | P1 | Не выдавать incomplete/invalid response за success | Mock envelope и настоящий SDK: отсутствующие/неполные result/error поля дают явный статус. | MCP-04 для SDK validation | H+I |
-| MCP-02 | TODO | P2 | Явный статус clipping/pagination | Границы UTF-8, long result/list, truncated/page markers; не терять completeness. | MCP-01; MCP-04 | H+I |
+| MCP-01 | PARTIAL | P1 | Не выдавать incomplete/invalid response за success | Mock envelope и настоящий SDK: отсутствующие/неполные result/error поля дают явный статус. | MCP-04 для SDK validation | H+I |
+| MCP-02 | PARTIAL | P2 | Явный статус clipping/pagination | Границы UTF-8, long result/list, truncated/page markers; не терять completeness. | MCP-01; MCP-04 | H+I |
 | MCP-03 | TODO | P2 | Единый strict discovery contract | Некорректные типы, пути и дополнительные поля; default-deny policy сохранена. | SEC-01; MCP-04 | H+I |
 | MCP-04 | BLOCKED | P1 | Подтвердить реальные SDK/TLS/mDNS и auth до phase 2 | Зафиксировать версию SDK, supported transport/auth, cert/hostname/redirect и bounded ownership/deadline. Отдельный connection test; credentials только после подтверждения SDK. | BLOCKED: resolved SDK/target отсутствуют; отдельная phase 2 | I+B+D |
 
@@ -113,7 +113,7 @@
 | ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
 | --- | --- | --- | --- | --- | --- | --- |
 | UI-02 | PARTIAL | P1 | Подтверждать новый boot lifetime перед restart success | Mock старый boot HTTP 200, late restart, timeout, auth expiry; success только после нового boot_id и свежего usable status. | SEC-03; UI-04 | H+B+I+D |
-| UI-03 | TODO | P1 | Идентичность URL и имени файла во всех файловых операциях | Пробелы, Unicode, percent/fragment, missing file и encoded length; read/edit/save и archive round trip совпадают. | STO-03; BKP-01 | H+B+I |
+| UI-03 | PARTIAL | P1 | Идентичность URL и имени файла во всех файловых операциях | Пробелы, Unicode, percent/fragment, missing file и encoded length; read/edit/save и archive round trip совпадают. | STO-03; BKP-01 | H+B+I |
 | UI-04 | PARTIAL | P2 | Bounded polling/mutations и unknown outcome | Delayed/hung requests, success без ack; busy flags освобождены, state перечитан, автоматического replay нет. | SEC-03; UI-02 | H+B+I |
 | UI-05 | PARTIAL | P2 | Нормализация legacy boolean representations | true/false/1/0/missing; UI показывает effective value и unrelated save не включает extra LLM calls. | SEC-02; MEM-V01 | H+B+I |
 

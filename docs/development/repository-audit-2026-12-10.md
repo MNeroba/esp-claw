@@ -1190,3 +1190,12 @@ CC=clang ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
 Targeted Xtensa `-fsyntax-only` checks passed for `claw_event_router.c` and the CLI test app using the existing generated build command; no full `idf.py build` was run.
 
 Remaining risk: the helper deliberately has a transient absent target between the two renames. If power is lost exactly there, boot reconciliation classifies `stage + old` with no target as ambiguous and retains it; the existing boot seed then restores the factory rules because the live file is missing. The old user rules remain byte-identical in `<rules>.claw-txn/old`, but they are not automatically live. Closing this requires a cross-component change to `claw_utils` recovery and/or boot seeding (skip seeding while a matching transaction is retained, or restore a verified old file), not the router call path; STO-04 should remain PARTIAL until that and actual FATFS/device power-loss validation are done. No automatic deletion of ambiguous artifacts, generic writer fence or change to user data was added.
+
+### Round 3 implementation slices
+
+- CORE-04: bounded preallocated response mailbox; request-id routing, deadline-including-lock, no unrelated-response drop, correct zero-time poll. Host 8 scenarios PASS. Teardown assumes receiver quiescence; a full store fails push explicitly.
+- CORE-05: core marks truncated final text `incomplete`; automation retains partial output but records failure and does not advance the baseline. Host regression still open.
+- SEC-02/SEC-03: batch NVS publication with previous snapshot rollback and full readback verification; all config values must be strings within field bounds, with additional timeout/retention/recent-message domains. NVS power-loss atomicity and per-key injection remain open.
+- STO-04: router rules use the journaled staged writer; no destructive retry fallback, unresolved transactions block publication. Host 10 groups PASS. A crash between helper renames can still let boot seeding fill a missing rules file; the old rules remain in the retained transaction.
+- MCP-01/MCP-02: schema/envelope validation and explicit complete/partial/truncated/unsupported output. Host 4 suites PASS. Real SDK/transport remains MCP-04; discovery clipping remains.
+- UI-02/03/04/05: new boot-id confirmation, encoded file URLs, bounded restart polling, boolean normalization. Embedded gzip still requires the final UI-01 build.
