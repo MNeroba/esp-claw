@@ -1244,3 +1244,11 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - CORE-03/PARTIAL: tool rounds are pre-serialized and appended under a durable round journal; recovery/truncation and legacy dangling-call quarantine are tested across 41 I/O windows and 61 persist cases. Text-only batches and FATFS power loss remain.
 - DOC-01/DONE: EN docs site and READMEs reconciled; docs build/Astro check/link checks pass. LEG-007 remains partial only for unreferenced *_cn images; site is intentionally EN-only.
 - VAL-01/VAL-02: local builds and many host suites pass, but macOS GNU-linker limits and the offline board still block the complete matrix; no claim of release validation.
+
+### Round 9 implementation slices
+
+- AUTO-03/PARTIAL: non-overridable provenance captured before Lua launch and threaded through sync/async jobs; delegated Agent/sub-agent/router/external launches are read-only, autonomous launches keep the automation policy, explicit trusted SYSTEM scripts are exact-path marked. Host 38 effectful/22 read-only cases PASS; device/E2E remains.
+- CORE-03/PARTIAL: every multi-record history batch is journaled with kind/version compatibility, reader visibility and rollback; 41 text I/O windows, 42 persist windows, crash visibility and v1 adoption PASS. FATFS power loss remains.
+- UI-04/PARTIAL: upload/folder/automation/draft/session/send/cancel ambiguous outcomes now do one bounded readback and never replay; 51 new (80 total) host cases and typecheck PASS; embedded gzip refreshed. Device timing remains.
+- MCP-02/PARTIAL: discovery truncation is explicit and never emits a half endpoint; discovery host regression and MCP-04 transport remain.
+- UI-01: final gzip 228,765 B, 127+129 browser checks PASS.

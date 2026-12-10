@@ -2,6 +2,22 @@
 
 ## 2026-12-10
 
+### Lua provenance, text-batch journaling and complete readback
+
+* Capture non-overridable caller provenance before Lua launch; sync/async jobs
+  inherit it, delegated Agent/router/external launches are read-only, and
+  scripts cannot forge caller/session/channel. The downloader is the only
+  explicitly trusted SYSTEM script.
+* Journal every multi-record history batch (user/final/mixed), with reader
+  visibility, durable-tail adoption and rollback; preserve v1 markers and raw
+  history.
+* Extend ambiguous-mutation readback to upload, folder create, automation
+  create/update, draft actions, session create and send/cancel; never replay.
+* Mark truncated MCP discovery output explicitly.
+* Final UI gzip 228,765 B; 127+129 browser checks and 80 host UI cases pass.
+  Firmware builds. FATFS power loss, device/E2E, hardware and the remaining
+  blocked gates stay open.
+
 ### Durable scheduling acceptance and tool-round transactions
 
 * Persist scheduler occurrence ownership before publication; expose
