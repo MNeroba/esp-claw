@@ -444,16 +444,30 @@ static size_t size_add_sat(size_t a, size_t b)
 
 /* Upper-bound estimate of the JSON tree that cJSON will allocate for the
  * request. It is deliberately cheap and does not serialize anything. */
+static size_t json_string_bound(const char *text)
+{
+    if (!text) return 4;
+    const size_t len = strlen(text);
+    /* cJSON may escape control characters as six-byte \u00XX sequences. */
+    if (len > (SIZE_MAX - 8) / 6) return SIZE_MAX;
+    return len * 6 + 8;
+}
+
 static size_t cjson_estimate(const cJSON *item, unsigned depth)
 {
-    size_t total = 16;
-    if (!item || depth > 16) return total;
+    if (!item) return 32;
+    if (depth > 64) return SIZE_MAX; /* reject pathological nesting */
+    size_t total = 32; /* node header + allocator slack */
     if (cJSON_IsString(item) || cJSON_IsRaw(item)) {
-        return size_add_sat(total, item->valuestring ? strlen(item->valuestring) + 8 : 8);
+        return size_add_sat(total, json_string_bound(item->valuestring));
     }
-    if (cJSON_IsNumber(item)) return 32;
-    if (cJSON_IsBool(item) || cJSON_IsNull(item)) return 12;
+    if (cJSON_IsNumber(item)) return 64;
+    if (cJSON_IsBool(item) || cJSON_IsNull(item)) return 32;
     for (const cJSON *child = item->child; child; child = child->next) {
+        total = size_add_sat(total, 32); /* member separator/bookkeeping */
+        if (child->string) {
+            total = size_add_sat(total, json_string_bound(child->string));
+        }
         total = size_add_sat(total, cjson_estimate(child, depth + 1));
         if (total == SIZE_MAX) break;
     }
@@ -462,9 +476,9 @@ static size_t cjson_estimate(const cJSON *item, unsigned depth)
 
 static size_t estimate_text_request(const claw_llm_chat_request_t *request)
 {
-    size_t total = 2048; /* envelope, model, role and usage fields */
-    total = size_add_sat(total, request->system_prompt ? strlen(request->system_prompt) : 0);
-    total = size_add_sat(total, request->tools_json ? strlen(request->tools_json) : 0);
+    size_t total = 4096; /* envelope, model, role and usage fields */
+    total = size_add_sat(total, json_string_bound(request->system_prompt));
+    total = size_add_sat(total, json_string_bound(request->tools_json));
     total = size_add_sat(total, cjson_estimate(request->messages, 0));
     return total;
 }
@@ -472,15 +486,23 @@ static size_t estimate_text_request(const claw_llm_chat_request_t *request)
 static size_t estimate_media_request(const claw_llm_runtime_t *runtime,
                                      const claw_llm_media_request_t *request)
 {
-    size_t total = 2048;
-    total = size_add_sat(total, request->system_prompt ? strlen(request->system_prompt) : 0);
-    total = size_add_sat(total, request->user_prompt ? strlen(request->user_prompt) : 0);
+    size_t total = 4096;
+    total = size_add_sat(total, json_string_bound(request->system_prompt));
+    total = size_add_sat(total, json_string_bound(request->user_prompt));
     for (size_t i = 0; i < request->media_count; i++) {
         const claw_media_asset_t *asset = &request->media[i];
         size_t raw = asset->byte_count;
         if (!raw && asset->path) raw = runtime->config.image_max_bytes;
-        size_t encoded = raw > (SIZE_MAX - 2) ? SIZE_MAX : ((raw + 2) / 3) * 4;
-        total = size_add_sat(total, size_add_sat(encoded, 256));
+        /* Compute ceil(raw/3)*4 without overflowing on multiplication. */
+        size_t encoded = SIZE_MAX;
+        if (raw <= SIZE_MAX - 2) {
+            const size_t groups = raw / 3;
+            const size_t rem = raw % 3;
+            if (groups <= (SIZE_MAX - 4) / 4) {
+                encoded = groups * 4 + (rem ? 4 : 0);
+            }
+        }
+        total = size_add_sat(total, size_add_sat(encoded, 512));
     }
     return total;
 }
