@@ -1,7 +1,7 @@
 # Repository audit — 2026-12-10
 
 Baseline: `bd4e222264ee62a60e0f9d4d9a839b7e0f8c20f9` (ESP32-S3 N16R8).
-Status: incremental audit, not a release sign-off. Reviewed Memory 2.2 checkpoint mechanics, Agent Core request/response and retry paths, Storage Lifecycle entry points, Backup & Restore, and Automation Integration. Remaining subsystem reviews and TODO reconciliation are pending.
+Status: incremental audit, not a release sign-off. Reviewed Memory 2.2 checkpoint mechanics, Agent Core request/response and retry paths, Storage Lifecycle entry points, Backup & Restore, Automation Integration, and RGB Status Indicator. Remaining subsystem reviews and TODO reconciliation are pending.
 
 ## Memory 2.2 — IMPLEMENTED / PARTIAL validation
 
@@ -330,8 +330,75 @@ Migration proposal (design only):
 - The existing worker/task allocation is retained. Before maintenance integration, prove cooperative worker shutdown (claw_automation.c:2439–2486 currently creates the worker before marking interrupted records and stop deletes it directly), recovery ordering and the full writer inventory.
 - Proposed implementation order: AUTO-04 as a small isolated fix; AUTO-03 policy and caller provenance before claiming confirmation/permissions; AUTO-01/02 durable scheduling and consistent state, in coordination with CORE and Storage; AUTO-05 delivery outcomes; AUTO-06 preview and migration. These are separate implementation tasks, not firmware changes made by this audit.
 
+## RGB Status Indicator — IMPLEMENTED / host-validated, hardware pending
+
+Reviewed the actual controller, C/TypeScript config codecs, NVS integration, status collector, board profile, GPIO registry and Lua LED lifecycle. The feature reuses the N16R8 WS2812 on GPIO38 and creates no permanent task or timer of its own.
+
+### Verified behavior and limits
+
+- Off is the additive NVS default, with no controller-owned driver or lease on a normal Off startup. Automatic and Manual use one handle; Manual black/zero brightness intentionally retains ownership. Validated RGB scaling and suppression of unchanged writes. Driver deletion precedes lease release; this protects cooperating owners from racing a known live driver (app_status_indicator.c:26–98, 101–146).
+- The board device definition has init_skip=true; its declared RMT peripheral uses GPIO38. The controller and Lua led_strip module request the same gpio:38 registry resource, registered as exclusive by app_claw_hw_bridge. Claims are serialized by the registry mutex (claw_hw_registry.c:279–372, 449–452; cap_lua_hw.c:29–51; lua_module_led_strip.c:189–229). Actual generated board-manager behavior and driver allocation have not been independently built or tested.
+- HTTP validates the versioned setting before saving (http_server_config_api.c:474–480). The existing config schema registers led_indicator with APP_INDICATOR_DEFAULT (app_config.c:116). SystemPage uses the indicator group, requests a restart dialog only for a timezone change, and shows the sampled color/status rather than claiming that a draft is already applied (SystemPage.tsx:17–35, 54–62; IndicatorSettings.tsx:47–69).
+- The boot call runs after registry and board manager initialization; subsequent updates are owned by the existing status collector (main.c:415–428, 442–454). The sampler maps Wi-Fi station disconnection, core phases, queue and last failed run; when the core is idle, available running production/diagnostic LLM state also selects the LLM color (http_server_status_collect.c:1093–1127). This is advisory sampled feedback, not a complete record of every execution phase.
+- STATUS_SAMPLE_INTERVAL_MS=5000 (http_server_status_priv.h:21); the collector delays after finishing each sample (http_server_status_collect.c:1129–1177), so interval is nominally five seconds plus collection/scheduling time. Allocation failure can skip samples; short phases can be missed as documented. Conflict/driver retry uses 30 seconds; configuration changes clear that backoff. Do not promise hard real-time indication. Measure latency on a real device before proposing event-driven changes.
+
+### RGB-01 — persistent RMT refresh failure has no driver-recovery transition
+
+P2, severity 6/10; independently reproduced with the production controller and injected driver failures. Real ESP-IDF fault reachability remains unverified.
+
+Source: `application/edge_agent/main/app_status_indicator.c:34–90, 118–138`.
+
+ensure_strip immediately succeeds for an existing handle; write_rgb marks color unknown when refresh fails. Subsequent samples after backoff retry writing the same handle. In Off, turn_off first requires a successful black refresh before attempting led_strip_del. Consequently a persistent refresh error, even if deleting/recreating the driver would otherwise work, leaves the handle and GPIO lease retained indefinitely. Changing Auto to Manual or Off clears the backoff but does not recover the handle. Keeping ownership on uncertainty is safer than silently releasing a live driver; the missing recovery transition is the issue, not that conservative ownership rule.
+
+Independent fixture: compiled unchanged production sources against the existing test fakes under ASan/UBSan. After successful Auto creation, injected persistent refresh errors, advanced sampled time through retry intervals, changed to Manual and Off, and observed creates=1, deletes=0, releases=0, owned=true, live=true. After clearing the injected failure the next eligible Off sample cleared, deleted and released normally. The existing transient-error behavior is preserved. No hardware failure is claimed.
+
+Acceptance: establish the actual LED Strip/RMT SDK's recoverable versus permanent errors and blocking/timeout contract. Inject persistent set_pixel/refresh errors and driver-delete errors. Define a bounded recovery sequence that either restores a working handle or reports a stable unavailable state; never release an uncertain live driver or acknowledge a successful blackout without evidence. A successful driver deletion may permit safe recreation/blackout with the lease still held, subject to SDK semantics. Verify Off eventually releases a recoverable lease, and Lua can reclaim it. Avoid a new permanent task or automatic board restart. Expected steady-state memory impact small; measure actual RMT allocations, heap, retry duration and status-collector latency on N16R8.
+
+### RGB-02 — Lua finalizer can lose the last reference to an unreleased driver/lease
+
+P2, severity 6/10; confirmed cleanup gap in source, conditional on actual SDK deletion or registry release failure.
+
+Source: `components/lua_modules/lua_module_led_strip/src/lua_module_led_strip.c:19–22, 106–121, 181–229`; `components/claw_capabilities/cap_lua/src/cap_lua_hw.c:38–43`; `cap_lua_runtime.c:667–676`; `application/edge_agent/fatfs_image/storage/skills/light_switch/scripts/led_strip_switch.lua:43–49, 87–93`.
+
+Explicit close correctly keeps the handle/lease for retry if deleting the driver fails, and keeps the lease ID if releasing it fails. But __gc discards the return value; if the failure persists through lua_close, the userdata owning the remaining handle/lease is gone. The reviewed runtime cleanup unregisters the Lua job owner after lua_close and has no independent recovery record for this LED userdata. The bundled light_switch cleanup also discards pcall(strip.close, strip)'s outcome. Thus a failed finalization can strand GPIO38/RMT and cause subsequent indicator claims to remain in conflict. Do not infer this failure occurs in normal execution; registry release on a valid live claim is straightforward and the real driver failure modes need testing.
+
+Acceptance: use a real Lua/registry integration fixture with injected delete/release failure during explicit close, GC and script exit, and verify any still-live handle has a durable runtime owner able to finish cleanup. Surface cleanup failure to the job/diagnostic layer. Prevent reacquisition until the driver is actually safe to release; test ordinary light_switch completion, Lua errors, timeout, conflict in both acquisition orders and recovery after Off. A bounded cleanup mechanism integrated into existing lifecycle management is preferable to a dedicated task. Actual resource delta unmeasured.
+
+### RGB-03 — optional indicator setting can block boot before controller fallback
+
+P1, severity 7/10; confirmed error propagation path, conditional on an invalid NVS type/length or storage read failure for the added key. Valid HTTP saves do not create this condition.
+
+Source: `application/edge_agent/components/app_config/app_config.c:116, 195–226`; `components/common/settings/settings_store.c:57–97`; `application/edge_agent/main/main.c:415–427`; `application/edge_agent/components/http_server/http_server_status_collect.c:714–725, 1119–1127, 1203–1209`.
+
+The parser handles invalid in-buffer configuration text and defaults to Off, but the settings loader returns any NVS read error other than NOT_FOUND. A wrong-type or oversized persisted led_indicator value therefore causes app_config_load to return before the controller receives any text; app_main checks that result with ESP_ERROR_CHECK. The optional indicator's safe fallback does not cover this path. At runtime a failure loading any app-config field also yields a NULL settings snapshot; the controller intentionally retains the current driver/color. An initial failure to allocate both PSRAM and internal status configuration buffers is logged, but the running collector has no allocation retry in its sample loop. Together these make the optional control dependent on the full configuration snapshot's availability, including ability to apply Off. No actual corrupted NVS or OOM boot incident was observed.
+
+Acceptance: inject missing key, syntactically invalid text, wrong NVS type, oversized value and transient read/OOM failures. The optional indicator must not prevent startup or silently change unrelated settings. Distinguish invalid optional data from genuinely inaccessible NVS; report a recoverable error and preserve evidence rather than erasing NVS or rewriting user settings automatically. Retry transient snapshot allocation with bounded backoff or use a narrow validated configuration snapshot. Verify that valid Off can be applied after recovery and that known live ownership is never falsely reported released. Coordinate this with the broader settings/security review; no extra worker. Resource and boot-time impact unmeasured.
+
+### Independent validation — 2026-12-10
+
+Direct git access was independently checked with git ls-remote; github.com DNS resolution failed. Reconstructed the following exact GitHub source/test files in an isolated host tree and checked each with git hash-object before execution:
+
+| Source / test | Git blob SHA |
+| --- | --- |
+| app_status_indicator.c | 34f94f31b1f0c67ed5565f0314b3c367a383a3dc |
+| app_status_indicator.h | f1e985c113c637dcc8a3163f9d54684dd0d0a49e |
+| app_indicator.c | c70af51104bdfc91754d7bf29eee7dec907d8144 |
+| app_indicator.h | 1c371d40d6f22f7b4f94585e8ec9cedd02e93d19 |
+| tools/tests/status_indicator/run_tests.py | 0fc8ca5d6bcd6bc0d0b2fdb75aa9d025e0db1726 |
+| tools/tests/status_indicator/test_indicator.c | bfa93c95b8ff925324e001e46b3ef5945735cb89 |
+| src/utils/indicator.ts | 539b7339e2ca128ddf067484156a1ab741b4ebbb |
+| tools/visual-check/indicator-contract.mjs | fcce7de2f70324d7e99a7282e46948d69be4a7a2 |
+
+- `CC=clang python3 tools/tests/status_indicator/run_tests.py`: both production-controller regression and module-disabled profile **PASS**; Clang 17.0.0, ASan/UBSan, -Werror, existing SDK/registry fakes, runner default detect_leaks=0.
+- `node tools/visual-check/indicator-contract.mjs`: **PASS**, including all default-string truncations and 15 mode/brightness round trips; Node 22.16.0 and locally installed TypeScript 5.8.3 (not a lockfile install).
+- `tsc --strict --noEmit --target ES2020 src/utils/indicator.ts`: **PASS**. This is the isolated codec, not the full frontend typecheck.
+- Additional persistent-refresh fixture: **reproduced RGB-01** and verified normal release after the fake error was removed, with ASan/UBSan. RGB-02 and RGB-03 remain static/conditional.
+- pnpm and idf.py were not available in the container; no full frontend, generated board configuration, ESP-IDF build, embedded gzip comparison, documentation build or physical LED validation performed. No firmware or DATA was changed. Do not add a separate LED task merely to make short stages visible.
+
+Hardware acceptance: verify default Off with no indicator claim, all automatic colors, actual refresh/set/delete error recovery if safely injectable, Manual and zero brightness, Off/Lua ownership transfer in both directions, settings persistence through restart, Wi-Fi reconnect and boot feedback, actual sample intervals under concurrent Vision/automation/Memory work, minimum internal heap/largest block/PSRAM, RMT channel counts and no additional task. Check the generated N16R8 board-manager RMT initialization and current embedded frontend before flashing separately.
+
 ## Validation status
 
-Existing test source covers turn boundaries, UTF-8, alternating generations, corrupt and truncated slot fallback, history/index mutation and clear. Prior author reports isolated ASan/UBSan success in session-summary.md; this is historical evidence, not an independent run. For Backup & Restore, the exact four Python blobs passed 33 existing unit tests, and focused TypeScript/TAR and Python fixtures were executed as documented above. Automation Integration independently reproduced AUTO-04 with an isolated ASan/UBSan host harness; remaining findings are static or conditional as stated. Earlier Memory/Core/Storage findings remain static or conditional. No full native C/C++/ASan/UBSan suite, UI typecheck/build, browser regression, docs build or ESP-IDF build has been executed in this audit. GitHub API source access is available; direct git checkout failed DNS resolution, but selected files could be independently tested on the host. No device was flashed.
+Existing test source covers turn boundaries, UTF-8, alternating generations, corrupt and truncated slot fallback, history/index mutation and clear. Prior author reports isolated ASan/UBSan success in session-summary.md; this is historical evidence, not an independent run. For Backup & Restore, the exact four Python blobs passed 33 existing unit tests, and focused TypeScript/TAR and Python fixtures were executed as documented above. Automation Integration independently reproduced AUTO-04 with an isolated ASan/UBSan host harness; remaining findings are static or conditional as stated. RGB Status Indicator passed both existing host controller/profile tests and the isolated TypeScript contract/strict check; an additional injected persistent-refresh fixture reproduced RGB-01. Earlier Memory/Core/Storage findings remain static or conditional. No full native C/C++/ASan/UBSan suite, UI typecheck/build, browser regression, docs build or ESP-IDF build has been executed in this audit. GitHub API source access is available; direct git checkout failed DNS resolution, but selected files could be independently tested on the host. No device was flashed.
 
-Next: RGB Status Indicator, then MCP Management, Web UI and security. Complete the remaining writer inventory, backend/concurrency inspection and physical validation. Complete the original TODO status reconciliation and release-blocker assessment only after these reviews. No overall score or repository-wide issue count is assigned yet.
+Next: MCP Management, then Web UI, Security and Performance & Hardware. Complete the remaining writer inventory, backend/concurrency inspection and physical validation. Complete the original TODO status reconciliation and release-blocker assessment only after these reviews. No overall score or repository-wide issue count is assigned yet.
