@@ -64,7 +64,7 @@
 
 | ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
 | --- | --- | --- | --- | --- | --- | --- |
-| STO-03 | TODO | P1 | Durable ownership и защищённая идентичность вложений | Queued/active/history/retry и same-path replacement: исходные байты либо явный конфликт. Preview/save/TTL только positively owned временных файлов; unknown не удалять. | STO-01; writer inventory; LEG-047 | H+I+D |
+| STO-03 | PARTIAL | P1 | Durable ownership и защищённая идентичность вложений | Queued/active/history/retry и same-path replacement: исходные байты либо явный конфликт. Preview/save/TTL только positively owned временных файлов; unknown не удалять. | STO-01; writer inventory; LEG-047 | H+I+D |
 | STO-04 | PARTIAL | P1 | Recoverable Router rule publication | Fault injection при rename/close/reboot; старые или новые проверенные правила и корректный reload без потери пользовательских правил. | STO-01 | H+I+D |
 | BKP-01 | PARTIAL | P1 | Полный или явно ошибочный Web TAR export | 51+ файлов, глубина >3, empty dirs, Unicode/long names, collisions, pagination, short/failed download; нет ложного success. | BKP-02; UI-03 | H+B+I |
 | BKP-02 | PARTIAL | P1 | Отличать readdir error от EOF | Внедрить ошибки перечисления и stat; экспорт не объявляет неполный inventory полным, корректно сообщает invalid entries. | STO-01; реальные FATFS/VFS | H+I+D |
@@ -79,7 +79,7 @@
 
 | ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
 | --- | --- | --- | --- | --- | --- | --- |
-| MEM-01 | TODO | P2 | Предсказуемый hash ceiling и retention contract | Префикс ниже/на/выше 512 KiB, последовательные полные turns, oversized/incomplete history; измерить lock/read budget; raw history сохранена. | STO-02; MEM-02; MEM-V01 | H+I+D |
+| MEM-01 | PARTIAL | P2 | Предсказуемый hash ceiling и retention contract | Префикс ниже/на/выше 512 KiB, последовательные полные turns, oversized/incomplete history; измерить lock/read budget; raw history сохранена. | STO-02; MEM-02; MEM-V01 | H+I+D |
 | MEM-02 | PARTIAL | P2 | Fallback на другой проверенный checkpoint при slot-local I/O error | Ошибки обоих порядков слотов и shared history; валидный слот сохранён, shared corruption fail-closed. | STO-01/02; MEM-01 | H+I+D |
 
 Дополнительные задачи и gates (не входят в 41 ID находок):
@@ -95,7 +95,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | AUTO-01 | TODO | P1 | Durable acceptance расписания до advance/counter | Saturate queue, once/misfire/run now, errors и restart в каждой границе; каждая accepted occurrence имеет устойчивый ID и terminal/unknown outcome. | STO-01; CORE-02/03 | H+I+D |
 | AUTO-02 | TODO | P1 | Согласованное durable состояние definition/instruction/scheduler | Fault injection CRUD/enable/pause/resume/delete, revision conflicts, reconciliation сохраняет counters и legacy entries. | STO-01; AUTO-01 | H+I+D |
-| AUTO-05 | TODO | P1 | Однозначная доставка и раздельный execution/delivery outcome | Explicit rejection, ambiguous send, successful send + save failure/reboot; не повторять unknown, пропущенная on_change доставка видна. | STO-01; CORE-02/03; AUTO-01 | H+I |
+| AUTO-05 | PARTIAL | P1 | Однозначная доставка и раздельный execution/delivery outcome | Explicit rejection, ambiguous send, successful send + save failure/reboot; не повторять unknown, пропущенная on_change доставка видна. | STO-01; CORE-02/03; AUTO-01 | H+I |
 | AUTO-06 | PARTIAL | P2 | Полный bounded preview и точное подтверждение draft | Длинная инструкция до 16 KiB, destination/schedule/tools/limits, UTF-8, expired/owner mismatch/discard failure; approval связан с точным draft. | AUTO-03; MIG-01 | H+I |
 | MCP-01 | PARTIAL | P1 | Не выдавать incomplete/invalid response за success | Mock envelope и настоящий SDK: отсутствующие/неполные result/error поля дают явный статус. | MCP-04 для SDK validation | H+I |
 | MCP-02 | PARTIAL | P2 | Явный статус clipping/pagination | Границы UTF-8, long result/list, truncated/page markers; не терять completeness. | MCP-01; MCP-04 | H+I |
@@ -127,7 +127,7 @@
 
 | ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
 | --- | --- | --- | --- | --- | --- | --- |
-| PERF-02 | TODO | P2 | Учитывать реальный объём сериализации и одновременно живые allocations | All backends, escaped keys/depth, Vision, multiple tool rounds, OOM; измерить реальные peak heap/PSRAM и largest block, сохранить limits. | CORE-03; LLM-01; VAL-01 | H+B+D |
+| PERF-02 | PARTIAL | P2 | Учитывать реальный объём сериализации и одновременно живые allocations | All backends, escaped keys/depth, Vision, multiple tool rounds, OOM; измерить реальные peak heap/PSRAM и largest block, сохранить limits. | CORE-03; LLM-01; VAL-01 | H+B+D |
 | RGB-03 | PARTIAL | P1 | Безопасная boot fallback необязательного RGB setting | Invalid/missing NVS field/read failure не блокирует boot; предыдущие settings сохраняются. | SEC-02/03; RGB-01/02 | H+I+D |
 | RGB-01 | TODO | P2 | Восстановление драйвера при persistent RMT refresh error | Injected driver errors и recovery на GPIO38; сохраняется корректное владение и bounded retry. | RGB-02; HW-01 | H+I+D |
 | RGB-02 | TODO | P2 | Корректное освобождение driver/lease при cleanup error | Fault injection driver/registry release; ownership сохраняется до подтверждённого cleanup; Lua/OFF переходы на плате. | RGB-01; HW-01 | H+I+D |

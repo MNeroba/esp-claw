@@ -1219,3 +1219,11 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - UI-04/PARTIAL: ordinary API requests default to a 60s timeout; explicit long-running signals override. Unknown-write readback remains.
 - UI-01/PARTIAL: final bundle regenerated (226,116 B), 127+129 browser checks pass, firmware builds. Device serving/cache remains D-level.
 - CORE-04 teardown: mailbox waiters are tracked and must drain before free; destroy returns timeout and retains state if a receiver is active. Host race regression remains.
+
+### Round 6 implementation slices
+
+- STO-03/PARTIAL: bounded in-RAM SHA-256 pins for accepted Web Chat images, read-time identity verification, Files API and cap_files mutation conflicts. Host pin/syntax/media suites PASS. Lua storage, Telegram, direct writers, durable manifest/TTL, reboot and FATFS remain open.
+- AUTO-05/PARTIAL: explicit delivery journal, no blind ambiguity resend, delivery-gated baseline and boot reconciliation without agent replay. 50 host policy cases PASS. Real Telegram transport, user retry endpoint and write amplification remain.
+- MEM-01/PARTIAL: 512 KiB checkpoint window, complete-turn rebase and explicit BOUNDED result; measured read bounds and legacy compatibility. Oversized single turn, unsupported in-place prefix rewrite and device latency remain.
+- PERF-02/PARTIAL: conservative serialized-size estimate includes member names, escaping and depth; base64 multiplication bounded. Host serialized-byte tests PASS; actual heap peak/transport admission remains unmeasured.
+- CORE-04 teardown/PARTIAL: active response waiters are tracked and must drain before free; destroy retains state on timeout. Race regression remains.

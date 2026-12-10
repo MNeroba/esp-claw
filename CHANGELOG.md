@@ -2,6 +2,25 @@
 
 ## 2026-12-10
 
+### Attachment pins, delivery outcomes and bounded checkpoints
+
+* Add a bounded SHA-256 attachment pin registry. Web Chat images are pinned
+  before queueing, verified at media read time and released only at terminal
+  boundaries; Files API and cap_files mutations return explicit conflicts.
+* Add an explicit automation delivery journal (pending/sending/delivered/
+  stored/skipped/not_sent/failed/unknown), remove blind resend, gate baseline
+  advancement on confirmed delivery and reconcile terminal pending records on
+  boot without replaying the agent.
+* Bound checkpoint re-verification to 512 KiB, rebase at complete-turn
+  boundaries under pressure and return an explicit BOUNDED status for an
+  oversized turn without deleting history.
+* Make the physical JSON estimate conservative for names, escaping and depth;
+  reject nesting above 64 instead of undercounting.
+* Host: attachment pins, delivery policy, checkpoint ceiling/read-volume,
+  physical estimate and existing memory/router/core suites PASS. Firmware
+  builds. Lua/Telegram pins, durable attachment manifests, real transport,
+  FATFS power-loss and device gates remain open; no DATA/NVS was touched.
+
 ### WebSocket leases, draft approval and optional indicator fallback
 
 * Bind WebSocket subscriptions to bounded per-session auth leases; revoke on
