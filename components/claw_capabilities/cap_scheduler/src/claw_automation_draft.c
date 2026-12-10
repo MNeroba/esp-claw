@@ -23,10 +23,10 @@
 #define DRAFT_HASH_OFFSET_BASIS UINT64_C(14695981039346656037)
 #define DRAFT_HASH_PRIME        UINT64_C(1099511628211)
 
-/* Keep the default tool list in sync with automation_safe_tool() in
- * claw_automation.c. Only these read-only tools run when a draft has no
+/* Keep the default tool list in sync with the shared read-only policy table in
+ * claw_cap_policy.c. Only these read-only tools run when a draft has no
  * explicit list. */
-#define DRAFT_DEFAULT_TOOLS_CSV "web_search, memory_list, get_system_info, time_now, inspect_image"
+#define DRAFT_DEFAULT_TOOLS_CSV "web_search, memory_list, get_system_info, get_current_time, time_now, inspect_image"
 
 typedef struct {
     char *out;

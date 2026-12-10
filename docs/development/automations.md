@@ -40,7 +40,7 @@ the scheduler component avoids a new component and an extra dependency cycle.
 | `limits` | `timeout_ms`, `token_budget`, `max_output_tokens`, `max_tool_calls`, `max_iterations`, `retries` |
 | `misfire` | `skip` (default) or `run_once` |
 | `compare` | deterministic monitoring: `path`, `op` (`gt/lt/ge/le/eq/ne`), `threshold` |
-| `tools` | exclusive per-task tool list when present; runtime authorizer rechecks it, but policy/caller coverage is incomplete (AUTO-03) |
+| `tools` | exclusive per-task tool list when present; the runtime authorizer validates every entry against the deny-by-default policy and fails closed on unknown, malformed or effectful IDs |
 | `revision` | optimistic concurrency for updates |
 
 Defaults: timeout 300 s, token budget 16 384, retries 0, one concurrent run,
@@ -174,9 +174,55 @@ policy, and Web delivery still records `stored` without a transport call.
 
 ## Security
 
-Autonomous Agent runs use a runtime capability authorizer and deterministic capability tasks have an explicit allowlist. An explicit per-automation tool list is exclusive when present; otherwise the default safe list applies. Direct administrative automation capabilities are not LLM-callable.
+Autonomous Agent runs are authorized by the shared deny-by-default capability
+policy in `components/claw_modules/claw_cap/src/claw_cap_policy.c`. The table
+maps every registered capability ID to its owning group and side-effect class;
+there is no prefix matching. A non-autonomous caller (owner/admin, Web or
+console, event router, or another trusted system path) keeps the existing
+registry flags, group visibility and authorizer behavior. An autonomous caller
+must additionally have an `auto_<id>` session, a loadable definition whose
+stored `id` matches that session and whose `tools` field is a well-formed array,
+the exact registry group recorded for the selected ID, and a read-only ID from
+the applicable list. A missing or malformed definition, an unknown or effectful
+explicit tool ID, an empty list entry, or a group mismatch denies the call
+instead of falling back to a default list.
 
-These mechanisms are implemented but do not establish transitive authorization for every capability or delegated Lua path. AUTO-03 requires a typed deny-by-default policy, trusted caller provenance and fail-closed behavior for missing automation identity/policy. Preserve explicit owner/admin administration; do not claim that a prompt or tool-list metadata alone is an authorization boundary.
+| Class | Exact capability IDs | Autonomous runs |
+| --- | --- | --- |
+| Default read-only (used when `tools` is absent) | `web_search`, `memory_list`, `get_system_info`, `get_current_time`, `time_now` (historical label), `inspect_image` | allowed |
+| Explicit-list read-only | `read_file`, `list_dir`, `memory_recall`, `list_skill`, `list_router_rules`, `get_router_rule`, `scheduler_list`, `scheduler_get`, `automation_list`, `automation_get`, `automation_history`, `automation_preview`, `list_agents`, `inspect_agent`, `lua_list_async_jobs`, `lua_get_async_job`, `lua_tail_async_job` | allowed only when named exactly in the task's `tools` list |
+| File mutation | `write_file`, `delete_file`, `copy_file`, `move_file` | denied |
+| Scheduler administration | `scheduler_add`, `scheduler_update`, `scheduler_enable`, `scheduler_disable`, `scheduler_remove`, `scheduler_pause`, `scheduler_resume`, `scheduler_trigger_now`, `scheduler_reload` | denied |
+| Memory mutation | `memory_store`, `memory_update`, `memory_forget` | denied |
+| Automation creation/control/confirmation | `automation_create`, `automation_update`, `automation_delete`, `automation_run_now`, `automation_cancel`, `automation_confirm`, `automation_dispatch`, `automation_draft` | denied |
+| Other effects | `restart_device`, `run_cli_command`, `http_request`, `mcp_*`, `tg_*`, `local_*`, agent spawn/close/delete/follow-up, app and skill publication/removal, skill activation, router-rule mutations, `session_command`, `llm_config_command`, `lua_run_script`, `lua_run_script_async`, `lua_stop_*` | denied |
+| Anything else | not in the table | denied (unknown) |
+
+When present, the per-automation `tools` list is exclusive and is validated in
+full at definition save time and again on every autonomous call: one unknown,
+empty or effectful entry rejects the save or invalidates the whole run. Direct
+administrative automation capabilities remain non-LLM-callable; deterministic
+capability tasks execute only IDs from the default read-only row.
+
+The Lua `capability` module still cannot prove the original caller: the Lua
+runtime does not carry the capability caller/channel/session through a script,
+and the bridge currently constructs a `SYSTEM` caller from script-visible
+fields. Instead of accepting that as authority, the bridge denies
+automation-control and file-mutation IDs (and unknown IDs) outright. Bundled
+trusted scripts continue to use `web_search`, `http_request` and the legacy
+scheduler path (`scheduler_add`, `add_router_rule`), which are intentionally
+not denied. **Residual delegated-context gap:** a Lua script launched from an
+autonomous Agent run can still reach scheduler administration, memory mutation,
+message sending, `http_request` (including its `save_path` file writer) and
+similar effects through the bridge because the script context is not
+authenticated. Closing that gap requires threading
+trusted caller provenance (including the non-overridable channel/session) from
+the Agent request through synchronous and asynchronous Lua execution, which is
+a redesign rather than a policy-table change. Do not treat script-supplied
+`channel`/`session_id` as a trusted authorization boundary. Lua `storage` and
+other Lua modules also remain outside capability authorization; their direct
+file writes are covered by the storage audit (STO-01), not by this policy
+table.
 
 ## Web API
 
@@ -249,7 +295,11 @@ and paging are explicit, and Cancel reports an expired, mismatched or failed
 discard as a failure instead of claiming success. `automation_create`,
 `automation_update`, `automation_delete`,
 `automation_run_now`, `automation_cancel` and `automation_confirm` are **not**
-directly LLM-callable. The intended flow requires user confirmation; delegated paths must still satisfy AUTO-03. The Web card shows structured draft fields.
+directly LLM-callable. The intended flow requires user confirmation; the Lua
+capability bridge refuses these automation-control IDs instead of accepting
+script-supplied `SYSTEM` authority, and full delegated provenance remains the
+residual AUTO-03 gap described under Security. The Web card shows structured
+draft fields.
 
 ## Resource usage and storage recovery
 
@@ -348,7 +398,7 @@ Device (ESP32-S3 N16R8, `ota_1`), previous build; not a current release sign-off
   `max_tool_calls` before executing a round's tools; the remaining token budget is
   passed as the per-request output cap, and missing provider usage is estimated
   conservatively.
-* Deterministic tasks use an explicit read-only allowlist; autonomous Agent runs use the configured safe policy and per-task tool selection. The intended hard-denial coverage is incomplete (AUTO-03); the later exclusive-list rule below supersedes any additive interpretation.
+* Deterministic tasks and autonomous Agent runs share the deny-by-default policy table (`claw_cap_policy.c`); deterministic tasks accept only the default read-only set, Agent runs additionally accept exactly validated per-task read-only lists. The policy slice of AUTO-03 is implemented; full Lua delegated-context provenance remains open as described under Security.
 * Delivery status is independent from execution status; `notified` is true only
   after a confirmed Telegram delivery. The manager performs no outer delivery
   retry, so an ambiguous send is never replayed (AUTO-05).
@@ -398,7 +448,7 @@ Device (ESP32-S3 N16R8, `ota_1`), previous build; not a current release sign-off
 
 ## Limitations
 
-* Per-request output caps, per-task exclusive tool lists and bounded transient retry mechanisms exist; complete/partial outcome, uncertain replay and authorization coverage are not yet release-validated (CORE-02/05, AUTO-03).
+* Per-request output caps, per-task exclusive tool lists and bounded transient retry mechanisms exist; complete/partial outcome, uncertain replay and full Lua delegated-context authorization coverage are not yet release-validated (CORE-02/05, AUTO-03). The deny-by-default autonomous policy and fail-closed definition validation are implemented and host-tested.
 * `misfire: run_once` recovery exists but is experimental; the historical catch-up device test did not succeed (AUTO-01/02).
 * Durable acceptance, definition/scheduler reconciliation, notification delivery uncertainty, capability-update lifetime and full confirmation preview remain open (AUTO-01…06).
 * Actual current full build, runtime regression and board validation remain pending. See the audit and TODO rather than treating historical tests as current guarantees.

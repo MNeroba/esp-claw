@@ -40,6 +40,16 @@ esp_err_t claw_automation_store_init(const char *root_dir);
 esp_err_t claw_automation_store_load_def(const char *id,
                                          claw_automation_def_t *out_def,
                                          char **out_instruction);
+/**
+ * Strict variant used by the autonomous execution authorizer. Unlike the
+ * tolerant load above it also rejects a definition whose file name/id disagree
+ * and whose `tools` field is not an array of non-empty strings that fit in
+ * `tools_csv`. Missing/unreadable files and malformed JSON stay error
+ * conditions; the authorizer turns them into a denial.
+ */
+esp_err_t claw_automation_store_load_def_checked(const char *id,
+                                                 claw_automation_def_t *out_def,
+                                                 char **out_instruction);
 esp_err_t claw_automation_store_save_def(const claw_automation_def_t *def,
                                          const char *instruction);
 esp_err_t claw_automation_store_delete_def(const char *id);

@@ -13,12 +13,16 @@
 #include "cJSON.h"
 #include "cap_lua.h"
 #include "claw_cap.h"
+#include "claw_cap_policy.h"
 #include "esp_err.h"
+#include "esp_log.h"
 #include "lauxlib.h"
 
 #define LUA_MODULE_CAPABILITY_NAME "capability"
 #define LUA_MODULE_CAPABILITY_DEFAULT_OUTPUT_SIZE (64 * 1024)
 #define LUA_MODULE_CAPABILITY_MAX_OUTPUT_SIZE     (256 * 1024)
+
+static const char *TAG = "lua_capability";
 
 static const char *lua_module_capability_get_string_field(lua_State *L,
                                                           int index,
@@ -246,11 +250,30 @@ static char *lua_module_capability_build_payload_json(lua_State *L, int index)
     return payload_json;
 }
 
+/* The Lua runtime does not yet carry the original capability caller through a
+ * script, so this bridge cannot prove whether the script was launched by an
+ * autonomous Agent run or by a trusted system path. Deny the classes whose
+ * delegated use would bypass direct-tool/confirmation gates instead of
+ * accepting script-provided context as SYSTEM authority. */
+static bool lua_module_capability_bridge_denied(const char *cap_name)
+{
+    const claw_cap_descriptor_t *descriptor = claw_cap_find(cap_name);
+    const char *id = descriptor && descriptor->id ? descriptor->id : cap_name;
+
+    if (!claw_cap_policy_bridge_denied(id)) {
+        return false;
+    }
+    ESP_LOGW(TAG, "capability '%s' is denied through the Lua bridge", id);
+    return true;
+}
+
 static void lua_module_capability_fill_context(lua_State *L, int opts_index, claw_cap_call_context_t *ctx)
 {
     const char *value = NULL;
 
     memset(ctx, 0, sizeof(*ctx));
+    /* Legacy behavior: the bridge has no trusted caller provenance yet. See
+     * the AUTO-03 residual gap documented in docs/development/automations.md. */
     ctx->caller = CLAW_CAP_CALLER_SYSTEM;
 
     if (!lua_isnoneornil(L, opts_index)) {
@@ -313,6 +336,13 @@ static int lua_module_capability_call(lua_State *L)
     char *output = NULL;
     size_t output_size;
     esp_err_t err;
+
+    if (lua_module_capability_bridge_denied(cap_name)) {
+        lua_pushboolean(L, 0);
+        lua_pushnil(L);
+        lua_pushstring(L, "capability is not allowed through the Lua bridge");
+        return 3;
+    }
 
     /* Parse the opts (which can raise -> longjmp) before allocating any heap
      * buffers, otherwise a bad opts field would leak payload_json. */

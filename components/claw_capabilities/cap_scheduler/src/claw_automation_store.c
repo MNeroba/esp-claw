@@ -781,15 +781,54 @@ esp_err_t claw_automation_store_txn_list_json(char **out_json)
     return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
-esp_err_t claw_automation_store_load_def(const char *id,
-                                         claw_automation_def_t *out_def,
-                                         char **out_instruction)
+/* Strict tools-list validation for the autonomous authorizer. The tolerant
+ * parser silently ignores a malformed or oversized list; authorization must
+ * instead fail closed because an unidentified/partially parsed list cannot
+ * prove that an effectful tool was not requested. */
+static esp_err_t validate_tools_json(const cJSON *root)
+{
+    cJSON *tools = cJSON_GetObjectItem(root, "tools");
+    cJSON *tool = NULL;
+    size_t used = 0;
+
+    if (!tools) {
+        return ESP_OK;
+    }
+    if (!cJSON_IsArray(tools)) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    cJSON_ArrayForEach(tool, tools) {
+        const char *value = cJSON_GetStringValue(tool);
+        size_t length;
+        size_t separator;
+
+        if (!value || !value[0]) {
+            return ESP_ERR_INVALID_RESPONSE;
+        }
+        length = strlen(value);
+        separator = used ? 1 : 0;
+        if (length >= CLAW_AUTOMATION_TOOLS_LEN ||
+                used + separator + length >= CLAW_AUTOMATION_TOOLS_LEN) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+        used += separator + length;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t load_def_impl(const char *id,
+                               claw_automation_def_t *out_def,
+                               char **out_instruction,
+                               bool strict)
 {
     char path[CLAW_AUTOMATION_PATH_MAX];
     char *json = NULL;
     cJSON *root;
     esp_err_t err;
 
+    if (!id || !id[0] || !out_def) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (out_instruction) {
         *out_instruction = NULL;
     }
@@ -804,10 +843,22 @@ esp_err_t claw_automation_store_load_def(const char *id,
         cJSON_Delete(root);
         return ESP_ERR_INVALID_RESPONSE;
     }
+    if (strict) {
+        err = validate_tools_json(root);
+        if (err != ESP_OK) {
+            cJSON_Delete(root);
+            return err;
+        }
+    }
     err = claw_automation_def_from_json(root, out_def);
     cJSON_Delete(root);
     if (err != ESP_OK) {
         return err;
+    }
+    if (strict && strcmp(out_def->id, id) != 0) {
+        /* The definition file must describe the automation named by the
+         * session; otherwise the authorizer would apply another task's policy. */
+        return ESP_ERR_INVALID_RESPONSE;
     }
     if (out_instruction) {
         char ipath[CLAW_AUTOMATION_PATH_MAX];
@@ -820,6 +871,20 @@ esp_err_t claw_automation_store_load_def(const char *id,
         }
     }
     return err;
+}
+
+esp_err_t claw_automation_store_load_def(const char *id,
+                                         claw_automation_def_t *out_def,
+                                         char **out_instruction)
+{
+    return load_def_impl(id, out_def, out_instruction, false);
+}
+
+esp_err_t claw_automation_store_load_def_checked(const char *id,
+                                                 claw_automation_def_t *out_def,
+                                                 char **out_instruction)
+{
+    return load_def_impl(id, out_def, out_instruction, true);
 }
 
 esp_err_t claw_automation_store_save_def(const claw_automation_def_t *def,

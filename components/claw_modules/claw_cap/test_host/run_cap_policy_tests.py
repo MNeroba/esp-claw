@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Compile and run the AUTO-03 capability policy host tests.
+
+The production pure-policy translation unit is compiled as-is; no ESP-IDF,
+FreeRTOS, cJSON or capability-registry headers are required. ASan/UBSan and
+warnings-as-errors are enabled like the other component host runners.
+"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+COMPONENT = HERE.parent
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="claw-cap-policy-") as temporary:
+        binary = Path(temporary) / "test_cap_policy"
+        command = [
+            os.environ.get("CC", "cc"),
+            "-std=gnu11",
+            "-g",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fno-omit-frame-pointer",
+            "-fsanitize=address,undefined",
+            "-I" + str(COMPONENT / "include"),
+            str(HERE / "test_cap_policy.c"),
+            str(COMPONENT / "src" / "claw_cap_policy.c"),
+            "-o",
+            str(binary),
+        ]
+        if sys.platform == "darwin":
+            command.insert(5, "-Wno-deprecated-declarations")
+        subprocess.run(command, check=True)
+        subprocess.run([str(binary)], check=True)
+
+
+if __name__ == "__main__":
+    main()

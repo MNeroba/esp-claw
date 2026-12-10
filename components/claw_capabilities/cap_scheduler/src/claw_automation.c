@@ -16,6 +16,7 @@
 
 #include "claw_agent_mgr.h"
 #include "claw_cap.h"
+#include "claw_cap_policy.h"
 #include "claw_core.h"
 #include "claw_event_router.h"
 #include "claw_paths.h"
@@ -30,103 +31,83 @@
 
 static const char *TAG = "claw_automation";
 
-/* Autonomous runs may only use read-only capabilities by default. Side-effect
- * tools stay unavailable until a per-automation permission model exists. */
-static bool automation_tool_hard_denied(const char *id)
-{
-    static const char *const denied[] = {
-        "automation_", "scheduler_", "router_", "files_", "lua_", "app_",
-        "mcp_", "system", "restart", "wifi_", "config", "memory_store",
-        "memory_forget", "skill_",
-    };
-
-    for (size_t i = 0; i < sizeof(denied) / sizeof(denied[0]); i++) {
-        if (strncmp(id, denied[i], strlen(denied[i])) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool automation_safe_tool(const char *id)
-{
-    static const char *const allowed[] = {
-        "web_search", "memory_list", "get_system_info", "time_now", "inspect_image",
-    };
-
-    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
-        if (strcmp(id, allowed[i]) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* Autonomous runs may only use read-only capabilities and, when set, the
- * explicit per-automation tool list. Hard-denied namespaces cannot be enabled
- * by the list, so a task cannot change its own schedule, budget or permissions. */
+/* Autonomous runs use the shared deny-by-default capability policy. The policy
+ * table is the single immutable source of truth for read-only exceptions and
+ * side-effect classes; there is no prefix matching and no fallback to the
+ * default allowlist when the automation definition cannot be identified. */
 static bool automation_cap_authorizer(const char *group_id,
                                       const claw_cap_descriptor_t *descriptor,
                                       const claw_cap_call_context_t *ctx,
                                       void *user_ctx)
 {
-    (void)group_id;
     (void)user_ctx;
 
     if (!ctx || !ctx->channel || strcmp(ctx->channel, "automation") != 0) {
+        /* Trusted/legacy callers keep the existing registry flags, visibility
+         * and group rules; this authorizer only narrows autonomous runs. */
         return true;
     }
     if (!descriptor || !descriptor->id) {
         return false;
     }
-    if (automation_tool_hard_denied(descriptor->id)) {
-        ESP_LOGW(TAG, "capability '%s' is hard-denied for autonomous runs",
-                 descriptor->id);
-        return false;
-    }
+
     const char *session = ctx->session_id ? ctx->session_id : "";
     const char *prefix = "auto_";
-
-    if (strncmp(session, prefix, strlen(prefix)) != 0) {
-        return false;
-    }
-    claw_automation_def_t *def = calloc(1, sizeof(*def));
+    size_t prefix_len = strlen(prefix);
+    bool identity_known = strncmp(session, prefix, prefix_len) == 0 &&
+                          session[prefix_len] != '\0';
+    claw_automation_def_t *def = NULL;
     char *instruction = NULL;
-    bool allowed = false;
-    bool per_task = false;
+    claw_cap_autonomous_request_t request = {
+        .autonomous = true,
+        .identity_known = identity_known,
+        .capability_id = descriptor->id,
+        .group_id = group_id,
+        .definition = CLAW_CAP_DEFINITION_MISSING,
+    };
+    claw_cap_auth_decision_t decision;
 
-    if (!def) {
-        return false;
+    if (identity_known) {
+        def = calloc(1, sizeof(*def));
+        if (!def) {
+            ESP_LOGW(TAG, "cannot allocate automation definition for session %s",
+                     session);
+            return false;
+        }
+        esp_err_t err = claw_automation_store_load_def_checked(
+            session + prefix_len, def, &instruction);
+        if (err == ESP_OK) {
+            request.definition = CLAW_CAP_DEFINITION_LOADED;
+            request.tools_csv = def->tools_csv[0] ? def->tools_csv : NULL;
+        } else if (err == ESP_ERR_NOT_FOUND) {
+            request.definition = CLAW_CAP_DEFINITION_MISSING;
+            ESP_LOGW(TAG, "automation definition for session %s is missing",
+                     session);
+        } else {
+            request.definition = CLAW_CAP_DEFINITION_INVALID;
+            ESP_LOGW(TAG, "automation definition for session %s is invalid: %s",
+                     session, esp_err_to_name(err));
+        }
     }
-    if (claw_automation_store_load_def(session + strlen(prefix), def, &instruction) == ESP_OK) {
-        per_task = def->tools_csv[0] != '\0';
-        if (per_task) {
-            char list[CLAW_AUTOMATION_TOOLS_LEN];
-            char *save = NULL;
 
-            strlcpy(list, def->tools_csv, sizeof(list));
-            for (char *tool = strtok_r(list, ",", &save); tool;
-                    tool = strtok_r(NULL, ",", &save)) {
-                while (*tool == ' ') {
-                    tool++;
-                }
-                if (strcmp(tool, descriptor->id) == 0) {
-                    allowed = true;
-                    break;
-                }
-            }
+    decision = claw_cap_policy_authorize_autonomous(&request);
+    if (!claw_cap_policy_is_allowed(decision)) {
+        const claw_cap_policy_entry_t *entry =
+            claw_cap_policy_lookup(descriptor->id);
+
+        if (entry) {
+            ESP_LOGW(TAG, "capability '%s' (%s) denied for automation session %s: %s",
+                     descriptor->id, claw_cap_effect_name(entry->effect), session,
+                     claw_cap_auth_decision_name(decision));
+        } else {
+            ESP_LOGW(TAG, "capability '%s' denied for automation session %s: %s",
+                     descriptor->id, session,
+                     claw_cap_auth_decision_name(decision));
         }
     }
     free(instruction);
     free(def);
-    if (!per_task && automation_safe_tool(descriptor->id)) {
-        allowed = true;
-    }
-    if (!allowed) {
-        ESP_LOGW(TAG, "capability '%s' denied for automation session %s",
-                 descriptor->id, session);
-    }
-    return allowed;
+    return claw_cap_policy_is_allowed(decision);
 }
 
 #define AUTOMATION_TASK_NAME        "automation"
@@ -718,7 +699,7 @@ static void run_capability(const claw_automation_def_t *def,
         strlcpy(exec->error, "no memory", sizeof(exec->error));
         return;
     }
-    if (!automation_safe_tool(def->capability)) {
+    if (!claw_cap_policy_default_read_only(def->capability)) {
         exec->state = CLAW_AUTOMATION_STATE_FAILED;
         strlcpy(exec->error, "capability is not allowed at execution time",
                 sizeof(exec->error));

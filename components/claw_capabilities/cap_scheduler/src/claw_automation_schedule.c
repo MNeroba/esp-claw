@@ -13,6 +13,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "claw_cap_policy.h"
+
 static bool parse_hhmm(const char *text, int *hour, int *minute)
 {
     int h = 0;
@@ -200,24 +202,26 @@ esp_err_t claw_automation_validate_def(const claw_automation_def_t *def,
         snprintf(err, err_size, "capability is required");
         return ESP_ERR_INVALID_ARG;
     }
-    /* Deterministic tasks run without the LLM authorizer: only the explicit
-     * read-only allowlist is accepted. */
-    if (def->capability[0]) {
-        static const char *const allowed[] = {
-            "web_search", "memory_list", "get_system_info", "time_now",
-            "inspect_image",
-        };
-        bool ok = false;
+    /* Deterministic tasks run without the LLM authorizer: only the shared
+     * default read-only allowlist is accepted. */
+    if (def->capability[0] &&
+            !claw_cap_policy_default_read_only(def->capability)) {
+        snprintf(err, err_size,
+                 "capability '%s' is not in the automation allowlist",
+                 def->capability);
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* An Agent task's explicit tool list is usable only when every entry is a
+     * read-only policy ID. Reject an unusable list at save time so an
+     * owner/admin does not create an automation that can only fail closed. The
+     * runtime authorizer remains the enforcement boundary. */
+    if (def->type == CLAW_AUTOMATION_TYPE_AGENT_TASK && def->tools_csv[0]) {
+        claw_cap_auth_decision_t tools_decision =
+            claw_cap_policy_validate_tools(def->tools_csv);
 
-        for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
-            if (strcmp(def->capability, allowed[i]) == 0) {
-                ok = true;
-                break;
-            }
-        }
-        if (!ok) {
-            snprintf(err, err_size, "capability '%s' is not in the automation allowlist",
-                     def->capability);
+        if (tools_decision != CLAW_CAP_AUTH_ALLOWED) {
+            snprintf(err, err_size, "tools list rejected: %s",
+                     claw_cap_auth_decision_name(tools_decision));
             return ESP_ERR_INVALID_ARG;
         }
     }
