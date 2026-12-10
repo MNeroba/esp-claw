@@ -2,6 +2,21 @@
 
 ## 2026-12-10
 
+### Durable attachment manifest, delivery retry and validation snapshot
+
+* Persist a bounded versioned attachment manifest under DATA with atomic
+  publication, quarantine/reconciliation, Web Chat acceptance binding,
+  read-time size/SHA-256 verification and temporary-only TTL cleanup.
+* Add an explicit authenticated delivery retry for latest terminal
+  `not_sent`/`failed` executions; one persisted attempt, never unknown/sending,
+  never an Agent/execution replay.
+* Fix unaligned uint32_t stores into packed session index entries.
+* Record the host/build/docs validation matrix, toolchain limitations and
+  remaining hardware gates. Final UI gzip 229,675 B; firmware builds.
+* Still open: core media/history/Telegram manifest references and mutation
+  fencing, live Telegram, FATFS power loss, board validation and blocked
+  MCP/restore/migration gates.
+
 ### Lua provenance, text-batch journaling and complete readback
 
 * Capture non-overridable caller provenance before Lua launch; sync/async jobs

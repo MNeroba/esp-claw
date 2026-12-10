@@ -1252,3 +1252,11 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - UI-04/PARTIAL: upload/folder/automation/draft/session/send/cancel ambiguous outcomes now do one bounded readback and never replay; 51 new (80 total) host cases and typecheck PASS; embedded gzip refreshed. Device timing remains.
 - MCP-02/PARTIAL: discovery truncation is explicit and never emits a half endpoint; discovery host regression and MCP-04 transport remain.
 - UI-01: final gzip 228,765 B, 127+129 browser checks PASS.
+
+### Round 10 implementation slices
+
+- STO-03/PARTIAL: durable 24-record manifest with atomic staged writes, quarantine, startup reconciliation, Web Chat binding and read-time identity verification; TTL only owned/unreferenced matching temporaries (max two at startup). Host manifest/pin suites PASS. Core media, history/Telegram refs, mutation fencing, manifest self-protection and FATFS power loss remain.
+- AUTO-05/PARTIAL: authenticated one-shot retry for latest terminal `not_sent`/`failed`; sends stored metadata only, persists `sending`/attempt count before transport, never unknown/sending/delivered or re-runs the agent. 15 host cases PASS. Live Telegram, baseline retroactivity and device RAM remain.
+- CORE-03 alignment: packed index entries no longer take addresses of uint32_t members; UBSan reports are gone.
+- VAL-01/02/PARTIAL: validation snapshot records 25 host PASS suites, frontend/docs/firmware builds, macOS toolchain-blocked suites and baseline harness gaps. Board/Telegram/FATFS/power-loss gates remain.
+- UI-01: final gzip 229,675 B, 127+129 checks PASS.
