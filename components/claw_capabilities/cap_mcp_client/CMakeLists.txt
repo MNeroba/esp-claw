@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "src/cap_mcp_client.c"
         "src/cap_mcp_client_core.c"
+        "src/cap_mcp_response.c"
         "src/cap_mcp_policy.c"
         "src/cap_mcp_discover_core.c"
     INCLUDE_DIRS

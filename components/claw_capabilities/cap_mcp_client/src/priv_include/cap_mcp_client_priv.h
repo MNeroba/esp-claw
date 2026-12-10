@@ -23,12 +23,16 @@
  * @brief Call remote MCP `tools/list` over HTTP via mcp-c-sdk (`esp_mcp_mgr_post_tools_list`).
  *
  * @param input_json JSON object with required `"server_url"` (string). Optional: `"endpoint"`
- *                   (defaults to `MCP_MDNS_DEFAULT_ENDPOINT`), `"cursor"` for pagination.
- * @param result_out On success, receives a heap-allocated `cJSON` object with the parsed RPC
- *                   result (caller must free with `cJSON_Delete`). Set to NULL on entry.
+ *                   (defaults to `MCP_MDNS_DEFAULT_ENDPOINT`), `"cursor"` for pagination
+ *                   (at most `CAP_MCP_CURSOR_MAX` bytes).
+ * @param result_out On success, receives a heap-allocated `cJSON` object with the validated
+ *                   method-specific result (caller must free with `cJSON_Delete`). Set to NULL
+ *                   on entry. A result without a `tools` array is rejected as malformed
+ *                   (`ESP_ERR_INVALID_RESPONSE`), not reported as an empty list.
  *
- * @return ESP_OK on success; `ESP_ERR_INVALID_ARG` if JSON or pointers are invalid; other
- *         codes from the MCP manager or transport on failure.
+ * @return ESP_OK on success; `ESP_ERR_INVALID_ARG` if JSON or pointers are invalid;
+ *         `ESP_ERR_INVALID_RESPONSE` if the SDK payload is not valid JSON or lacks the
+ *         required `tools` array; other codes from the MCP manager or transport on failure.
  */
 esp_err_t cap_mcp_list_remote_tools(const char *input_json, cJSON **result_out);
 
@@ -37,12 +41,17 @@ esp_err_t cap_mcp_list_remote_tools(const char *input_json, cJSON **result_out);
  *
  * @param input_json JSON object with required `"server_url"` and `"tool_name"` (strings).
  *                   Optional: `"endpoint"` (defaults to `MCP_MDNS_DEFAULT_ENDPOINT`),
- *                   `"arguments"` (object; omitted or invalid becomes `{}`).
- * @param result_out On success, receives a heap-allocated `cJSON` object with the parsed RPC
- *                   result (caller must free with `cJSON_Delete`). Set to NULL on entry.
+ *                   `"arguments"` (object; omitted becomes `{}`; a present non-object is
+ *                   rejected).
+ * @param result_out On success, receives a heap-allocated `cJSON` object with the validated
+ *                   method-specific result (caller must free with `cJSON_Delete`). Set to NULL
+ *                   on entry. A result with neither a `content` array nor a
+ *                   `structuredContent` object, or with malformed content blocks, is rejected
+ *                   as `ESP_ERR_INVALID_RESPONSE`; it is never reported as an empty result.
  *
  * @return ESP_OK on success; `ESP_ERR_INVALID_ARG` / `ESP_ERR_NO_MEM` on parse or allocation
- *         failure; other codes from the MCP manager or transport on failure.
+ *         failure; `ESP_ERR_INVALID_RESPONSE` for a malformed result object; other codes from
+ *         the MCP manager or transport on failure.
  */
 esp_err_t cap_mcp_call_remote_tool(const char *input_json, cJSON **result_out);
 

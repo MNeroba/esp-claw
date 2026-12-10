@@ -3,62 +3,31 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-#include <string.h>
+#include <stdio.h>
 
 #include "cJSON.h"
 #include "claw_cap.h"
 
 #include "cap_mcp_client.h"
 #include "cap_mcp_client_priv.h"
+#include "cap_mcp_response.h"
 
 static esp_err_t cap_mcp_client_group_init(void)
 {
     return ESP_OK;
 }
 
-static void cap_mcp_extract_content_text(const cJSON *content,
-                                         char *output,
-                                         size_t output_size)
+static void cap_mcp_write_request_error(char *output,
+                                        size_t output_size,
+                                        esp_err_t err)
 {
-    const cJSON *item = NULL;
-    size_t offset = 0;
-
-    if (!cJSON_IsArray(content) || output_size == 0) {
-        if (output_size > 0) {
-            output[0] = '\0';
-        }
-        return;
+    if (err == ESP_ERR_NOT_ALLOWED) {
+        snprintf(output, output_size, "Error: MCP server/endpoint/tool is not approved by the administrator");
+    } else if (err == ESP_ERR_INVALID_RESPONSE) {
+        snprintf(output, output_size, "Error: MCP server returned a malformed response");
+    } else {
+        snprintf(output, output_size, "Error: MCP request failed (%s)", esp_err_to_name(err));
     }
-
-    cJSON_ArrayForEach(item, content) {
-        cJSON *type = cJSON_GetObjectItem(item, "type");
-
-        if (!cJSON_IsString(type)) {
-            continue;
-        }
-
-        if (strcmp(type->valuestring, "text") == 0) {
-            cJSON *text = cJSON_GetObjectItem(item, "text");
-            if (cJSON_IsString(text) && text->valuestring) {
-                size_t len = strlen(text->valuestring);
-                size_t room = output_size - 1 - offset;
-
-                if (room > 0) {
-                    if (len > room) {
-                        len = room;
-                    }
-                    memcpy(output + offset, text->valuestring, len);
-                    offset += len;
-                }
-            }
-        }
-
-        if (offset >= output_size - 1) {
-            break;
-        }
-    }
-
-    output[offset] = '\0';
 }
 
 static esp_err_t cap_mcp_call_execute(const char *input_json,
@@ -68,18 +37,13 @@ static esp_err_t cap_mcp_call_execute(const char *input_json,
 {
     cJSON *result = NULL;
     const char *error_message = NULL;
-    cJSON *is_error = NULL;
     esp_err_t err;
 
     (void)ctx;
 
     err = cap_mcp_call_remote_tool(input_json, &result);
     if (err != ESP_OK) {
-        if (err == ESP_ERR_NOT_ALLOWED) {
-            snprintf(output, output_size, "Error: MCP server/endpoint/tool is not approved by the administrator");
-        } else {
-            snprintf(output, output_size, "Error: MCP request failed (%s)", esp_err_to_name(err));
-        }
+        cap_mcp_write_request_error(output, output_size, err);
         return err;
     }
 
@@ -90,16 +54,9 @@ static esp_err_t cap_mcp_call_execute(const char *input_json,
         return ESP_FAIL;
     }
 
-    is_error = cJSON_GetObjectItemCaseSensitive(result, "isError");
-    cap_mcp_extract_content_text(cJSON_GetObjectItem(result, "content"), output, output_size);
-    if (cJSON_IsTrue(is_error)) {
-        if (!output[0]) snprintf(output, output_size, "Error: Tool returned application error");
-        cJSON_Delete(result);
-        return ESP_FAIL;
-    }
-    if (!output[0]) snprintf(output, output_size, "(empty)");
+    err = cap_mcp_format_tool_call(result, output, output_size);
     cJSON_Delete(result);
-    return ESP_OK;
+    return err;
 }
 
 static esp_err_t cap_mcp_list_execute(const char *input_json,
@@ -109,20 +66,13 @@ static esp_err_t cap_mcp_list_execute(const char *input_json,
 {
     cJSON *result = NULL;
     const char *error_message = NULL;
-    cJSON *tools_array = NULL;
-    cJSON *tool = NULL;
-    size_t offset = 0;
     esp_err_t err;
 
     (void)ctx;
 
     err = cap_mcp_list_remote_tools(input_json, &result);
     if (err != ESP_OK) {
-        if (err == ESP_ERR_NOT_ALLOWED) {
-            snprintf(output, output_size, "Error: MCP server/endpoint/tool is not approved by the administrator");
-        } else {
-            snprintf(output, output_size, "Error: MCP request failed (%s)", esp_err_to_name(err));
-        }
+        cap_mcp_write_request_error(output, output_size, err);
         return err;
     }
 
@@ -133,40 +83,9 @@ static esp_err_t cap_mcp_list_execute(const char *input_json,
         return ESP_FAIL;
     }
 
-    tools_array = cJSON_GetObjectItem(result, "tools");
-    if (cJSON_IsArray(tools_array)) {
-        cJSON_ArrayForEach(tool, tools_array) {
-            const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(tool, "name"));
-            const char *description = cJSON_GetStringValue(cJSON_GetObjectItem(tool, "description"));
-            int written = snprintf(output + offset,
-                                   output_size - offset,
-                                   "- %s: %s\n",
-                                   name ? name : "(no name)",
-                                   description ? description : "");
-
-            if (written < 0 || (size_t)written >= output_size - offset) {
-                offset = output_size - 1;
-                break;
-            }
-            offset += (size_t)written;
-        }
-    }
-
-    cJSON *next_cursor = cJSON_GetObjectItem(result, "nextCursor");
-    if (cJSON_IsString(next_cursor) && next_cursor->valuestring[0] && offset < output_size - 1) {
-        offset += snprintf(output + offset,
-                           output_size - offset,
-                           "\n(nextCursor: %s)",
-                           next_cursor->valuestring);
-    }
-    if (offset == 0) {
-        snprintf(output, output_size, "(no tools)");
-    } else if (offset >= output_size) {
-        output[output_size - 1] = '\0';
-    }
-
+    err = cap_mcp_format_tools_list(result, output, output_size);
     cJSON_Delete(result);
-    return ESP_OK;
+    return err;
 }
 
 static esp_err_t cap_mcp_discover_execute(const char *input_json,

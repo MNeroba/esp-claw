@@ -13,6 +13,7 @@
 #include "esp_crt_bundle.h"
 #endif
 #include "cap_mcp_client.h"
+#include "cap_mcp_response.h"
 
 #include "cap_mcp_client_priv.h"
 
@@ -30,11 +31,6 @@ esp_err_t cap_mcp_client_set_policy(const char *policy)
     s_policy_set = true;
     return ESP_OK;
 }
-
-typedef struct {
-    cJSON *result;
-    esp_err_t err;
-} cap_mcp_response_ctx_t;
 
 /* Copy a JSON field only if its entire value fits. Optional fields use
  * their explicit default when absent, not when present with a wrong type. */
@@ -91,6 +87,16 @@ cleanup:
     return err;
 }
 
+/* --- response callback host-test seam -----------------------------------
+ * The typed callback below is extracted verbatim by the host test runner so
+ * synthetic SDK callback payloads exercise the exact production validation.
+ */
+typedef struct {
+    cJSON *result;
+    esp_err_t err;
+    cap_mcp_method_t method;
+} cap_mcp_response_ctx_t;
+
 static esp_err_t cap_mcp_mgr_response_cb(int error_code,
                                          const char *ep_name,
                                          const char *resp_json,
@@ -114,17 +120,52 @@ static esp_err_t cap_mcp_mgr_response_cb(int error_code,
 
     if (error_code == 0 || error_code == 1) {
         if (!resp_json || !resp_json[0]) {
-            ctx->err = ESP_FAIL;
+            ctx->err = ESP_ERR_INVALID_RESPONSE;
             return ctx->err;
         }
         {
             cJSON *parsed = cJSON_ParseWithOpts(resp_json, NULL, 1);
+            const cJSON *result = NULL;
+            const cJSON *jsonrpc_error = NULL;
+            cap_mcp_envelope_status_t envelope;
 
             if (!cJSON_IsObject(parsed)) {
                 cJSON_Delete(parsed);
-                cJSON_AddStringToObject(ctx->result, "error_message", "Invalid MCP response");
-                ctx->err = ESP_FAIL;
+                ctx->err = ESP_ERR_INVALID_RESPONSE;
                 return ctx->err;
+            }
+            envelope = cap_mcp_unwrap_response(parsed, &result, &jsonrpc_error);
+            if (envelope == CAP_MCP_ENVELOPE_MALFORMED) {
+                cJSON_Delete(parsed);
+                ctx->err = ESP_ERR_INVALID_RESPONSE;
+                return ctx->err;
+            }
+            if (envelope == CAP_MCP_ENVELOPE_ERROR) {
+                const char *message = cJSON_GetStringValue(
+                    cJSON_GetObjectItemCaseSensitive(jsonrpc_error, "message"));
+
+                cJSON_AddStringToObject(ctx->result,
+                                        "error_message",
+                                        (message && message[0]) ? message : "Unknown MCP protocol error");
+                cJSON_Delete(parsed);
+                ctx->err = ESP_OK;
+                return ESP_OK;
+            }
+            if (cap_mcp_validate_result(ctx->method, result) ==
+                CAP_MCP_RESULT_MALFORMED) {
+                cJSON_Delete(parsed);
+                ctx->err = ESP_ERR_INVALID_RESPONSE;
+                return ctx->err;
+            }
+            if (result != parsed) {
+                cJSON *detached = cJSON_DetachItemViaPointer(parsed, (cJSON *)result);
+
+                cJSON_Delete(parsed);
+                parsed = detached;
+                if (!parsed) {
+                    ctx->err = ESP_ERR_INVALID_RESPONSE;
+                    return ctx->err;
+                }
             }
             cJSON_Delete(ctx->result);
             ctx->result = parsed;
@@ -145,10 +186,13 @@ static esp_err_t cap_mcp_mgr_response_cb(int error_code,
     ctx->err = ESP_OK;
     return ESP_OK;
 }
+/* --- end response callback host-test seam ------------------------------- */
 
 static esp_err_t cap_mcp_init_remote_session(esp_mcp_mgr_handle_t mgr, const char *endpoint)
 {
-    cap_mcp_response_ctx_t ctx = {0};
+    cap_mcp_response_ctx_t ctx = {
+        .method = CAP_MCP_METHOD_INITIALIZE,
+    };
     esp_mcp_mgr_req_t req = {
         .ep_name = endpoint,
         .cb = cap_mcp_mgr_response_cb,
@@ -260,9 +304,11 @@ esp_err_t cap_mcp_list_remote_tools(const char *input_json, cJSON **result_out)
 {
     char server_url_buf[256];
     char endpoint_buf[64];
-    char cursor_buf[128];
+    char cursor_buf[CAP_MCP_CURSOR_MAX + 1];
     esp_mcp_mgr_handle_t mgr = 0;
-    cap_mcp_response_ctx_t ctx = {0};
+    cap_mcp_response_ctx_t ctx = {
+        .method = CAP_MCP_METHOD_TOOLS_LIST,
+    };
     esp_mcp_mgr_req_t req = {0};
     esp_err_t err;
 
@@ -313,7 +359,9 @@ esp_err_t cap_mcp_call_remote_tool(const char *input_json, cJSON **result_out)
     cJSON *arguments = NULL;
     char *arguments_json = NULL;
     esp_mcp_mgr_handle_t mgr = 0;
-    cap_mcp_response_ctx_t ctx = {0};
+    cap_mcp_response_ctx_t ctx = {
+        .method = CAP_MCP_METHOD_TOOLS_CALL,
+    };
     esp_mcp_mgr_req_t req = {0};
     esp_err_t err;
 
