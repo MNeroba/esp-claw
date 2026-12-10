@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <stdbool.h>
+#include <string.h>
 
 #include "mcp_mdns.h"
 
@@ -23,10 +24,19 @@ static esp_err_t cap_mcp_parse_discover_options(const char *input_json,
         return ESP_OK;
     }
 
-    input = cJSON_Parse(input_json);
-    if (!input || !cJSON_IsObject(input)) {
+    const char *parse_end = NULL;
+    input = cJSON_ParseWithOpts(input_json, &parse_end, true);
+    if (!input || !cJSON_IsObject(input) || !parse_end || *parse_end != '\0') {
         cJSON_Delete(input);
         return ESP_ERR_INVALID_ARG;
+    }
+    for (cJSON *item = input->child; item; item = item->next) {
+        if (!item->string ||
+                (strcmp(item->string, "timeout_ms") != 0 &&
+                 strcmp(item->string, "include_self") != 0)) {
+            cJSON_Delete(input);
+            return ESP_ERR_INVALID_ARG;
+        }
     }
 
     cJSON *timeout_item = cJSON_GetObjectItem(input, "timeout_ms");
@@ -41,7 +51,11 @@ static esp_err_t cap_mcp_parse_discover_options(const char *input_json,
     }
 
     cJSON *self_item = cJSON_GetObjectItem(input, "include_self");
-    if (cJSON_IsBool(self_item)) {
+    if (self_item) {
+        if (!cJSON_IsBool(self_item)) {
+            cJSON_Delete(input);
+            return ESP_ERR_INVALID_ARG;
+        }
         *include_self = cJSON_IsTrue(self_item);
     }
 
