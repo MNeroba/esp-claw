@@ -20,6 +20,7 @@
 #define SESSION_URI "/api/webim/sessions"
 #define WEBIM_MESSAGE_MAX 8192
 #define WEBIM_FILE_REFERENCE_PREFIX "\n/files"
+#define WEBIM_OWNERSHIP_ERROR "Cannot persist attachment ownership"
 
 /* Pins acquired before queueing are owned by the queued request once posting
  * succeeds; only the paths this handler actually acquired are released here. */
@@ -227,7 +228,14 @@ static esp_err_t session_handler(httpd_req_t *req)
             if (err == ESP_OK) result = session_json(info);
         } else if (req->method == HTTP_DELETE) {
             err = claw_agent_mgr_delete_session(id);
-            if (err == ESP_OK) { result = cJSON_CreateObject(); cJSON_AddBoolToObject(result, "ok", true); }
+            if (err == ESP_OK) {
+                /* The owned history is gone; drop only this positive Web Chat
+                 * session's manifest metadata. Attachment files are never
+                 * deleted by this path. */
+                http_server_attachment_forget_session(id);
+                result = cJSON_CreateObject();
+                cJSON_AddBoolToObject(result, "ok", true);
+            }
         } else result = session_json(info);
     } else if (err == ESP_OK) err = ESP_ERR_INVALID_ARG;
     free(info); cJSON_Delete(body);
@@ -239,7 +247,12 @@ static esp_err_t webim_image_error(httpd_req_t *req, esp_err_t err, const char *
 {
     const char *status = "400 Bad Request";
     const char *code = "attachment_invalid";
-    if (err == ESP_ERR_NOT_FOUND) { status = "404 Not Found"; code = "attachment_not_found"; }
+    if (detail && strncmp(detail, WEBIM_OWNERSHIP_ERROR,
+                          sizeof(WEBIM_OWNERSHIP_ERROR) - 1) == 0) {
+        status = "503 Service Unavailable";
+        code = "attachment_storage_unavailable";
+    }
+    else if (err == ESP_ERR_NOT_FOUND) { status = "404 Not Found"; code = "attachment_not_found"; }
     else if (err == ESP_ERR_INVALID_SIZE) { status = "413 Content Too Large"; code = "attachment_too_large"; }
     else if (err == ESP_ERR_NOT_SUPPORTED) {
         status = "415 Unsupported Media Type";
@@ -277,6 +290,10 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
     size_t combined_len = 0;
     size_t pinned_paths = 0;
     bool pins_owned = false;
+    const char *manifest_paths[CLAW_WEB_IMAGE_MAX_COUNT] = {0};
+    claw_utils_file_identity_t *manifest_identities = NULL;
+    bool manifest_tracked = false;
+    bool queued = false;
     const size_t file_prefix_len = sizeof(WEBIM_FILE_REFERENCE_PREFIX) - 1;
     if (err == ESP_OK && (!id || strlen(id) != 32 || !message_id || !message_id[0] || strlen(message_id) > 64 || !text)) err = ESP_ERR_INVALID_ARG;
     if (err == ESP_OK) {
@@ -362,6 +379,11 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
         }
         if (config) { memset(config, 0, sizeof(*config)); free(config); }
         if (err == ESP_OK) {
+            manifest_identities = calloc(CLAW_WEB_IMAGE_MAX_COUNT,
+                                         sizeof(*manifest_identities));
+            if (!manifest_identities) err = ESP_ERR_NO_MEM;
+        }
+        if (err == ESP_OK) {
             image_input = cJSON_CreateObject();
             cJSON *resolved = image_input ? cJSON_AddArrayToObject(image_input, "paths") : NULL;
             if (!resolved || !cJSON_AddStringToObject(image_input, "prompt",
@@ -380,11 +402,18 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
             }
             if (err == ESP_OK) {
                 cJSON *resolved_path;
+                size_t identity_index = 0;
                 cJSON_ArrayForEach(resolved_path, resolved) {
+                    if (identity_index >= CLAW_WEB_IMAGE_MAX_COUNT) {
+                        err = ESP_ERR_INVALID_SIZE;
+                        break;
+                    }
                     err = claw_utils_file_pin_acquire(
-                            cJSON_GetStringValue(resolved_path), NULL);
+                            cJSON_GetStringValue(resolved_path),
+                            &manifest_identities[identity_index]);
                     if (err != ESP_OK) break;
                     pinned_paths++;
+                    identity_index++;
                 }
                 if (err == ESP_OK) {
                     pins_owned = true;
@@ -396,6 +425,29 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
             }
             if (err == ESP_OK) err = claw_media_validate_web_images(resolved, image_limit, NULL, &image_error);
             if (err == ESP_OK) {
+                size_t path_index = 0;
+                cJSON_ArrayForEach(file, files) {
+                    if (path_index >= pinned_paths) {
+                        err = ESP_ERR_INVALID_STATE;
+                        break;
+                    }
+                    manifest_paths[path_index++] = cJSON_GetStringValue(file);
+                }
+                if (err == ESP_OK && path_index != pinned_paths) err = ESP_ERR_INVALID_STATE;
+            }
+            if (err == ESP_OK) {
+                /* Bind the accepted Web Chat references to durable identity
+                 * before the request becomes visible to the queue. */
+                err = http_server_attachment_track_temporary(
+                        id, message_id, manifest_paths, manifest_identities,
+                        pinned_paths);
+                if (err == ESP_OK) {
+                    manifest_tracked = true;
+                } else {
+                    image_error = strdup(WEBIM_OWNERSHIP_ERROR);
+                }
+            }
+            if (err == ESP_OK) {
                 image_input_json = cJSON_PrintUnformatted(image_input);
                 if (!image_input_json) err = ESP_ERR_NO_MEM;
             }
@@ -406,12 +458,25 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
         err = claw_agent_mgr_post_session_images(id, combined, message_id,
                 strcmp(reply_channel(info), "web") != 0, image_input_json, &receipt);
         if (err == ESP_OK) {
+            queued = true;
             http_webim_receipt_t *slot = &ctx->webim_receipts[ctx->webim_receipt_next++ % HTTP_WEBIM_RECEIPTS];
             free(slot->text); slot->text = combined; combined = NULL;
             strlcpy(slot->message_id, message_id, sizeof(slot->message_id));
             strlcpy(slot->session, id, sizeof(slot->session));
             slot->run_id = receipt.run_id;
+            /* The user message is now owned by history; keep the identity
+             * durable but stop it from being a TTL candidate. */
+            if (manifest_tracked) {
+                http_server_attachment_track_accepted(manifest_paths,
+                                                      pinned_paths);
+            }
         }
+    }
+    /* A tracked record whose queue publication never happened (queue error,
+     * JSON print failure or any later pre-queue exit) becomes a temporary,
+     * unreferenced TTL candidate instead of an indefinite pin. */
+    if (manifest_tracked && !queued && err != ESP_OK) {
+        http_server_attachment_track_unreferenced(manifest_paths, pinned_paths);
     }
     cJSON *result = NULL;
     if (err == ESP_OK) {
@@ -431,6 +496,7 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
         pinned_paths = 0;
     }
     cJSON_Delete(body); cJSON_Delete(image_input); free(image_input_json);
+    free(manifest_identities);
     free(combined); free(info);
     if (image_failed) {
         cJSON_Delete(result);

@@ -40,6 +40,24 @@ static esp_err_t files_send_pinned_conflict(httpd_req_t *req)
         "{\"error\":\"file_pinned\",\"message\":\"File is required by a queued or active attachment\"}");
 }
 
+/* A durable manifest record exists for this path, but its bytes no longer
+ * match accepted identity. Report that state explicitly instead of serving a
+ * silent same-path substitution as if it were the accepted image. */
+static esp_err_t files_send_attachment_unavailable(httpd_req_t *req,
+                                                   const char *code,
+                                                   const char *message,
+                                                   const char *status)
+{
+    cJSON *body = cJSON_CreateObject();
+
+    if (!body) return httpd_resp_send_500(req);
+    http_server_json_add_string(body, "error", code);
+    http_server_json_add_string(body, "message", message);
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, max-age=0");
+    return http_server_send_json_response(req, body);
+}
+
 static int mkdir_parents(char *path, mode_t mode)
 {
     if (!path || path[0] != '/') {
@@ -347,6 +365,28 @@ static esp_err_t file_download_handler(httpd_req_t *req)
     char full_path[HTTP_SERVER_PATH_MAX];
     if (http_server_resolve_storage_path(relative_path, full_path, sizeof(full_path)) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid path");
+    }
+
+    /* Revalidate accepted attachment identity on every read, especially after
+     * reboot or a history reload. Untracked legacy paths keep the old behavior;
+     * tracked paths fail explicitly when the file is missing or changed. */
+    http_attachment_read_t attachment_state =
+        http_server_attachment_verify_read(relative_path);
+    if (attachment_state == HTTP_ATTACHMENT_READ_MISSING) {
+        return files_send_attachment_unavailable(
+            req, "attachment_unavailable", "Attachment is no longer available",
+            "404 Not Found");
+    }
+    if (attachment_state == HTTP_ATTACHMENT_READ_CHANGED) {
+        return files_send_attachment_unavailable(
+            req, "attachment_identity_changed",
+            "Attachment changed since it was accepted; upload it again",
+            "409 Conflict");
+    }
+    if (attachment_state == HTTP_ATTACHMENT_READ_INVALID) {
+        return files_send_attachment_unavailable(
+            req, "attachment_identity_invalid",
+            "Attachment identity cannot be verified", "409 Conflict");
     }
 
     struct stat st = {0};

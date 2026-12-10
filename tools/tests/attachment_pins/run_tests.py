@@ -52,6 +52,7 @@ HTTP_SERVER = ROOT / "application/edge_agent/components/http_server"
 SYNTAX_SOURCES = (
     HTTP_SERVER / "http_server_files_api.c",
     HTTP_SERVER / "http_server_webim_sessions.c",
+    HTTP_SERVER / "http_server_attachment_manifest.c",
     ROOT / "components/claw_capabilities/cap_files/src/cap_files.c",
 )
 

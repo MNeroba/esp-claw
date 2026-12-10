@@ -10,6 +10,8 @@
 #include <stdint.h>
 
 #include "cJSON.h"
+#include "claw_utils_attachment_manifest.h"
+#include "claw_utils_file_pin.h"
 #include "esp_http_server.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -48,6 +50,10 @@ typedef struct {
     size_t webim_receipt_next;
     httpd_handle_t server;
     char boot_id[17];
+    /* Durable attachment identity/ownership manifest, owned by the HTTP task.
+     * NULL means durable ownership is unavailable; new image acceptance then
+     * fails closed while unrelated HTTP features keep working. */
+    claw_attachment_manifest_handle_t attachment_manifest;
     char storage_base_path[HTTP_SERVER_PATH_MAX];
     char firmware_version[32];
     http_server_services_t services;
@@ -136,5 +142,32 @@ esp_err_t http_server_captive_404_handler(httpd_req_t *req, httpd_err_code_t err
 esp_err_t http_server_register_webim_session_routes(httpd_handle_t server);
 esp_err_t http_server_webim_send_session(httpd_req_t *req);
 esp_err_t http_server_webim_error(httpd_req_t *req, esp_err_t err);
+
+/* Durable Web Chat attachment identity. The manifest is loaded and reconciled
+ * once in http_server_init(), before any handler can run. */
+typedef enum {
+    HTTP_ATTACHMENT_READ_NOT_TRACKED = 0,  /* Legacy path: preserve behavior. */
+    HTTP_ATTACHMENT_READ_OK,
+    HTTP_ATTACHMENT_READ_MISSING,
+    HTTP_ATTACHMENT_READ_CHANGED,
+    HTTP_ATTACHMENT_READ_INVALID,
+} http_attachment_read_t;
+
+esp_err_t http_server_attachment_manifest_start(void);
+void http_server_attachment_manifest_stop(void);
+/** Verify a DATA-relative path at read time. Tracked bytes that disappeared or
+ *  changed map to an explicit unavailable state instead of new content. */
+http_attachment_read_t http_server_attachment_verify_read(const char *relative_path);
+/** Persist newly accepted image identities as temporary and referenced. */
+esp_err_t http_server_attachment_track_temporary(
+    const char *session, const char *message_id, const char *const *paths,
+    const claw_utils_file_identity_t *identities, size_t count);
+/** Promote queued image identities to accepted (non-temporary) records. */
+void http_server_attachment_track_accepted(const char *const *paths, size_t count);
+/** Keep failed-send identities temporary but unreferenced for later TTL. */
+void http_server_attachment_track_unreferenced(const char *const *paths, size_t count);
+/** Drop positive Web Chat ownership records when their session is deleted. */
+void http_server_attachment_forget_session(const char *session);
+size_t http_server_attachment_record_count(void);
 
 void http_server_webim_stop(void);

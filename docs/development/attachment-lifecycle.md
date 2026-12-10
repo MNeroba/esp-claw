@@ -1,7 +1,10 @@
 # Attachment lifecycle
 
-Status: partial. Transient Web Chat pins and staged publication are implemented;
-durable ownership, TTL and cross-module cleanup remain deferred.
+Status: partial. Transient Web Chat pins, a bounded durable Web Chat ownership
+manifest with startup reconciliation, read-time identity verification and
+bounded temporary-only cleanup are implemented. Telegram/core/Lua ownership,
+destructive mutation fencing and device/FATFS power-loss validation remain
+deferred.
 
 ## Web Chat Vision
 
@@ -50,7 +53,8 @@ After creating a verified DATA backup, run
 It reports file counts and byte totals by top-level root and inbox subgroup.
 It does not classify an attachment as temporary from its name or path, and
 returns no automatic deletion candidates. The report does not scan or change
-the live device. Durable ownership and cleanup remain deferred.
+the live device. The on-device durable manifest described below is not consulted
+by the offline inventory; that export remains a read-only observation.
 
 ## Transient attachment pins (STO-03 slice)
 
@@ -101,8 +105,114 @@ Semantics:
   missing file returns an explicit `404`/`409` error. No path is silently
   unpinned to make room.
 
+## Durable attachment manifest (STO-03 follow-up)
+
+A bounded, versioned manifest now records accepted Web Chat attachment
+identities under DATA:
+
+```
+<DATA>/attachment_manifest.txt
+```
+
+It is a regular file, not NVS. The first line is `CLAW-ATTACH-MANIFEST/1`; the
+rest is a line-oriented schema:
+
+```
+generation=<u32>
+records=<u32, <= 24>
+record
+path=/inbox/webim/<leaf>        (DATA-relative, leading '/')
+size=<u64, 1 .. 1 MiB>
+sha256=<64 lowercase hex>
+owner=webim                     (free-form bounded string; unknown retained)
+owner_ref=<bounded session reference>
+message_ref=<bounded client message reference>
+created_at_ms=<i64>
+last_seen_ms=<i64>
+temporary=0|1
+referenced=0|1
+endrecord
+...
+endmanifest
+```
+
+Bounds: 24 records, 208-byte relative path, 32 KiB manifest, 24-byte owner and
+80-byte message reference. A full table evicts **metadata only** for the oldest
+positively owned accepted record (or an unreferenced temporary first); the
+attachment file and raw history are never touched. Unknown/ambiguous owners are
+never evicted and make a full table fail closed instead.
+
+Publication uses the shared staged file transaction helper
+(`claw_utils_file_txn_*`) and a generation number. A stale unresolved
+transaction blocks replacement and leaves the previous manifest readable
+(`ESP_ERR_INVALID_STATE`). A corrupt, partial, oversized or unknown-version
+manifest is never adopted field by field: it is moved aside to
+`attachment_manifest.txt.corrupt` (or `.corrupt.N`) and the handle starts empty.
+If quarantine itself fails, the handle becomes read-only and refuses to
+overwrite the bytes.
+
+The HTTP server loads and reconciles the manifest in `http_server_init()`, before
+handlers start. Reconciliation only stats records and reports
+available/missing/changed/unknown-owner; it never writes, deletes or drops a
+record. A positively owned record left as `temporary=1, referenced=1` by an
+interrupted queue-acceptance promotion is promoted to accepted at startup,
+because its file may already be represented in history; the file is retained and
+unknown owners are left untouched. Startup also previews a bounded cleanup
+batch, then performs at most two verified deletions. No permanent task is
+started.
+
+Web Chat acceptance flow:
+
+```
+pin(path, size, sha256)
+  -> manifest add(path, size, sha256, owner=webim, session, message, temporary, referenced)
+  -> save (fail closed)
+  -> validate / queue
+  -> success: mark accepted (referenced, not temporary) + save
+  -> failure: mark temporary unreferenced + save, then release pins
+```
+
+The manifest records are metadata only and never replace raw history text or the
+transient pin registry. Deleting a Web Chat session removes only that session's
+positive manifest records; attachment files remain. A `/files/inbox/webim/...`
+read now hashes tracked files and returns an explicit `404 attachment_unavailable`,
+`409 attachment_identity_changed` or `409 attachment_identity_invalid` instead of
+serving replacement bytes as the accepted image. Untracked legacy paths keep the
+old behavior.
+
+Cleanup is deliberately narrow: only records that are `owner=webim`,
+`temporary=1`, `referenced=0`, older than 24 hours, under `/inbox/webim/`, and
+whose current size and SHA-256 still match are unlinked. Missing, changed,
+referenced, permanent and unknown-owner records are retained. The cleanup API
+supports a dry-run preview and a caller-supplied deletion limit. Nothing is
+deleted by filename, directory or age alone, and no unreferenced file is a
+candidate without a manifest record.
+
+### Verified by host tests
+
+`python3 tools/tests/attachment_manifest/run_tests.py --sanitize` compiles the
+real manifest module and the real staged publication helper, linking OpenSSL for
+streaming SHA-256. It covers atomic save/load, interrupted-publication refusal,
+corrupt/partial quarantine, restart reconciliation retention, same-path
+replacement, unknown-owner retention, TTL selection, dry-run/deletion limits and
+bounded-table eviction. `python3 tools/tests/attachment_pins/run_tests.py
+--sanitize` still checks the pin registry plus syntax of the modified Files/Web
+Chat HTTP units. No ESP-IDF build, device run or FATFS power-loss test was
+performed.
+
 ### Remaining gates (not covered by this slice)
 
+- **History text and inspect_image.** Session history still stores plain
+  `/files/inbox/webim/...` references. The Files download endpoint verifies
+  tracked paths at read time, but `inspect_image`/core media preparation does not
+  consult the manifest, so a replaced path can still be consumed there. The
+  history JSON is not annotated with attachment status; a future slice should
+  add a bounded read-time status projection without rewriting raw history.
+- **Manifest-aware mutation fencing.** The manifest does not yet block Files
+  API, cap_files or Lua writes/deletes of tracked paths. Only transient pins
+  fence active consumers; accepted history attachments can be replaced or
+  removed, after which read-time verification reports an explicit unavailable
+  state rather than preserving the old bytes.
 - **Relative Lua storage paths.** Absolute DATA paths are checked against the
   pin registry by `storage.write_file`, `storage.remove`, `storage.remove_tree`
   and `storage.rename`, but relative paths are not resolved and can still reach
@@ -120,32 +230,40 @@ Semantics:
   processing different bytes. Recursive-delete tree checks and the
   upload-check/commit window are best-effort conflicts, not a global writer
   lock.
-- **No durable manifest, no TTL, no cleanup.** The audit's durable
-  ownership/versioned manifest, boot reconciliation, explicit "save" promotion,
-  cleanup preview and TTL for positively owned temporary files are not
-  implemented. Files are retained; there is no deletion by name, age or
-  directory.
+- **Durable manifest scope.** The manifest is bounded to 24 Web Chat records and
+  is metadata, not an archive. Older accepted records can have their metadata
+  evicted when full; the files and raw history remain. Telegram, core media,
+  retry receipts and other producers do not use it yet. There is still no bulk
+  cleanup UI and no cleanup outside the startup trigger. If the manifest itself
+  is corrupt and quarantined, its records are unavailable for verification until
+  an operator restores or rebuilds them; the quarantine copy is retained. The
+  manifest file is not yet protected from Files API deletion/overwrite; a missing
+  manifest loads as empty and never deletes attachment files, but prior identity
+  records are lost.
 - **Files API root deletion.** Deleting the DATA root itself is still accepted
   when nothing is pinned. Managed-root exclusion belongs to the broader Files
   API hardening, not this slice.
 
-Validation for this slice: `python3 tools/tests/attachment_pins/run_tests.py
+Validation for the pin slice: `python3 tools/tests/attachment_pins/run_tests.py
 --sanitize` (pin acquire/release/limit, identity conflict, stopped-by-pin
 capability mutations, core release helper and host syntax checks of the
 modified HTTP/cap_files/agent-loop units) and the existing
-`components/claw_modules/claw_endpoint/test_host` media-pipeline suite. No
-ESP-IDF build, FATFS power-loss test or device run was performed; IDF is not
-installed in the host environment.
+`components/claw_modules/claw_endpoint/test_host` media-pipeline suite. The
+durable-manifest slice adds
+`python3 tools/tests/attachment_manifest/run_tests.py --sanitize`. No ESP-IDF
+build, FATFS power-loss test or device run was performed; IDF is not installed
+in the host environment.
 
 ## Deliberately deferred
 
-Automatic 24-hour expiry for Web Chat uploads and failed Telegram photos, and
-a bulk temporary-file cleanup/save interface require durable ownership and
-active-reference tracking across all consumers. They are not enabled in this
-candidate: retaining files is safer than deleting an untracked user file or an
-attachment still needed by a queued action. Use the existing Files interface
-for explicit deletion in the meantime. The Telegram journal is bounded, not
-an indefinite archive.
+Automatic expiry for accepted/history Web Chat uploads, expired retry receipts
+and failed Telegram photos remains disabled. Those objects can still be needed
+by a retry, a reply or an already-persisted message, and ownership/reference
+tracking is not yet uniform across consumers. Only the narrow temporary,
+unreferenced, positively owned Web Chat path described above is collected. A
+bulk cleanup/save interface also remains deferred; use the existing Files
+interface for explicit deletion. The Telegram journal is bounded, not an
+indefinite archive.
 
 ## Verification on the target
 

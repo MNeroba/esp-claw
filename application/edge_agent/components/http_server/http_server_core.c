@@ -50,6 +50,8 @@ esp_err_t http_server_init(const http_server_config_t *config)
         return ESP_ERR_INVALID_ARG;
     }
 
+    /* A repeated init must not leak a previous manifest handle. */
+    http_server_attachment_manifest_stop();
     memset(&s_ctx, 0, sizeof(s_ctx));
     strlcpy(s_ctx.storage_base_path, config->storage_base_path, sizeof(s_ctx.storage_base_path));
     strlcpy(s_ctx.firmware_version,
@@ -58,6 +60,10 @@ esp_err_t http_server_init(const http_server_config_t *config)
     s_ctx.services = config->services;
     // Identify this server lifetime without persisting state in NVS.
     snprintf(s_ctx.boot_id, sizeof(s_ctx.boot_id), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+    /* Load and reconcile durable attachment ownership before any handler can
+     * run. Failure is logged, not fatal: unrelated HTTP features keep working
+     * and new image acceptance fails closed. */
+    (void)http_server_attachment_manifest_start();
     return http_server_auth_init();
 }
 
@@ -131,6 +137,7 @@ esp_err_t http_server_stop(void)
     esp_err_t err = httpd_stop(s_ctx.server);
     if (err == ESP_OK) {
         s_ctx.server = NULL;
+        http_server_attachment_manifest_stop();
     }
     return err;
 }

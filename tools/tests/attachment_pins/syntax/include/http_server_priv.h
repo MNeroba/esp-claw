@@ -9,6 +9,8 @@
 #include <stdint.h>
 
 #include "app_config.h"
+#include "claw_utils_attachment_manifest.h"
+#include "claw_utils_file_pin.h"
 #include "cJSON.h"
 #include "esp_http_server.h"
 
@@ -32,6 +34,7 @@ typedef struct {
     http_webim_receipt_t webim_receipts[HTTP_WEBIM_RECEIPTS];
     size_t webim_receipt_next;
     char boot_id[17];
+    claw_attachment_manifest_handle_t attachment_manifest;
     char storage_base_path[HTTP_SERVER_PATH_MAX];
     http_server_services_t services;
 } http_server_ctx_t;
@@ -58,3 +61,19 @@ bool http_server_build_child_relative_path(const char *base_path,
 bool http_server_auth_require(httpd_req_t *req);
 esp_err_t http_server_webim_error(httpd_req_t *req, esp_err_t err);
 esp_err_t http_server_register_webim_session_routes(httpd_handle_t server);
+
+typedef enum {
+    HTTP_ATTACHMENT_READ_NOT_TRACKED = 0,
+    HTTP_ATTACHMENT_READ_OK,
+    HTTP_ATTACHMENT_READ_MISSING,
+    HTTP_ATTACHMENT_READ_CHANGED,
+    HTTP_ATTACHMENT_READ_INVALID,
+} http_attachment_read_t;
+
+http_attachment_read_t http_server_attachment_verify_read(const char *relative_path);
+esp_err_t http_server_attachment_track_temporary(
+    const char *session, const char *message_id, const char *const *paths,
+    const claw_utils_file_identity_t *identities, size_t count);
+void http_server_attachment_track_accepted(const char *const *paths, size_t count);
+void http_server_attachment_track_unreferenced(const char *const *paths, size_t count);
+void http_server_attachment_forget_session(const char *session);
