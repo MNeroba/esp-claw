@@ -299,6 +299,7 @@ static esp_err_t automation_update_handler(httpd_req_t *req)
                                   cJSON_GetObjectItem(root, "instruction"));
     uint32_t revision = 0;
     cJSON *rev = cJSON_GetObjectItem(root, "revision");
+    char id_copy[CLAW_AUTOMATION_ID_LEN] = {0};
 
     if (cJSON_IsNumber(rev)) {
         revision = (uint32_t)rev->valuedouble;
@@ -306,6 +307,11 @@ static esp_err_t automation_update_handler(httpd_req_t *req)
     if (err == ESP_OK) {
         err = id ? claw_automation_update(id, def, instruction ? instruction : "", revision) :
               ESP_ERR_INVALID_ARG;
+        if (err == ESP_OK) {
+            /* id is borrowed from root; keep the successful response id alive
+             * after the request document is released. */
+            strlcpy(id_copy, id, sizeof(id_copy));
+        }
     }
     free(def);
     cJSON_Delete(root);
@@ -323,7 +329,7 @@ static esp_err_t automation_update_handler(httpd_req_t *req)
         return automation_send_json(req, response);
     }
     cJSON_AddBoolToObject(response, "ok", true);
-    cJSON_AddStringToObject(response, "id", id);
+    cJSON_AddStringToObject(response, "id", id_copy);
     return automation_send_json(req, response);
 }
 
