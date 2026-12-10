@@ -144,6 +144,7 @@ const App: Component = () => {
   let restartTarget: TabId | null = null;
   let restartReloadOnSuccess = false;
   let restartActive = false;
+  let restartPreviousBootId: string | null = null;
   let authRevision = 0;
   let navigationRevision = 0;
   let routePosition: number = history.state?.espClawPosition ?? 0;
@@ -217,6 +218,7 @@ const App: Component = () => {
     pollController?.abort();
     pollController = null;
     restartReloadOnSuccess = false;
+    restartPreviousBootId = null;
   };
 
   const closeRestartOverlay = () => {
@@ -343,7 +345,11 @@ const App: Component = () => {
       pollController?.abort();
       pollController = new AbortController();
       try {
-        await fetchStatus(pollController.signal);
+        const nextStatus = await fetchStatus(pollController.signal);
+        if (!nextStatus.boot_id ||
+                nextStatus.boot_id === restartPreviousBootId) {
+          throw new Error(t('restartOverlayOldServer') as string);
+        }
         if (restartReloadOnSuccess) {
           window.location.reload();
           return;
@@ -374,6 +380,7 @@ const App: Component = () => {
     restartActive = true;
     restartTarget = options?.targetTab ?? null;
     restartReloadOnSuccess = options?.reloadOnSuccess ?? false;
+    restartPreviousBootId = appStatus()?.boot_id ?? null;
     restartStartedAt = Date.now();
     const deadlineAt = restartStartedAt + 30000;
     setRestartOverlay({

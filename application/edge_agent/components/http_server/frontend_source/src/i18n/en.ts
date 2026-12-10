@@ -548,6 +548,7 @@ export const en = {
   restartOverlayHint:
     'The page will automatically check the restart status. No manual refresh is needed.',
   restartOverlayErrorTitle: 'The device did not come back online in time',
+  restartOverlayOldServer: 'The device did not report a new boot; restart was not confirmed.',
   restartOverlayTimeout:
     'The device did not come back online within 30 seconds. Check network reachability or serial logs.',
   restartOverlayClose: 'Close',
