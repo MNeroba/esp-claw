@@ -847,7 +847,8 @@ static void run_agent(const claw_automation_def_t *def,
     exec->prompt_tokens += response.prompt_tokens;
     exec->completion_tokens += response.completion_tokens;
     exec->usage_estimated = exec->usage_estimated || response.usage_estimated;
-    if (response.status == CLAW_CORE_RESPONSE_STATUS_OK && response.text) {
+    if (response.status == CLAW_CORE_RESPONSE_STATUS_OK && response.text &&
+            !response.incomplete) {
         *out_result = response.text;
         response.text = NULL;
         if (claw_automation_attempt_outcome_may_succeed(exec->outcome)) {
@@ -878,8 +879,19 @@ static void run_agent(const claw_automation_def_t *def,
         }
     } else {
         exec->state = CLAW_AUTOMATION_STATE_FAILED;
-        strlcpy(exec->error, response.error_message ? response.error_message :
-                "agent run failed", sizeof(exec->error));
+        if (response.incomplete) {
+            /* Keep useful partial text, but never publish a successful
+             * automation completion or advance its success baseline. */
+            strlcpy(exec->error, "agent output was incomplete; task not completed",
+                    sizeof(exec->error));
+            if (response.text) {
+                *out_result = response.text;
+                response.text = NULL;
+            }
+        } else {
+            strlcpy(exec->error, response.error_message ? response.error_message :
+                    "agent run failed", sizeof(exec->error));
+        }
     }
 
 done:

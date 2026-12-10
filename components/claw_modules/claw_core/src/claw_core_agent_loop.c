@@ -800,6 +800,7 @@ void claw_core_agent_loop_task(void *arg)
             esp_err_t persist_err;
 
             response.view.status = CLAW_CORE_RESPONSE_STATUS_OK;
+            response.view.incomplete = llm_incomplete;
             /* An incomplete response's raw message may contain tool calls that
              * were never executed; persist only its text to keep the stored
              * history valid for the next request. */

@@ -223,6 +223,10 @@ struct claw_core_response {
     uint32_t request_id;
     claw_core_response_status_t status;
     claw_core_completion_type_t completion_type;
+    /** Final text is useful but the model output was truncated/cancelled.
+     *  Interactive clients may show it; automation must not count it as a
+     *  completed task. */
+    bool incomplete;
     char *target_channel;
     char *target_chat_id;
     char *text;
