@@ -162,13 +162,14 @@ static esp_err_t execute_update(const char *input_json,
     if (err == ESP_OK) {
         err = claw_automation_update(id, &def, instruction ? instruction : "", revision);
     }
-    cJSON_Delete(root);
+    /* id is borrowed from root: format the response before releasing it. */
     if (err != ESP_OK) {
         snprintf(output, output_size, "{\"error\":\"%s\"}", esp_err_to_name(err));
-        return err;
+    } else {
+        snprintf(output, output_size, "{\"id\":\"%s\",\"updated\":true}", id);
     }
-    snprintf(output, output_size, "{\"id\":\"%s\",\"updated\":true}", id);
-    return ESP_OK;
+    cJSON_Delete(root);
+    return err;
 }
 
 static esp_err_t execute_delete(const char *input_json,
