@@ -1199,3 +1199,14 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - STO-04: router rules use the journaled staged writer; no destructive retry fallback, unresolved transactions block publication. Host 10 groups PASS. A crash between helper renames can still let boot seeding fill a missing rules file; the old rules remain in the retained transaction.
 - MCP-01/MCP-02: schema/envelope validation and explicit complete/partial/truncated/unsupported output. Host 4 suites PASS. Real SDK/transport remains MCP-04; discovery clipping remains.
 - UI-02/03/04/05: new boot-id confirmation, encoded file URLs, bounded restart polling, boolean normalization. Embedded gzip still requires the final UI-01 build.
+
+### Round 4 implementation slices
+
+- UI-01/PARTIAL: standard `pnpm build` now produces the tracked 226,071-byte gzip; 127 workspace checks and 129 login/setup checks pass; firmware builds. Device serving/caching remains D-level.
+- BKP-01/PARTIAL: folder TAR now paginates strictly, rejects caps/invalid entries/short bodies, preserves empty dirs and pax names, and checks listed sizes. It is not a consistent snapshot; the browser still assembles the archive and BKP-G1 remains.
+- SEC-04/PARTIAL: one secret registry drives config GET/POST and diagnostics redaction; all configured secrets are fixed masks, placeholders are keep, empty is clear, capacity emits only asterisks. Exact-fragment/log-wide coverage and live endpoint checks remain.
+- SEC-02/03: field type/domain/length checks and single-commit NVS batch with rollback/readback are in main; physical power-loss and per-key fault injection remain.
+- MEM-02/PARTIAL: slot-local checkpoint open/read failures fall back to the other verified slot; shared-history failure stays fail-closed. Close/hash-region fault seams and device tests remain.
+- MCP-03/PARTIAL: discovery rejects incomplete/unknown/mistyped input; host parser regression is still open.
+- CORE-05: incomplete final text is marked and excluded from automation success; focused host regression still open.
+- UI-02/03/04/05: boot-id restart confirmation, encoded file URLs, bounded restart status polling and boolean normalization are in main. Mutation timeouts/unknown-write readback remain UI-04.

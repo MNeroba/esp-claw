@@ -2,6 +2,21 @@
 
 ## 2026-12-10
 
+### Final UI bundle, secret masking and folder export
+
+* Regenerate the embedded gzip from current sources (226,071 B) and rebuild the
+  firmware (2,552,752 B). Browser regression passes 127 workspace checks and
+  129 checks including login/setup.
+* Centralize six secret fields and fail-closed masking; reject non-string or
+  oversized config values; batch NVS writes with readback/rollback.
+* Replace the silent folder TAR cap with strict pagination, empty-directory
+  preservation, pax long names, collision rejection and download-size checks.
+* Harden MCP discovery to reject unknown/mistyped options; isolate checkpoint
+  slot-local I/O failures while keeping shared-history failures closed.
+* Firmware and frontend builds pass. No device flash or DATA/NVS change;
+  snapshot consistency, NVS power-loss, real MCP transport and hardware gates
+  remain.
+
 ### Response mailbox, config publication and MCP/router contracts
 
 * Replace the core response queue/pending list with a bounded request-id
