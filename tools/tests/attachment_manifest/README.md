@@ -41,10 +41,12 @@ OpenSSL's implementation.
 
 - The manifest is a bounded recent window (24 records); metadata for older
   accepted records may be evicted while the file and raw history remain.
-- Read-time verification is currently wired to the Files download endpoint for
-  Web Chat paths. `inspect_image`/core media preparation and mutation fencing do
-  not consult the manifest yet.
-- Telegram and non-Web-Chat producers do not use the manifest.
+- Read-time verification is wired to the Files download endpoint and to core
+  media preparation/history reads through
+  `tools/tests/attachment_consumers/run_tests.py`. Mutation fencing is a
+  separate cooperating slice; non-cooperating writers are not covered.
+- Telegram photos/documents register bounded records; voice and objects above
+  the manifest object cap remain untracked.
 - Cleanup runs only at HTTP startup, at most two deletions per boot, and is not
   a FATFS power-loss or concurrent-writer proof.
 - The test does not run ESP-IDF, a board, NVS, or real DATA.

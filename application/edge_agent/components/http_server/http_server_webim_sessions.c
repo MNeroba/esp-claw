@@ -15,6 +15,7 @@
 #include "esp_log.h"
 #include "claw_utils_file_pin.h"
 #include "claw_web_image_path.h"
+#include "http_server_attachment_history.h"
 #include "llm/media/claw_media_pipeline.h"
 
 #define SESSION_URI "/api/webim/sessions"
@@ -74,6 +75,27 @@ esp_err_t http_server_webim_error(httpd_req_t *req, esp_err_t err)
 static const char *reply_channel(const claw_session_info_t *info)
 {
     return strcmp(info->channel, "local") == 0 ? "web" : info->channel;
+}
+
+/* History annotation is read-only. The manifest status is projected into the
+ * response; the stored message text and the attachment bytes are untouched. */
+static http_attachment_history_status_t webim_history_attachment_status(
+    const char *relative_path, void *ctx)
+{
+    (void)ctx;
+    switch (http_server_attachment_verify_read(relative_path)) {
+    case HTTP_ATTACHMENT_READ_OK:
+        return HTTP_ATTACHMENT_HISTORY_AVAILABLE;
+    case HTTP_ATTACHMENT_READ_MISSING:
+        return HTTP_ATTACHMENT_HISTORY_MISSING;
+    case HTTP_ATTACHMENT_READ_CHANGED:
+        return HTTP_ATTACHMENT_HISTORY_CHANGED;
+    case HTTP_ATTACHMENT_READ_INVALID:
+        return HTTP_ATTACHMENT_HISTORY_INVALID;
+    case HTTP_ATTACHMENT_READ_NOT_TRACKED:
+    default:
+        return HTTP_ATTACHMENT_HISTORY_UNTRACKED;
+    }
 }
 
 static bool can_send(const claw_session_info_t *info)
@@ -201,6 +223,10 @@ static esp_err_t session_handler(httpd_req_t *req)
         if (err == ESP_OK) err = query_number(req, "limit", 30, 50, &limit);
         if (err == ESP_OK) err = claw_memory_read_session_messages(info->session_id, before, limit, &result);
         if (err == ESP_OK) {
+            /* Do not rewrite raw history: annotate the response in memory so a
+             * tracked attachment that disappeared or changed is reported. */
+            http_server_attachment_annotate_history(
+                result, webim_history_attachment_status, NULL);
             cJSON_AddStringToObject(result, "delivery_state", info->delivery_state);
             cJSON_AddStringToObject(result, "run_state", claw_agent_mgr_session_state(info->session_id));
             cJSON_AddStringToObject(result, "boot_id", http_server_ctx()->boot_id);

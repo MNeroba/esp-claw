@@ -17,6 +17,7 @@
 #include "lauxlib.h"
 #include "cap_lua.h"
 #include "claw_paths.h"
+#include "claw_utils_attachment_store.h"
 #include "claw_utils_file.h"
 #include "claw_utils_file_pin.h"
 #include "nvs.h"
@@ -176,18 +177,6 @@ static int lua_module_storage_stat(lua_State *L)
     return 1;
 }
 
-static int lua_module_storage_mkdir(lua_State *L)
-{
-    const char *path = luaL_checkstring(L, 1);
-
-    if (mkdir(path, 0755) != 0 && errno != EEXIST) {
-        return luaL_error(L, "mkdir failed for %s", path);
-    }
-
-    lua_pushboolean(L, 1);
-    return 1;
-}
-
 /* Absolute DATA paths can be checked against the transient attachment pin
  * registry. Relative paths are not resolved here and remain a documented
  * STO-03 gap; do not pretend an unprovable path is safe. */
@@ -195,6 +184,34 @@ static bool lua_storage_path_pinned(const char *path, bool descendants)
 {
     if (!path || path[0] != '/') return false;
     return claw_utils_file_pin_check_mutation(path, descendants) != ESP_OK;
+}
+
+/* Durable manifest records and the manifest self-paths are fenced through the
+ * process-wide attachment store. Relative Lua paths cannot be matched without
+ * resolving them, so they remain outside this guard (same documented gap as
+ * the transient pins). */
+static bool lua_storage_path_is_manifest_protected(const char *path,
+                                                   bool descendants)
+{
+    if (!path || path[0] != '/') return false;
+    return claw_attachment_store_check_mutation_absolute(path, descendants) !=
+           ESP_OK;
+}
+
+static int lua_module_storage_mkdir(lua_State *L)
+{
+    const char *path = luaL_checkstring(L, 1);
+    if (lua_storage_path_is_manifest_protected(path, false)) {
+        return luaL_error(L,
+                          "mkdir refused: path conflicts with the attachment manifest: %s",
+                          path);
+    }
+    if (mkdir(path, 0755) != 0 && errno != EEXIST) {
+        return luaL_error(L, "mkdir failed for %s", path);
+    }
+
+    lua_pushboolean(L, 1);
+    return 1;
 }
 
 static int lua_module_storage_write_file(lua_State *L)
@@ -206,6 +223,11 @@ static int lua_module_storage_write_file(lua_State *L)
     const char *content = luaL_checklstring(L, 2, &content_len);
     if (lua_storage_path_pinned(path, false)) {
         return luaL_error(L, "write refused for pinned path: %s", path);
+    }
+    if (lua_storage_path_is_manifest_protected(path, false)) {
+        return luaL_error(L,
+                          "write refused: path conflicts with the attachment manifest: %s",
+                          path);
     }
     esp_err_t err = claw_utils_file_write_atomic(path, content, content_len);
     if (err != ESP_OK) {
@@ -325,6 +347,11 @@ static int lua_module_storage_remove(lua_State *L)
     if (lua_storage_path_pinned(path, true)) {
         return luaL_error(L, "remove refused for pinned path: %s", path);
     }
+    if (lua_storage_path_is_manifest_protected(path, true)) {
+        return luaL_error(L,
+                          "remove refused: path conflicts with the attachment manifest: %s",
+                          path);
+    }
     /* ESP-IDF remove() may only unlink; directories require rmdir(). */
     int result = unlink(path);
     if (result != 0 && errno == EISDIR) {
@@ -427,6 +454,11 @@ static int lua_module_storage_remove_tree(lua_State *L)
     if (!error && lua_storage_path_pinned(tree->path, true)) {
         return luaL_error(L, "remove_tree refused for pinned path: %s", tree->path);
     }
+    if (!error && lua_storage_path_is_manifest_protected(tree->path, true)) {
+        return luaL_error(L,
+                          "remove_tree refused: path conflicts with the attachment manifest: %s",
+                          tree->path);
+    }
     if (!error) error = storage_remove_tree(tree, 0);
     if (error && !missing_parent) {
         lua_pushnil(L);
@@ -444,6 +476,12 @@ static int lua_module_storage_rename(lua_State *L)
 
     if (lua_storage_path_pinned(old_path, true) || lua_storage_path_pinned(new_path, true)) {
         return luaL_error(L, "rename refused for pinned path: %s -> %s", old_path, new_path);
+    }
+    if (lua_storage_path_is_manifest_protected(old_path, true) ||
+            lua_storage_path_is_manifest_protected(new_path, true)) {
+        return luaL_error(L,
+                          "rename refused: path conflicts with the attachment manifest: %s -> %s",
+                          old_path, new_path);
     }
     if (rename(old_path, new_path) != 0) {
         return luaL_error(L, "rename failed from %s to %s: %s", old_path, new_path, strerror(errno));

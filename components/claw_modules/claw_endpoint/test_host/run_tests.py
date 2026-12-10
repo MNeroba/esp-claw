@@ -24,6 +24,10 @@ def main():
         MODULES / "claw_endpoint/src/claw_endpoint_static.c",
         MODULES / "claw_utils/src/claw_utils_string.c",
         MODULES / "claw_utils/src/claw_utils_file_pin.c",
+        MODULES / "claw_utils/src/claw_utils_attachment_fence.c",
+        MODULES / "claw_utils/src/claw_utils_attachment_manifest.c",
+        MODULES / "claw_utils/src/claw_utils_attachment_store.c",
+        MODULES / "claw_utils/src/claw_utils_file.c",
         MODULES / "claw_http/src/claw_http.c",
         HERE / "host_crypto.c",
         HERE / "host_platform.c",
@@ -43,7 +47,7 @@ def main():
                "-Wno-unused-parameter", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
                "-include", str(HERE / "include/host_compat.h")]
         cmd += ["-I" + str(p) for p in includes]
-        cmd += [str(p) for p in sources] + ["-lm", "-o", str(binary)]
+        cmd += [str(p) for p in sources] + ["-lm", "-pthread", "-o", str(binary)]
         subprocess.run(cmd, check=True)
         subprocess.run([str(binary)], check=True)
 

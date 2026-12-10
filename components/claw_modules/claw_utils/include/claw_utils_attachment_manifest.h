@@ -44,8 +44,8 @@ extern "C" {
  *   absolute path at different bytes.
  *
  * The module performs no file write on load/reconcile. It starts no task and
- * is not internally synchronized: the owning component must serialize calls
- * from one task (the HTTP server task in the current integration).
+ * is not internally synchronized: the process-wide attachment store
+ * (claw_utils_attachment_store.h) serializes handle access across tasks.
  */
 
 #define CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS    24U
@@ -58,10 +58,12 @@ extern "C" {
 #define CLAW_ATTACHMENT_MANIFEST_MAX_FILE_BYTES 32768U
 #define CLAW_ATTACHMENT_MANIFEST_MAX_OBJECT_BYTES (1024U * 1024U)
 
-/* Known owner for Web Chat inbox uploads. Cleanup requires a positive owner
- * from this list instead of trusting an arbitrary manifest string. */
-#define CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM "webim"
-#define CLAW_ATTACHMENT_MANIFEST_WEBIM_PREFIX "/inbox/webim/"
+/* Known owners whose records may be evicted or removed by owner reference.
+ * Cleanup still additionally requires the owner-specific path prefix below,
+ * so a positive owner string alone never authorizes deleting a file. */
+#define CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM    "webim"
+#define CLAW_ATTACHMENT_MANIFEST_OWNER_TELEGRAM "telegram"
+#define CLAW_ATTACHMENT_MANIFEST_WEBIM_PREFIX   "/inbox/webim/"
 
 typedef struct claw_attachment_manifest *claw_attachment_manifest_handle_t;
 
@@ -181,6 +183,30 @@ esp_err_t claw_attachment_manifest_verify_path(
     claw_attachment_manifest_handle_t handle, const char *path,
     claw_attachment_manifest_status_t *out_status,
     claw_attachment_manifest_record_t *out_record);
+
+/**
+ * @brief Verify a copied record against a DATA root.
+ *
+ *        Stats and streams the file (bounded by MAX_OBJECT_BYTES) exactly as
+ *        the handle-based verify_path() does. The caller must pass a stable
+ *        copy of the record and root: this entry point performs no manifest
+ *        lookup or synchronization. It exists for a thread-safe owner that
+ *        copies the record under its lock and hashes outside that lock.
+ */
+claw_attachment_manifest_status_t claw_attachment_manifest_check_record(
+    const char *data_root, const claw_attachment_manifest_record_t *record);
+
+/**
+ * @brief Measure a bounded regular file for an accepted identity.
+ *
+ *        Streams the current bytes and returns their size and SHA-256. The
+ *        file must be an absolute regular file larger than zero and no larger
+ *        than MAX_OBJECT_BYTES; no manifest record is created or modified.
+ *        A size change detected during the read is reported as
+ *        ESP_ERR_INVALID_SIZE.
+ */
+esp_err_t claw_attachment_manifest_measure_path(
+    const char *absolute_path, uint64_t *out_size, uint8_t out_sha256[32]);
 
 /**
  * @brief Delete at most max_deletes positively owned temporary unreferenced

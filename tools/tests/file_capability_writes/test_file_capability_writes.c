@@ -131,6 +131,16 @@ esp_err_t claw_utils_file_pin_check_mutation(const char *path, bool include_desc
     return ESP_OK;
 }
 
+/* The durable manifest fence has its own host suite; keep it inactive here so
+ * the staged-writer contract is isolated. */
+esp_err_t claw_attachment_store_check_mutation_absolute(
+    const char *absolute_path, bool include_descendants)
+{
+    (void)absolute_path;
+    (void)include_descendants;
+    return ESP_OK;
+}
+
 #include "cap.inc"
 
 static void join(char *out, size_t capacity, const char *base, const char *suffix) {

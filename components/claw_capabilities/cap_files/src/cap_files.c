@@ -18,6 +18,7 @@
 #include "cJSON.h"
 #include "claw_cap.h"
 #include "claw_paths.h"
+#include "claw_utils_attachment_store.h"
 #include "claw_utils_file.h"
 #include "claw_utils_file_pin.h"
 #include "esp_log.h"
@@ -197,6 +198,17 @@ static bool cap_files_path_is_pinned(const char *path, bool include_descendants)
 {
     return claw_utils_file_pin_check_mutation(path, include_descendants) ==
            ESP_ERR_INVALID_STATE;
+}
+
+/* The process-wide attachment store additionally fences durable records and
+ * the manifest self-paths. Both guards are evaluated so a closed store never
+ * hides a transient pin. */
+static bool cap_files_path_is_manifest_protected(const char *path,
+                                                 bool include_descendants)
+{
+    return claw_attachment_store_check_mutation_absolute(path,
+                                                         include_descendants) !=
+           ESP_OK;
 }
 
 /* Tool paths must be absolute. Validate the path lies under a sandbox root and
@@ -553,6 +565,14 @@ static esp_err_t cap_files_write_file_execute(const char *input_json,
         return ESP_ERR_INVALID_STATE;
     }
 
+    if (cap_files_path_is_manifest_protected(resolved_path, false)) {
+        cJSON_Delete(root);
+        snprintf(output, output_size,
+                 "Error: path conflicts with the durable attachment manifest: %s",
+                 resolved_path);
+        return ESP_ERR_INVALID_STATE;
+    }
+
     if (cap_files_ensure_parent_dirs(resolved_path) != ESP_OK) {
         cJSON_Delete(root);
         snprintf(output, output_size, "Error: failed to create parent directories for %s", resolved_path);
@@ -616,6 +636,14 @@ static esp_err_t cap_files_delete_file_execute(const char *input_json,
         return ESP_ERR_INVALID_STATE;
     }
 
+    if (cap_files_path_is_manifest_protected(resolved_path, false)) {
+        cJSON_Delete(root);
+        snprintf(output, output_size,
+                 "Error: path conflicts with the durable attachment manifest: %s",
+                 resolved_path);
+        return ESP_ERR_INVALID_STATE;
+    }
+
     if (unlink(resolved_path) != 0) {
         ESP_LOGE(TAG, "unlink %s: errno=%d", resolved_path, errno);
         cJSON_Delete(root);
@@ -672,6 +700,14 @@ static esp_err_t cap_files_copy_file_execute(const char *input_json,
         cJSON_Delete(root);
         snprintf(output, output_size,
                  "Error: destination is pinned by a queued or active attachment: %s",
+                 resolved_dst_path);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (cap_files_path_is_manifest_protected(resolved_dst_path, false)) {
+        cJSON_Delete(root);
+        snprintf(output, output_size,
+                 "Error: destination conflicts with the durable attachment manifest: %s",
                  resolved_dst_path);
         return ESP_ERR_INVALID_STATE;
     }
@@ -756,6 +792,15 @@ static esp_err_t cap_files_move_file_execute(const char *input_json,
         snprintf(output, output_size,
                  "Error: destination is pinned by a queued or active attachment: %s",
                  resolved_dst_path);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (cap_files_path_is_manifest_protected(resolved_src_path, false) ||
+            cap_files_path_is_manifest_protected(resolved_dst_path, false)) {
+        cJSON_Delete(root);
+        snprintf(output, output_size,
+                 "Error: source or destination conflicts with the durable attachment manifest: %s -> %s",
+                 resolved_src_path, resolved_dst_path);
         return ESP_ERR_INVALID_STATE;
     }
 

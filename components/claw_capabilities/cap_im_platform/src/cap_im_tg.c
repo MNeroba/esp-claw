@@ -7,6 +7,7 @@
 #include "cap_im_tg_internal.h"
 #include "cap_im_tg_commands.h"
 #include "cap_im_attachment.h"
+#include "claw_utils_attachment_store.h"
 #include "claw_utils_string.h"
 #include "claw_utils_time.h"
 
@@ -1122,6 +1123,7 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
     const char *extension = NULL;
     size_t bytes = 0;
     char *payload_json = NULL;
+    bool tracked_attachment = false;
     esp_err_t err;
 
     if (!s_tg.enable_inbound_attachments || !s_tg.attachment_root_dir[0] ||
@@ -1226,6 +1228,30 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
             cap_im_tg_tr(cap_im_tg_lang_current(), CAP_IM_TG_STR_PROGRESS_PREPARING_IMAGE));
     }
 
+    /* Bind the freshly downloaded photo/document to durable identity before it
+     * is analyzed or referenced by history. The core media pipeline verifies
+     * these exact bytes again immediately before Base64. Voice and objects
+     * above the bounded manifest cap stay on the legacy untracked path. */
+    if (strcmp(attachment_kind, "photo") == 0 ||
+            strcmp(attachment_kind, "document") == 0) {
+        claw_utils_file_identity_t identity = {0};
+        esp_err_t track_err = claw_attachment_store_track_file_absolute(
+            saved_path, CLAW_ATTACHMENT_MANIFEST_OWNER_TELEGRAM, session_id,
+            message_id, disposable_photo, true, cap_im_tg_now_ms(), &identity);
+
+        if (track_err == ESP_OK) {
+            tracked_attachment = true;
+        } else if (track_err == ESP_ERR_INVALID_SIZE) {
+            ESP_LOGI(TAG,
+                     "Telegram %s exceeds the attachment manifest cap; identity is not tracked: %s",
+                     attachment_kind, saved_path);
+        } else {
+            ESP_LOGW(TAG,
+                     "Telegram attachment identity unavailable; continuing untracked: message=%s kind=%s err=%s",
+                     message_id, attachment_kind, esp_err_to_name(track_err));
+        }
+    }
+
     payload_json = cap_im_attachment_build_payload_json(
     &(cap_im_attachment_payload_config_t) {
         .platform = "telegram",
@@ -1292,6 +1318,15 @@ static esp_err_t cap_im_tg_save_attachment(const char *chat_id,
     }
     if (handled_by_specialized_path && consumed && disposable_photo) {
         if (remove(saved_path) == 0) {
+            if (tracked_attachment) {
+                esp_err_t forget_err =
+                    claw_attachment_store_forget_absolute(saved_path);
+                if (forget_err != ESP_OK) {
+                    ESP_LOGW(TAG,
+                             "Released photo metadata retained: path=%s err=%s",
+                             saved_path, esp_err_to_name(forget_err));
+                }
+            }
             ESP_LOGI(TAG, "Released analyzed Telegram photo (%u bytes)", (unsigned)bytes);
         } else {
             ESP_LOGW(TAG, "Analyzed photo cleanup failed: errno=%d", errno);

@@ -90,7 +90,8 @@ static bool manifest_text_is_safe(const char *value, size_t max_length, bool all
 
 static bool manifest_owner_is_known(const char *owner)
 {
-    return owner && strcmp(owner, CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM) == 0;
+    return owner && (strcmp(owner, CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM) == 0 ||
+                     strcmp(owner, CLAW_ATTACHMENT_MANIFEST_OWNER_TELEGRAM) == 0);
 }
 
 static bool manifest_webim_path(const char *path)
@@ -99,10 +100,13 @@ static bool manifest_webim_path(const char *path)
                            sizeof(CLAW_ATTACHMENT_MANIFEST_WEBIM_PREFIX) - 1) == 0;
 }
 
-static bool manifest_join_path(const claw_attachment_manifest_handle_t handle,
-                               const char *relative_path, char *out, size_t out_size)
+static bool manifest_join_root(const char *root, const char *relative_path,
+                               char *out, size_t out_size)
 {
-    int written = snprintf(out, out_size, "%s%s", handle->root, relative_path);
+    int written;
+
+    if (!root || !relative_path || !out || out_size == 0) return false;
+    written = snprintf(out, out_size, "%s%s", root, relative_path);
     return written > 0 && (size_t)written < out_size;
 }
 
@@ -758,18 +762,18 @@ esp_err_t claw_attachment_manifest_remove_owner_ref(
     return ESP_OK;
 }
 
-static claw_attachment_manifest_status_t manifest_verify_record(
-    claw_attachment_manifest_handle_t handle,
-    const claw_attachment_manifest_record_t *record)
+claw_attachment_manifest_status_t claw_attachment_manifest_check_record(
+    const char *data_root, const claw_attachment_manifest_record_t *record)
 {
     char full_path[MANIFEST_FULL_PATH_MAX + CLAW_ATTACHMENT_MANIFEST_PATH_MAX];
     struct stat st = {0};
     uint8_t sha256[32];
     esp_err_t err;
 
-    if (!record || !manifest_path_is_safe(record->path) || record->size == 0 ||
+    if (!data_root || data_root[0] != '/' || !record ||
+            !manifest_path_is_safe(record->path) || record->size == 0 ||
             record->size > CLAW_ATTACHMENT_MANIFEST_MAX_OBJECT_BYTES ||
-            !manifest_join_path(handle, record->path, full_path, sizeof(full_path))) {
+            !manifest_join_root(data_root, record->path, full_path, sizeof(full_path))) {
         return CLAW_ATTACHMENT_MANIFEST_INVALID;
     }
     if (stat(full_path, &st) != 0) {
@@ -794,6 +798,28 @@ static claw_attachment_manifest_status_t manifest_verify_record(
     return CLAW_ATTACHMENT_MANIFEST_OK;
 }
 
+esp_err_t claw_attachment_manifest_measure_path(
+    const char *absolute_path, uint64_t *out_size, uint8_t out_sha256[32])
+{
+    struct stat st = {0};
+    esp_err_t err;
+
+    if (!absolute_path || absolute_path[0] != '/' || !out_size || !out_sha256) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (stat(absolute_path, &st) != 0) {
+        return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size <= 0 ||
+            (uint64_t)st.st_size > CLAW_ATTACHMENT_MANIFEST_MAX_OBJECT_BYTES) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    err = manifest_hash_file(absolute_path, (uint64_t)st.st_size, out_sha256);
+    if (err != ESP_OK) return err;
+    *out_size = (uint64_t)st.st_size;
+    return ESP_OK;
+}
+
 esp_err_t claw_attachment_manifest_verify_path(
     claw_attachment_manifest_handle_t handle, const char *path,
     claw_attachment_manifest_status_t *out_status,
@@ -805,7 +831,7 @@ esp_err_t claw_attachment_manifest_verify_path(
     *out_status = CLAW_ATTACHMENT_MANIFEST_NOT_TRACKED;
     index = manifest_find_index(handle, path);
     if (index < 0) return ESP_OK;
-    *out_status = manifest_verify_record(handle, &handle->records[index]);
+    *out_status = claw_attachment_manifest_check_record(handle->root, &handle->records[index]);
     if (out_record) *out_record = handle->records[index];
     return ESP_OK;
 }
@@ -826,7 +852,7 @@ esp_err_t claw_attachment_manifest_reconcile(
         if (!manifest_owner_is_known(record->owner)) local.owner_unknown++;
         if (!manifest_path_is_safe(record->path) || record->size == 0 ||
                 record->size > CLAW_ATTACHMENT_MANIFEST_MAX_OBJECT_BYTES ||
-                !manifest_join_path(handle, record->path, full_path, sizeof(full_path))) {
+                !manifest_join_root(handle->root, record->path, full_path, sizeof(full_path))) {
             local.invalid++;
             continue;
         }
@@ -902,7 +928,7 @@ esp_err_t claw_attachment_manifest_cleanup(
             index++;
             continue;
         }
-        status = manifest_verify_record(handle, record);
+        status = claw_attachment_manifest_check_record(handle->root, record);
         if (status != CLAW_ATTACHMENT_MANIFEST_OK) {
             local.retained_unverified++;
             index++;
@@ -910,7 +936,7 @@ esp_err_t claw_attachment_manifest_cleanup(
         }
 
         char full_path[MANIFEST_FULL_PATH_MAX + CLAW_ATTACHMENT_MANIFEST_PATH_MAX];
-        if (!manifest_join_path(handle, record->path, full_path, sizeof(full_path))) {
+        if (!manifest_join_root(handle->root, record->path, full_path, sizeof(full_path))) {
             local.errors++;
             index++;
             continue;

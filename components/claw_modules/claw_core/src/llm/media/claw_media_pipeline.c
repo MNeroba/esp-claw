@@ -5,6 +5,7 @@
  */
 #include "llm/media/claw_media_pipeline.h"
 #include "claw_paths.h"
+#include "claw_utils_attachment_store.h"
 #include "claw_utils_file_pin.h"
 #include "claw_web_image_path.h"
 
@@ -19,6 +20,15 @@
 
 #define CLAW_MEDIA_DATA_URL_PREFIX "data:"
 #define CLAW_MEDIA_BASE64_MARKER   ";base64,"
+/* A manifest-tracked attachment must never be substituted with replacement
+ * bytes. These messages are user-facing and intentionally distinct from a
+ * legacy untracked file that simply disappeared. */
+#define CLAW_MEDIA_CHANGED_MESSAGE \
+    "Attachment changed since it was accepted; upload it again"
+#define CLAW_MEDIA_UNAVAILABLE_MESSAGE \
+    "Attachment is no longer available; it was removed after it was accepted"
+#define CLAW_MEDIA_INVALID_MESSAGE \
+    "Attachment identity metadata is invalid; upload it again"
 /* Offset of the "WEBP" fourcc inside a RIFF container ("RIFF" + size). */
 #define CLAW_MEDIA_WEBP_TAG_OFFSET 8U
 
@@ -245,14 +255,37 @@ esp_err_t claw_media_validate_web_images(const cJSON *paths, size_t max_image_by
             return ESP_ERR_INVALID_ARG;
         }
         struct stat st;
+        bool tracked = claw_attachment_store_is_tracked_absolute(path);
         if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
-            *out_error_message = dup_printf("Attachment not found");
+            *out_error_message = dup_printf(
+                tracked ? CLAW_MEDIA_UNAVAILABLE_MESSAGE : "Attachment not found");
             return ESP_ERR_NOT_FOUND;
         }
         if (st.st_size <= 0 || (uint64_t)st.st_size > max_image_bytes ||
                 (uint64_t)st.st_size > CLAW_WEB_IMAGE_MAX_TOTAL_BYTES - total) {
             *out_error_message = dup_printf("Image is empty or exceeds the image/aggregate size limit");
             return ESP_ERR_INVALID_SIZE;
+        }
+        if (tracked) {
+            claw_attachment_manifest_status_t status;
+            esp_err_t verify_err = claw_attachment_store_verify_absolute(path, &status);
+            if (verify_err != ESP_OK) {
+                *out_error_message = dup_printf("Attachment identity check failed: %s",
+                                                esp_err_to_name(verify_err));
+                return verify_err;
+            }
+            if (status == CLAW_ATTACHMENT_MANIFEST_MISSING) {
+                *out_error_message = dup_printf(CLAW_MEDIA_UNAVAILABLE_MESSAGE);
+                return ESP_ERR_NOT_FOUND;
+            }
+            if (status == CLAW_ATTACHMENT_MANIFEST_CHANGED) {
+                *out_error_message = dup_printf(CLAW_MEDIA_CHANGED_MESSAGE);
+                return ESP_ERR_INVALID_STATE;
+            }
+            if (status == CLAW_ATTACHMENT_MANIFEST_INVALID) {
+                *out_error_message = dup_printf(CLAW_MEDIA_INVALID_MESSAGE);
+                return ESP_ERR_INVALID_STATE;
+            }
         }
         if (!claw_media_local_image_mime(path)) {
             *out_error_message = dup_printf("Invalid or unsupported image format");
@@ -274,6 +307,7 @@ static esp_err_t prepare_local_path_asset(const claw_media_asset_t *asset,
     unsigned char *raw = NULL;
     size_t read_len;
     const char *mime;
+    bool tracked;
     esp_err_t err;
 
     if (!asset->path || !asset->path[0]) {
@@ -290,13 +324,20 @@ static esp_err_t prepare_local_path_asset(const claw_media_asset_t *asset,
         *out_error_message = dup_printf("Only local jpg/jpeg/png/gif/webp files are supported");
         return ESP_ERR_NOT_SUPPORTED;
     }
+    /* A durable record turns a missing/changed file into an explicit
+     * attachment result instead of the generic legacy "not found" path. */
+    tracked = claw_attachment_store_is_tracked_absolute(asset->path);
     if (stat(asset->path, &st) != 0 || !S_ISREG(st.st_mode)) {
-        *out_error_message = dup_printf("Media file not found: %s", asset->path);
+        *out_error_message = tracked
+            ? dup_printf(CLAW_MEDIA_UNAVAILABLE_MESSAGE)
+            : dup_printf("Media file not found: %s", asset->path);
         return ESP_ERR_NOT_FOUND;
     }
     if (st.st_size <= 0) {
-        *out_error_message = dup_printf("Media file is empty: %s", asset->path);
-        return ESP_ERR_INVALID_SIZE;
+        *out_error_message = tracked
+            ? dup_printf(CLAW_MEDIA_CHANGED_MESSAGE)
+            : dup_printf("Media file is empty: %s", asset->path);
+        return tracked ? ESP_ERR_INVALID_STATE : ESP_ERR_INVALID_SIZE;
     }
     if ((size_t)st.st_size > image_max_bytes) {
         *out_error_message = dup_printf("Media file is too large (%ld bytes > %u bytes)",
@@ -307,8 +348,10 @@ static esp_err_t prepare_local_path_asset(const claw_media_asset_t *asset,
 
     file = fopen(asset->path, "rb");
     if (!file) {
-        *out_error_message = dup_printf("Failed to open media file: %s", asset->path);
-        return ESP_FAIL;
+        *out_error_message = tracked
+            ? dup_printf(CLAW_MEDIA_UNAVAILABLE_MESSAGE)
+            : dup_printf("Failed to open media file: %s", asset->path);
+        return tracked ? ESP_ERR_NOT_FOUND : ESP_FAIL;
     }
 
     raw = malloc((size_t)st.st_size);
@@ -322,8 +365,10 @@ static esp_err_t prepare_local_path_asset(const claw_media_asset_t *asset,
     fclose(file);
     if (read_len != (size_t)st.st_size) {
         free(raw);
-        *out_error_message = dup_printf("Failed to read full media file: %s", asset->path);
-        return ESP_FAIL;
+        *out_error_message = tracked
+            ? dup_printf(CLAW_MEDIA_UNAVAILABLE_MESSAGE)
+            : dup_printf("Failed to read full media file: %s", asset->path);
+        return tracked ? ESP_ERR_INVALID_STATE : ESP_FAIL;
     }
 
     /* Verify the exact bytes that will be encoded against the identity pinned
@@ -334,12 +379,37 @@ static esp_err_t prepare_local_path_asset(const claw_media_asset_t *asset,
     if (err != ESP_OK) {
         free(raw);
         if (err == ESP_ERR_INVALID_STATE) {
-            *out_error_message = dup_printf("Attachment changed since it was accepted; upload it again");
+            *out_error_message = dup_printf(CLAW_MEDIA_CHANGED_MESSAGE);
         } else {
             *out_error_message = dup_printf("Attachment identity check failed: %s",
                                             esp_err_to_name(err));
         }
         return err;
+    }
+
+    /* A durable manifest record is a second, reboot-surviving identity check.
+     * It is applied to the same in-RAM bytes that are about to be encoded, so
+     * a tracked path can never be substituted with replacement content. */
+    {
+        claw_attachment_manifest_status_t status;
+        err = claw_attachment_store_verify_bytes_absolute(asset->path, raw,
+                                                          read_len, &status);
+        if (err != ESP_OK) {
+            free(raw);
+            *out_error_message = dup_printf("Attachment identity check failed: %s",
+                                            esp_err_to_name(err));
+            return err;
+        }
+        if (status == CLAW_ATTACHMENT_MANIFEST_CHANGED) {
+            free(raw);
+            *out_error_message = dup_printf(CLAW_MEDIA_CHANGED_MESSAGE);
+            return ESP_ERR_INVALID_STATE;
+        }
+        if (status == CLAW_ATTACHMENT_MANIFEST_INVALID) {
+            free(raw);
+            *out_error_message = dup_printf(CLAW_MEDIA_INVALID_MESSAGE);
+            return ESP_ERR_INVALID_STATE;
+        }
     }
 
     const char *detected = image_mime_from_signature(raw, (size_t)st.st_size);

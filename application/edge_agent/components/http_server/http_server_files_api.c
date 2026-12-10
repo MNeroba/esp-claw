@@ -7,6 +7,8 @@
 
 #include "llm/claw_llm_reservation.h"
 #include "claw_web_image_path.h"
+#include "claw_utils_attachment_fence.h"
+#include "claw_utils_attachment_store.h"
 #include "claw_utils_file.h"
 #include "claw_utils_file_pin.h"
 #include "llm/media/claw_media_pipeline.h"
@@ -56,6 +58,34 @@ static esp_err_t files_send_attachment_unavailable(httpd_req_t *req,
     httpd_resp_set_status(req, status);
     httpd_resp_set_hdr(req, "Cache-Control", "no-store, max-age=0");
     return http_server_send_json_response(req, body);
+}
+
+/* A durable manifest record (or the manifest file itself) must never be
+ * replaced or deleted through the Files API. The process-wide store owns the
+ * manifest; when it never opened (startup failure), the pure predicate still
+ * reserves the manifest self-paths from the known DATA root. */
+static bool files_manifest_conflicts(const char *full_path,
+                                     bool include_descendants)
+{
+    if (claw_attachment_store_check_mutation_absolute(full_path,
+                                                      include_descendants) !=
+            ESP_OK) {
+        return true;
+    }
+    if (!claw_attachment_store_is_open()) {
+        return claw_utils_attachment_fence_check_paths(
+                   http_server_ctx()->storage_base_path, NULL, 0, full_path,
+                   include_descendants) != CLAW_ATTACHMENT_MUTATION_ALLOWED;
+    }
+    return false;
+}
+
+static esp_err_t files_send_manifest_conflict(httpd_req_t *req)
+{
+    return files_send_attachment_unavailable(
+        req, "attachment_manifest_conflict",
+        "Path is protected by the durable attachment manifest (accepted attachment or manifest file)",
+        "409 Conflict");
 }
 
 static int mkdir_parents(char *path, mode_t mode)
@@ -458,6 +488,9 @@ static esp_err_t files_upload_handler(httpd_req_t *req)
     if (http_server_resolve_storage_path(relative_path, full_path, sizeof(full_path)) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid path");
     }
+    if (files_manifest_conflicts(full_path, false)) {
+        return files_send_manifest_conflict(req);
+    }
     if (files_mutation_conflicts(full_path, false)) {
         return files_send_pinned_conflict(req);
     }
@@ -518,7 +551,12 @@ static esp_err_t files_upload_handler(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Upload failed");
     }
     /* The accepted consumer may have pinned this path while the upload was in
-     * flight; abort before publication rather than replace pinned bytes. */
+     * flight; abort before publication rather than replace pinned bytes. The
+     * durable record is re-checked for the same reason. */
+    if (files_manifest_conflicts(full_path, false)) {
+        claw_utils_file_txn_abort(txn);
+        return files_send_manifest_conflict(req);
+    }
     if (files_mutation_conflicts(full_path, false)) {
         claw_utils_file_txn_abort(txn);
         return files_send_pinned_conflict(req);
@@ -573,6 +611,13 @@ static esp_err_t files_delete_handler(httpd_req_t *req)
     char full_path[HTTP_SERVER_PATH_MAX];
     if (http_server_resolve_storage_path(relative_path, full_path, sizeof(full_path)) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid path");
+    }
+
+    /* Check durable identity before stat/unlink: a tracked path conflicts even
+     * when its bytes are currently missing, and a recursive delete must also
+     * conflict when any tracked file lives below the target. */
+    if (files_manifest_conflicts(full_path, true)) {
+        return files_send_manifest_conflict(req);
     }
 
     struct stat st = {0};
@@ -646,6 +691,9 @@ static esp_err_t files_mkdir_handler(httpd_req_t *req)
     cJSON_Delete(root);
     if (err != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid path");
+    }
+    if (files_manifest_conflicts(full_path, false)) {
+        return files_send_manifest_conflict(req);
     }
 
     if (mk_recursive) {

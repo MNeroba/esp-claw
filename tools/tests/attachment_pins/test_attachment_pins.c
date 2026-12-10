@@ -33,6 +33,16 @@ typedef struct {
 
 static const char *TAG = "attachment_pins_test";
 
+/* The durable manifest fence is a separate module with its own host suite;
+ * this regression keeps it inactive so the transient pin behavior is isolated. */
+esp_err_t claw_attachment_store_check_mutation_absolute(
+    const char *absolute_path, bool include_descendants)
+{
+    (void)absolute_path;
+    (void)include_descendants;
+    return ESP_OK;
+}
+
 #include "production.inc"
 
 static const char *s_data_root;

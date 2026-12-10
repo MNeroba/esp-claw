@@ -38,6 +38,7 @@ ROOT = HERE.parents[2]
 UTILS = ROOT / "components/claw_modules/claw_utils"
 MANIFEST_SOURCE = UTILS / "src/claw_utils_attachment_manifest.c"
 FILE_SOURCE = UTILS / "src/claw_utils_file.c"
+FENCE_SOURCE = UTILS / "src/claw_utils_attachment_fence.c"
 
 
 def openssl_flags() -> list[str]:
@@ -83,6 +84,7 @@ def main() -> None:
             str(HERE / "test_attachment_manifest.c"),
             str(MANIFEST_SOURCE),
             str(FILE_SOURCE),
+            str(FENCE_SOURCE),
         ] + openssl_flags() + ["-lcrypto", "-o", str(binary)]
         subprocess.run(command, check=True)
 

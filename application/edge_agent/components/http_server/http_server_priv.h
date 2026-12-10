@@ -10,7 +10,6 @@
 #include <stdint.h>
 
 #include "cJSON.h"
-#include "claw_utils_attachment_manifest.h"
 #include "claw_utils_file_pin.h"
 #include "esp_http_server.h"
 #include "freertos/FreeRTOS.h"
@@ -50,10 +49,9 @@ typedef struct {
     size_t webim_receipt_next;
     httpd_handle_t server;
     char boot_id[17];
-    /* Durable attachment identity/ownership manifest, owned by the HTTP task.
-     * NULL means durable ownership is unavailable; new image acceptance then
-     * fails closed while unrelated HTTP features keep working. */
-    claw_attachment_manifest_handle_t attachment_manifest;
+    /* Durable attachment identity/ownership lives in the process-wide
+     * claw_utils attachment store. The HTTP server owns its lifecycle: it is
+     * opened in http_server_init() and closed in http_server_stop(). */
     char storage_base_path[HTTP_SERVER_PATH_MAX];
     char firmware_version[32];
     http_server_services_t services;
@@ -143,8 +141,8 @@ esp_err_t http_server_register_webim_session_routes(httpd_handle_t server);
 esp_err_t http_server_webim_send_session(httpd_req_t *req);
 esp_err_t http_server_webim_error(httpd_req_t *req, esp_err_t err);
 
-/* Durable Web Chat attachment identity. The manifest is loaded and reconciled
- * once in http_server_init(), before any handler can run. */
+/* Durable attachment identity. The process-wide store is opened and its
+ * manifest reconciled once in http_server_init(), before any handler runs. */
 typedef enum {
     HTTP_ATTACHMENT_READ_NOT_TRACKED = 0,  /* Legacy path: preserve behavior. */
     HTTP_ATTACHMENT_READ_OK,

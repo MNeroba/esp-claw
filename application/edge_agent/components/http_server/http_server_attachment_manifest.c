@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "claw_utils_attachment_store.h"
 #include "claw_utils_time.h"
 #include "claw_web_image_path.h"
 #include "esp_log.h"
@@ -19,37 +20,30 @@ static const char *TAG = "http_attachments";
 #define ATTACHMENT_MANIFEST_TTL_SECONDS       (24U * 60U * 60U)
 #define ATTACHMENT_MANIFEST_STARTUP_DELETE_LIMIT 2U
 
-static esp_err_t attachment_manifest_save_logged(const char *operation)
+static void attachment_manifest_log_save_error(const char *operation,
+                                               esp_err_t err)
 {
-    esp_err_t err = claw_attachment_manifest_save(
-        http_server_ctx()->attachment_manifest);
-
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Cannot persist attachment manifest after %s: %s",
                  operation, esp_err_to_name(err));
     }
-    return err;
 }
 
 esp_err_t http_server_attachment_manifest_start(void)
 {
     http_server_ctx_t *ctx = http_server_ctx();
-    claw_attachment_manifest_config_t config = {
-        .data_root = ctx->storage_base_path,
-    };
     claw_attachment_manifest_reconcile_report_t reconcile;
     claw_attachment_manifest_cleanup_report_t cleanup;
     int64_t now_ms;
+    size_t promoted = 0;
     esp_err_t err;
 
-    if (ctx->attachment_manifest) return ESP_OK;
-    err = claw_attachment_manifest_create(&config, &ctx->attachment_manifest);
-    if (err != ESP_OK) {
+    err = claw_attachment_store_open(ctx->storage_base_path);
+    if (err != ESP_OK && !claw_attachment_store_is_open()) {
         ESP_LOGW(TAG, "Durable attachment ownership unavailable: %s",
                  esp_err_to_name(err));
         return err;
     }
-    err = claw_attachment_manifest_load(ctx->attachment_manifest);
     if (err != ESP_OK) {
         /* A corrupt/partial manifest was moved aside or the handle is
          * read-only; unrelated HTTP features must still start. New attachment
@@ -59,8 +53,7 @@ esp_err_t http_server_attachment_manifest_start(void)
     }
 
     memset(&reconcile, 0, sizeof(reconcile));
-    if (claw_attachment_manifest_reconcile(ctx->attachment_manifest,
-                                           &reconcile) == ESP_OK) {
+    if (claw_attachment_store_reconcile(&reconcile) == ESP_OK) {
         ESP_LOGI(TAG,
                  "Attachment manifest: found=%u available=%u missing=%u changed=%u owner_unknown=%u invalid=%u",
                  (unsigned)reconcile.found, (unsigned)reconcile.available,
@@ -73,41 +66,22 @@ esp_err_t http_server_attachment_manifest_start(void)
      * promote only positively owned records to accepted (file retained) rather
      * than leaving eternal TTL-ineligible temporaries. Unknown owners stay
      * exactly as loaded. */
-    {
-        size_t promoted = 0;
-        size_t total = claw_attachment_manifest_count(ctx->attachment_manifest);
-        int64_t now = claw_utils_time_now_ms();
-
-        for (size_t i = 0; i < total; i++) {
-            const claw_attachment_manifest_record_t *record =
-                claw_attachment_manifest_get(ctx->attachment_manifest, i);
-
-            if (!record || !record->temporary || !record->referenced ||
-                    strcmp(record->owner,
-                           CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM) != 0) {
-                continue;
-            }
-            if (claw_attachment_manifest_mark_accepted(
-                    ctx->attachment_manifest, record->path, now) == ESP_OK) {
-                promoted++;
-            }
-        }
-        if (promoted > 0) {
-            ESP_LOGI(TAG, "Promoted %u interrupted temporary records to accepted",
-                     (unsigned)promoted);
-            if (claw_attachment_manifest_save(ctx->attachment_manifest) != ESP_OK) {
-                ESP_LOGW(TAG, "Cannot persist startup acceptance promotion");
-            }
-        }
+    now_ms = claw_utils_time_now_ms();
+    err = claw_attachment_store_promote_interrupted_webim(now_ms, &promoted);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Cannot persist startup acceptance promotion: %s",
+                 esp_err_to_name(err));
+    } else if (promoted > 0) {
+        ESP_LOGI(TAG, "Promoted %u interrupted temporary records to accepted",
+                 (unsigned)promoted);
     }
 
     /* Startup is the existing maintenance point: no writer task is created.
      * Preview the bounded batch, then perform at most the same small number of
      * deletions while the HTTP server has not started yet. */
-    now_ms = claw_utils_time_now_ms();
     memset(&cleanup, 0, sizeof(cleanup));
-    if (claw_attachment_manifest_cleanup(
-            ctx->attachment_manifest, now_ms, ATTACHMENT_MANIFEST_TTL_SECONDS,
+    if (claw_attachment_store_cleanup(
+            now_ms, ATTACHMENT_MANIFEST_TTL_SECONDS,
             ATTACHMENT_MANIFEST_STARTUP_DELETE_LIMIT, true, &cleanup) == ESP_OK &&
             (cleanup.eligible || cleanup.retained_unknown_owner ||
              cleanup.retained_referenced || cleanup.retained_unverified)) {
@@ -119,8 +93,8 @@ esp_err_t http_server_attachment_manifest_start(void)
     }
     if (cleanup.eligible > 0) {
         memset(&cleanup, 0, sizeof(cleanup));
-        err = claw_attachment_manifest_cleanup(
-            ctx->attachment_manifest, now_ms, ATTACHMENT_MANIFEST_TTL_SECONDS,
+        err = claw_attachment_store_cleanup(
+            now_ms, ATTACHMENT_MANIFEST_TTL_SECONDS,
             ATTACHMENT_MANIFEST_STARTUP_DELETE_LIMIT, false, &cleanup);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "Attachment cleanup failed: %s", esp_err_to_name(err));
@@ -136,22 +110,15 @@ esp_err_t http_server_attachment_manifest_start(void)
 
 void http_server_attachment_manifest_stop(void)
 {
-    http_server_ctx_t *ctx = http_server_ctx();
-
-    if (!ctx->attachment_manifest) return;
-    claw_attachment_manifest_delete(ctx->attachment_manifest);
-    ctx->attachment_manifest = NULL;
+    claw_attachment_store_close();
 }
 
 http_attachment_read_t http_server_attachment_verify_read(const char *relative_path)
 {
-    claw_attachment_manifest_handle_t manifest =
-        http_server_ctx()->attachment_manifest;
     claw_attachment_manifest_status_t status;
 
-    if (!manifest || !relative_path) return HTTP_ATTACHMENT_READ_NOT_TRACKED;
-    if (claw_attachment_manifest_verify_path(manifest, relative_path, &status,
-                                             NULL) != ESP_OK) {
+    if (!relative_path) return HTTP_ATTACHMENT_READ_NOT_TRACKED;
+    if (claw_attachment_store_verify_relative(relative_path, &status) != ESP_OK) {
         return HTTP_ATTACHMENT_READ_INVALID;
     }
     switch (status) {
@@ -173,106 +140,60 @@ esp_err_t http_server_attachment_track_temporary(
     const char *session, const char *message_id, const char *const *paths,
     const claw_utils_file_identity_t *identities, size_t count)
 {
-    claw_attachment_manifest_handle_t manifest =
-        http_server_ctx()->attachment_manifest;
     int64_t now_ms = claw_utils_time_now_ms();
-    esp_err_t failure = ESP_OK;
+    esp_err_t err;
 
-    if (!manifest) return ESP_ERR_INVALID_STATE;
     if (!paths || !identities || count == 0 ||
-            count > CLAW_WEB_IMAGE_MAX_COUNT) {
+            count > CLAW_WEB_IMAGE_MAX_COUNT ||
+            count > CLAW_ATTACHMENT_STORE_MAX_BATCH) {
         return ESP_ERR_INVALID_ARG;
     }
     for (size_t i = 0; i < count; i++) {
-        claw_attachment_manifest_record_t record = {0};
-        esp_err_t err;
-
         if (!paths[i] || !claw_web_image_relative_path_valid(paths[i])) {
-            failure = ESP_ERR_INVALID_ARG;
-            goto rollback;
-        }
-        snprintf(record.path, sizeof(record.path), "%s", paths[i]);
-        record.size = identities[i].size;
-        memcpy(record.sha256, identities[i].sha256, sizeof(record.sha256));
-        snprintf(record.owner, sizeof(record.owner), "%s",
-                 CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM);
-        snprintf(record.owner_ref, sizeof(record.owner_ref), "%s",
-                 session ? session : "");
-        snprintf(record.message_ref, sizeof(record.message_ref), "%s",
-                 message_id ? message_id : "");
-        record.created_at_ms = now_ms;
-        record.last_seen_ms = now_ms;
-        record.temporary = true;
-        record.referenced = true;
-        err = claw_attachment_manifest_add(manifest, &record);
-        if (err != ESP_OK) {
-            failure = err;
-            goto rollback;
+            return ESP_ERR_INVALID_ARG;
         }
     }
-    failure = claw_attachment_manifest_save(manifest);
-    if (failure != ESP_OK) goto rollback;
-    return ESP_OK;
-
-rollback:
-    /* Never leave a partially added batch in RAM when its publication or a
-     * later record failed. The on-disk manifest is unchanged until save. */
-    (void)claw_attachment_manifest_reload(manifest);
-    return failure;
+    err = claw_attachment_store_track_relative_batch(
+        paths, identities, count, CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM,
+        session, message_id, true, true, now_ms);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Cannot record Web Chat attachment ownership: %s",
+                 esp_err_to_name(err));
+    }
+    return err;
 }
 
 void http_server_attachment_track_accepted(const char *const *paths, size_t count)
 {
-    claw_attachment_manifest_handle_t manifest =
-        http_server_ctx()->attachment_manifest;
-    int64_t now_ms = claw_utils_time_now_ms();
+    esp_err_t err;
 
-    if (!manifest || !paths || count == 0) return;
-    for (size_t i = 0; i < count; i++) {
-        if (!paths[i]) continue;
-        if (claw_attachment_manifest_mark_accepted(manifest, paths[i], now_ms) !=
-                ESP_OK) {
-            ESP_LOGW(TAG, "Accepted attachment is not in the manifest: %s",
-                     paths[i]);
-        }
-    }
-    (void)attachment_manifest_save_logged("queue acceptance");
+    if (!paths || count == 0) return;
+    err = claw_attachment_store_mark_accepted_relative_batch(
+        paths, count, claw_utils_time_now_ms());
+    attachment_manifest_log_save_error("queue acceptance", err);
 }
 
 void http_server_attachment_track_unreferenced(const char *const *paths,
                                                size_t count)
 {
-    claw_attachment_manifest_handle_t manifest =
-        http_server_ctx()->attachment_manifest;
-    int64_t now_ms = claw_utils_time_now_ms();
+    esp_err_t err;
 
-    if (!manifest || !paths || count == 0) return;
-    for (size_t i = 0; i < count; i++) {
-        if (!paths[i]) continue;
-        (void)claw_attachment_manifest_mark_unreferenced(manifest, paths[i],
-                                                         now_ms);
-    }
-    (void)attachment_manifest_save_logged("failed queue");
+    if (!paths || count == 0) return;
+    err = claw_attachment_store_mark_unreferenced_relative_batch(
+        paths, count, claw_utils_time_now_ms());
+    attachment_manifest_log_save_error("failed queue", err);
 }
 
 void http_server_attachment_forget_session(const char *session)
 {
-    claw_attachment_manifest_handle_t manifest =
-        http_server_ctx()->attachment_manifest;
-    size_t before;
+    esp_err_t err;
 
-    if (!manifest || !session || !session[0]) return;
-    before = claw_attachment_manifest_count(manifest);
-    if (claw_attachment_manifest_remove_owner_ref(manifest, session) != ESP_OK) {
-        return;
-    }
-    if (claw_attachment_manifest_count(manifest) != before) {
-        (void)attachment_manifest_save_logged("session deletion");
-    }
+    if (!session || !session[0]) return;
+    err = claw_attachment_store_forget_owner_ref(session);
+    attachment_manifest_log_save_error("session deletion", err);
 }
 
 size_t http_server_attachment_record_count(void)
 {
-    return claw_attachment_manifest_count(
-        http_server_ctx()->attachment_manifest);
+    return claw_attachment_store_count();
 }

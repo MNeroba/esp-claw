@@ -1,9 +1,11 @@
 # Attachment lifecycle
 
-Status: partial. Transient Web Chat pins, a bounded durable Web Chat ownership
-manifest with startup reconciliation, read-time identity verification and
-bounded temporary-only cleanup are implemented. Telegram/core/Lua ownership,
-destructive mutation fencing and device/FATFS power-loss validation remain
+Status: partial. Transient Web Chat pins, a bounded durable attachment
+ownership manifest with startup reconciliation, read-time identity verification,
+bounded temporary-only cleanup and cooperation-side mutation fencing are
+implemented. Core media preparation and session-history responses consume the
+manifest, and Telegram photos/documents register bounded `owner=telegram`
+records. Non-cooperating writers and device/FATFS power-loss validation remain
 deferred.
 
 ## Web Chat Vision
@@ -188,6 +190,104 @@ supports a dry-run preview and a caller-supplied deletion limit. Nothing is
 deleted by filename, directory or age alone, and no unreferenced file is a
 candidate without a manifest record.
 
+### Consumer integration (core media, history, Telegram)
+
+A process-wide attachment store (`claw_utils_attachment_store`) now wraps the
+single durable manifest handle with a recursive mutex. The HTTP server owns its
+lifecycle: `http_server_init()` opens it, `http_server_stop()` closes it. No
+task is created and no DATA is migrated. The store performs bounded file reads
+only (manifest object cap, 1 MiB) and keeps the manifest schema unchanged.
+
+- **Core media preparation.** `claw_media_prepare_asset` checks whether a local
+  path is tracked. A tracked file that disappeared returns an explicit
+  `Attachment is no longer available` result (`ESP_ERR_NOT_FOUND`); a size or
+  SHA-256 mismatch returns `Attachment changed since it was accepted`
+  (`ESP_ERR_INVALID_STATE`) before Base64. Verification hashes the exact
+  in-RAM bytes that will be encoded, so a writer cannot replace tracked content
+  between read and encode. Untracked legacy paths keep the previous behavior.
+  `claw_media_validate_web_images` also rejects a tracked missing/changed path
+  before it is queued again. The transient pin check remains in place for
+  active/queued consumers.
+- **Session history.** `GET /api/webim/sessions/<id>/messages` parses the
+  returned user-message text in memory and adds
+  `attachments: [{path,status}]` for `/files/inbox/webim/...` references.
+  Status is `available`, `missing`, `changed`, `invalid` or `untracked`. The
+  stored history bytes, message text and JSON are never rewritten. References
+  are deduplicated across a response and bounded to eight unique paths;
+  further references set `attachments_truncated` instead of being dropped
+  silently. Assistant messages are not annotated.
+- **Telegram.** A successfully downloaded `photo` or `document` is measured and
+  recorded with `owner=telegram`, the session as `owner_ref`, the message as
+  `message_ref`, and `temporary=1` only for a disposable photo. Core media
+  preparation then verifies the exact bytes before photo analysis, and a
+  changed file is rejected explicitly. A disposable photo that is removed
+  after a successful analysis/journal/handoff also releases its metadata
+  record. Voice attachments and objects above the 1 MiB manifest cap remain on
+  the legacy untracked path.
+- **Mutation predicate.** `claw_attachment_store_check_mutation_absolute()`
+  exposes the shared fence under the store lock so Files-style writers can
+  conflict with tracked paths and the manifest self-paths without racing the
+  manifest owner. It is a predicate only; callers retain their own policy.
+
+The store's history/media verification hashes tracked files at read time. This
+is intentionally proportional to the bounded reference count, not a global
+writer lock or a power-loss guarantee.
+
+### Mutation fencing and manifest self-protection
+
+`claw_attachment_store_check_mutation_absolute(path, include_descendants)` is
+the single decision point for cooperating destructive mutations. A conflict
+(all mapped to `ESP_ERR_INVALID_STATE`) is returned for:
+
+- an exact accepted record, matched ASCII case-insensitively after lexical
+  normalization because the DATA volume may be FATFS;
+- with `include_descendants`, the DATA root or any ancestor directory that
+  contains a tracked path (recursive delete/rename);
+- the manifest itself: `attachment_manifest.txt`, every `.corrupt[.N]`
+  quarantine sibling and every `.claw-txn` transaction sibling (including its
+  children), independent of whether any records loaded;
+- an absolute path that cannot be normalized or is longer than 255 bytes
+  (fail closed).
+
+It is wired into `POST /api/files/upload` (before staging and again before
+publication), `DELETE /api/files` (exact and recursive descendants, checked
+before `stat`), `POST /api/files/mkdir` (self-paths), `cap_files`
+`write_file`/`delete_file`/`copy_file` destination/`move_file` source and
+destination, and Lua `storage.write_file`, `storage.remove`,
+`storage.remove_tree`, `storage.rename` (both ends) and `storage.mkdir` for
+absolute DATA paths.
+
+Conflicts are explicit: Files returns HTTP 409 with
+`{"error":"attachment_manifest_conflict",...}`; cap_files returns
+`ESP_ERR_INVALID_STATE` with a message; Lua raises a `write`/`remove`/
+`rename`/`mkdir refused` error. Tracked bytes are untouched in every case and a
+conflicted upload creates no transaction directory.
+
+Missing or corrupt manifest policy:
+
+- **Missing.** The store opens with zero records and the device is not
+  bricked: only the manifest self-paths are fenced and ordinary writes/uploads
+  stay allowed.
+- **Corrupt/partial.** The rejected file is quarantined and the store stays
+  open in a degraded, zero-record state. The manifest path and the quarantine
+  copy remain protected, so that evidence cannot be deleted or overwritten
+  through these writers. Previously tracked paths cannot be enumerated, so
+  they are no longer recognized and a user write can replace them; manifest
+  cleanup has no records and deletes no file. This is deliberate: no global
+  `/inbox/webim/` lockout and no deletion by name alone.
+- **Store closed** (HTTP not started or already stopped). Files still fences
+  the manifest self-paths from the configured DATA root; cap_files and Lua
+  have no root and allow the mutation. No production writer runs in that
+  window today.
+
+Forgetting a record (session deletion, verified TTL cleanup or bounded metadata
+eviction) releases its path from the fence; the file itself is still removed
+only by the existing verified cleanup rules. The fence is a predicate before
+publication, not a global writer lock: a non-cooperating writer, an evicted
+record, a relative Lua path or an 8.3/non-ASCII alias outside ASCII folding can
+still change bytes, after which read-time verification reports the explicit
+unavailable/changed state.
+
 ### Verified by host tests
 
 `python3 tools/tests/attachment_manifest/run_tests.py --sanitize` compiles the
@@ -197,30 +297,48 @@ corrupt/partial quarantine, restart reconciliation retention, same-path
 replacement, unknown-owner retention, TTL selection, dry-run/deletion limits and
 bounded-table eviction. `python3 tools/tests/attachment_pins/run_tests.py
 --sanitize` still checks the pin registry plus syntax of the modified Files/Web
-Chat HTTP units. No ESP-IDF build, device run or FATFS power-loss test was
-performed.
+Chat HTTP units. `python3 tools/tests/attachment_consumers/run_tests.py
+--sanitize` compiles the real process-wide store, mutation fence, core media
+pipeline and history annotator; it covers tracked/untracked/changed/missing
+media, the locked mutation predicate, batch acceptance, Telegram-owned identity
+across a store reopen and the bounded read-time history projection.
+`python3 tools/tests/attachment_mutation_fence/run_tests.py --sanitize`
+compiles the real predicate, store/manifest, pin registry and the extracted
+Files/cap_files handlers; it covers exact/descendant/boundary/case/self-path
+conflicts, release after forgetting, missing and corrupt manifest policy, and
+byte preservation for Files upload/delete/recursive-delete/mkdir and cap_files
+write/delete/copy/move. No ESP-IDF build, device run or FATFS power-loss test
+was performed.
 
 ### Remaining gates (not covered by this slice)
 
-- **History text and inspect_image.** Session history still stores plain
-  `/files/inbox/webim/...` references. The Files download endpoint verifies
-  tracked paths at read time, but `inspect_image`/core media preparation does not
-  consult the manifest, so a replaced path can still be consumed there. The
-  history JSON is not annotated with attachment status; a future slice should
-  add a bounded read-time status projection without rewriting raw history.
-- **Manifest-aware mutation fencing.** The manifest does not yet block Files
-  API, cap_files or Lua writes/deletes of tracked paths. Only transient pins
-  fence active consumers; accepted history attachments can be replaced or
-  removed, after which read-time verification reports an explicit unavailable
-  state rather than preserving the old bytes.
-- **Relative Lua storage paths.** Absolute DATA paths are checked against the
-  pin registry by `storage.write_file`, `storage.remove`, `storage.remove_tree`
-  and `storage.rename`, but relative paths are not resolved and can still reach
-  a pinned file. They must be routed through the same canonical resolver.
-- **Telegram attachments.** The Telegram download/journal/photo-cleanup path
-  does not pin its own files and does not consume Web Chat `image_input`. It is
-  unchanged; the existing narrow cleanup safeguard must be preserved when
-  ownership is extended to it.
+- **History projection bounds.** History annotations are computed on every
+  Web Chat history read and hashed only for tracked references, at most eight
+  unique references per response. A page above that bound sets
+  `attachments_truncated`; a client must not treat the remaining messages as
+  verified. Raw history remains unannotated, so the projection depends on the
+  current manifest (a quarantined/evicted record becomes `untracked`, not a
+  proven-available attachment). Other readers (for example Telegram history or
+  a core context replay) still see the original text; consuming a path through
+  `inspect_image` is verified by the media pipeline, but merely rendering the
+  path does not imply identity.
+- **Mutation fencing boundaries.** Cooperating Files, cap_files and absolute
+  Lua writers are fenced. Relative Lua paths, non-cooperating libc/VFS writers,
+  evicted records and 8.3/non-ASCII aliases outside ASCII folding are not. A
+  racing writer that starts before the check can still publish; read-time
+  verification then reports a conflict instead of silently accepting it.
+- **Relative Lua storage paths.** Absolute DATA paths are checked against both
+  the transient pin registry and the durable manifest store by
+  `storage.write_file`, `storage.remove`, `storage.remove_tree`,
+  `storage.rename` and `storage.mkdir`, but relative paths are not resolved and
+  can still reach a protected file. They must be routed through the same
+  canonical resolver.
+- **Telegram attachments.** Photos and documents up to the 1 MiB manifest
+  object cap are recorded and verified before photo analysis, but voice input,
+  larger files and the STT reader remain untracked. Tracking is best-effort
+  when the store is unavailable or its manifest is degraded; in that case the
+  pre-existing untracked analysis path is used and must not be described as
+  verified. The journal and disposable-photo removal rules are unchanged.
 - **Direct writers.** Other libc/VFS writers, startup recovery, package
   installation and diagnostic writers are not fenced. Only cooperating HTTP and
   capability mutations are guarded.
@@ -232,17 +350,21 @@ performed.
   lock.
 - **Durable manifest scope.** The manifest is bounded to 24 Web Chat records and
   is metadata, not an archive. Older accepted records can have their metadata
-  evicted when full; the files and raw history remain. Telegram, core media,
-  retry receipts and other producers do not use it yet. There is still no bulk
-  cleanup UI and no cleanup outside the startup trigger. If the manifest itself
-  is corrupt and quarantined, its records are unavailable for verification until
-  an operator restores or rebuilds them; the quarantine copy is retained. The
-  manifest file is not yet protected from Files API deletion/overwrite; a missing
-  manifest loads as empty and never deletes attachment files, but prior identity
-  records are lost.
-- **Files API root deletion.** Deleting the DATA root itself is still accepted
-  when nothing is pinned. Managed-root exclusion belongs to the broader Files
-  API hardening, not this slice.
+  evicted when full; the files and raw history remain. Web Chat, Telegram
+  photos/documents, core media and history reads use it; retry receipts, voice
+  and other producers do not. There is still no bulk cleanup UI and no cleanup
+  outside the startup trigger. If the manifest itself is corrupt and
+  quarantined, its records are unavailable for verification until an operator
+  restores or rebuilds them; the quarantine copy is retained. Cooperating
+  Files/cap_files/Lua writers use the shared fence to protect the manifest
+  self-path; a non-cooperating writer can still remove it, after which a
+  missing manifest loads as empty and never deletes attachment files but prior
+  identity records are lost.
+- **Files API root deletion.** A recursive DATA-root delete now conflicts in the
+  Files API because the manifest self-path lies below it (even with the store
+  closed), and a tracked descendant conflicts regardless of record count. A
+  non-recursive delete of an empty root (no manifest file, no records) is still
+  handled by the broader Files API hardening, not this slice.
 
 Validation for the pin slice: `python3 tools/tests/attachment_pins/run_tests.py
 --sanitize` (pin acquire/release/limit, identity conflict, stopped-by-pin
@@ -250,9 +372,12 @@ capability mutations, core release helper and host syntax checks of the
 modified HTTP/cap_files/agent-loop units) and the existing
 `components/claw_modules/claw_endpoint/test_host` media-pipeline suite. The
 durable-manifest slice adds
-`python3 tools/tests/attachment_manifest/run_tests.py --sanitize`. No ESP-IDF
-build, FATFS power-loss test or device run was performed; IDF is not installed
-in the host environment.
+`python3 tools/tests/attachment_manifest/run_tests.py --sanitize`; the consumer
+slice adds `python3 tools/tests/attachment_consumers/run_tests.py --sanitize`;
+the mutation-fencing slice adds
+`python3 tools/tests/attachment_mutation_fence/run_tests.py --sanitize`.
+No ESP-IDF build, FATFS power-loss test or device run was performed; IDF is not
+installed in the host environment.
 
 ## Deliberately deferred
 

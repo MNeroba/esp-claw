@@ -1,6 +1,8 @@
 idf_component_register(
     SRCS
+        "src/claw_utils_attachment_fence.c"
         "src/claw_utils_attachment_manifest.c"
+        "src/claw_utils_attachment_store.c"
         "src/claw_utils_file.c"
         "src/claw_utils_file_pin.c"
         "src/claw_utils_file_recovery.c"
