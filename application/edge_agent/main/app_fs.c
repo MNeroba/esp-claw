@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "app_fs.h"
+#include "claw_utils_file.h"
 
 #include <stdio.h>
 #include <stdbool.h>
@@ -69,95 +70,140 @@ static void log_fatfs_info(const char *base_path)
     }
 }
 
-static esp_err_t copy_file(const char *src_path, const char *dst_path)
+#define APP_FS_RECOVERY_PATH_MAX 256
+#define APP_FS_RECOVERY_BUFFER_SIZE 512
+#define APP_FS_RECOVERY_DEPTH_MAX 8
+
+typedef struct {
+    char src[APP_FS_RECOVERY_PATH_MAX];
+    char dst[APP_FS_RECOVERY_PATH_MAX];
+    unsigned char buffer[APP_FS_RECOVERY_BUFFER_SIZE];
+} app_fs_recovery_t;
+
+/* The seed is on read-only SYSTEM. Never expose a partial file in DATA. */
+static esp_err_t copy_missing_seed(app_fs_recovery_t *ctx)
 {
-    esp_err_t ret = ESP_OK;
-    char buf[512];
-    size_t n;
-    FILE *dst = NULL;
-    FILE *src = fopen(src_path, "rb");
-    ESP_RETURN_ON_FALSE(src, ESP_FAIL, TAG, "open src failed: %s (%s)", src_path, strerror(errno));
+    FILE *src = fopen(ctx->src, "rb");
+    if (!src) return ESP_FAIL;
+    claw_utils_file_txn_t txn = NULL;
+    esp_err_t err = ESP_FAIL;
+    struct stat st;
+    if (fstat(fileno(src), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) goto done;
+    const uintmax_t expected = (uintmax_t)st.st_size;
+    uintmax_t copied = 0;
 
-    dst = fopen(dst_path, "wb");
-    ESP_GOTO_ON_FALSE(dst, ESP_FAIL, cleanup, TAG, "open dst failed: %s (%s)", dst_path, strerror(errno));
-
-    while ((n = fread(buf, 1, sizeof(buf), src)) > 0) {
-        ESP_GOTO_ON_FALSE(fwrite(buf, 1, n, dst) == n, ESP_FAIL, cleanup, TAG,
-                          "write failed: %s (%s)", dst_path, strerror(errno));
+    err = claw_utils_file_txn_begin_new(ctx->dst, &txn);
+    if (err != ESP_OK) goto done;
+    for (;;) {
+        size_t n = fread(ctx->buffer, 1, sizeof(ctx->buffer), src);
+        if (ferror(src) || n > expected - copied || (!n && !feof(src))) {
+            err = ESP_FAIL;
+            break;
+        }
+        err = claw_utils_file_txn_write(txn, ctx->buffer, n);
+        if (err != ESP_OK) break;
+        copied += n;
+        if (feof(src)) break;
+    }
+    if (err == ESP_OK && (copied != expected || fstat(fileno(src), &st) != 0 ||
+            !S_ISREG(st.st_mode) || st.st_size < 0 || (uintmax_t)st.st_size != expected)) {
+        err = ESP_FAIL;
     }
 
-cleanup:
-    if (dst) {
-        fclose(dst);
-    }
-    fclose(src);
-    return ret;
+done:
+    if (fclose(src) != 0 && err == ESP_OK) err = ESP_FAIL;
+    if (err == ESP_OK) return claw_utils_file_txn_commit(txn);
+    claw_utils_file_txn_abort(txn);
+    return err;
 }
 
-// Restore files from src_dir (e.g. /system/.recovery) into dst_dir (the fatfs
-// partition), copying only entries that are missing in dst_dir. Existing files
-// are left untouched regardless of whether their content is intact - this both
-// re-seeds a freshly formatted partition and patches up partial data loss.
-// Missing source dir is not an error; there is simply nothing to recover.
+static esp_err_t recover_seed_tree(app_fs_recovery_t *ctx, unsigned depth);
+
+static esp_err_t recover_seed_entry(app_fs_recovery_t *ctx, unsigned depth)
+{
+    struct stat st;
+    if (stat(ctx->src, &st) != 0) return ESP_FAIL;
+    const bool is_dir = S_ISDIR(st.st_mode);
+    if (!is_dir && !S_ISREG(st.st_mode)) return ESP_FAIL;
+
+    const bool exists = stat(ctx->dst, &st) == 0;
+    if (!exists && errno != ENOENT) return ESP_FAIL;
+    if (exists && (is_dir ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode))) {
+        /* An existing name of a different type is a conflict, not a seed. */
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (is_dir) {
+        if (depth >= APP_FS_RECOVERY_DEPTH_MAX) return ESP_ERR_INVALID_SIZE;
+        if (!exists && mkdir(ctx->dst, 0777) != 0) {
+            if (errno != EEXIST || stat(ctx->dst, &st) != 0 || !S_ISDIR(st.st_mode)) return ESP_FAIL;
+        }
+        return recover_seed_tree(ctx, depth + 1);
+    }
+    if (exists) return ESP_OK;  /* Preserve all existing regular files. */
+    esp_err_t err = copy_missing_seed(ctx);
+    if (err == ESP_OK) ESP_LOGW(TAG, "recovered %s -> %s", ctx->src, ctx->dst);
+    return err;
+}
+
+static esp_err_t recover_seed_tree(app_fs_recovery_t *ctx, unsigned depth)
+{
+    DIR *dir = opendir(ctx->src);
+    if (!dir) {
+        /* The top-level seed directory is optional, but I/O and nested
+         * traversal errors must not be reported as a successful recovery. */
+        if (depth == 0 && errno == ENOENT) return ESP_OK;
+        ESP_LOGW(TAG, "recovery source unavailable: %s (%s)", ctx->src, strerror(errno));
+        return ESP_FAIL;
+    }
+    const size_t src_len = strlen(ctx->src);
+    const size_t dst_len = strlen(ctx->dst);
+    esp_err_t result = ESP_OK;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            if (errno != 0) {
+                ESP_LOGW(TAG, "recovery enumeration failed: %s (%s)", ctx->src, strerror(errno));
+                if (result == ESP_OK) result = ESP_FAIL;
+            }
+            break;
+        }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        const int sn = snprintf(ctx->src + src_len, sizeof(ctx->src) - src_len, "/%s", entry->d_name);
+        const int dn = snprintf(ctx->dst + dst_len, sizeof(ctx->dst) - dst_len, "/%s", entry->d_name);
+        esp_err_t err;
+        if (sn < 0 || dn < 0 || (size_t)sn >= sizeof(ctx->src) - src_len ||
+                (size_t)dn >= sizeof(ctx->dst) - dst_len) {
+            err = ESP_ERR_INVALID_SIZE;
+        } else {
+            err = recover_seed_entry(ctx, depth);
+        }
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "seed recovery incomplete: %s (%s)", ctx->dst, esp_err_to_name(err));
+            if (result == ESP_OK) result = err;
+        }
+        ctx->src[src_len] = '\0';
+        ctx->dst[dst_len] = '\0';
+    }
+    if (closedir(dir) != 0 && result == ESP_OK) result = ESP_FAIL;
+    return result;
+}
+
+/* Restore missing SYSTEM seeds into the active DATA mount. Use one heap
+ * workspace for the bounded traversal; never adopt a retained transaction. */
 static esp_err_t recover_missing_files(const char *src_dir, const char *dst_dir)
 {
-    DIR *dir = opendir(src_dir);
-    if (!dir) {
-        ESP_LOGW(TAG, "recovery source unavailable: %s (%s)", src_dir, strerror(errno));
-        return ESP_OK;
+    if (!src_dir || !dst_dir || !src_dir[0] || !dst_dir[0]) return ESP_ERR_INVALID_ARG;
+    const size_t src_len = strlen(src_dir), dst_len = strlen(dst_dir);
+    if (src_len >= APP_FS_RECOVERY_PATH_MAX || dst_len >= APP_FS_RECOVERY_PATH_MAX) {
+        return ESP_ERR_INVALID_SIZE;
     }
-
-    esp_err_t result = ESP_OK;
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL) {
-        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
-            continue;
-        }
-
-        char src_path[256];
-        char dst_path[256];
-        if (snprintf(src_path, sizeof(src_path), "%s/%s", src_dir, entry->d_name) >= (int)sizeof(src_path) ||
-            snprintf(dst_path, sizeof(dst_path), "%s/%s", dst_dir, entry->d_name) >= (int)sizeof(dst_path)) {
-            ESP_LOGW(TAG, "path too long, skipping %s/%s", src_dir, entry->d_name);
-            result = ESP_ERR_INVALID_SIZE;
-            continue;
-        }
-
-        struct stat st;
-        if (stat(src_path, &st) != 0) {
-            ESP_LOGW(TAG, "stat failed: %s (%s)", src_path, strerror(errno));
-            result = ESP_FAIL;
-            continue;
-        }
-
-        struct stat dst_st;
-        bool dst_exists = (stat(dst_path, &dst_st) == 0);
-
-        if (S_ISDIR(st.st_mode)) {
-            if (!dst_exists && mkdir(dst_path, 0777) != 0 && errno != EEXIST) {
-                ESP_LOGE(TAG, "mkdir failed: %s (%s)", dst_path, strerror(errno));
-                result = ESP_FAIL;
-                continue;
-            }
-            // Recurse so files missing inside an existing directory are restored too.
-            esp_err_t sub_err = recover_missing_files(src_path, dst_path);
-            if (sub_err != ESP_OK) {
-                result = sub_err;
-            }
-        } else if (S_ISREG(st.st_mode)) {
-            if (dst_exists) {
-                continue;  // keep whatever is already there, even if corrupt
-            }
-            esp_err_t copy_err = copy_file(src_path, dst_path);
-            if (copy_err != ESP_OK) {
-                result = copy_err;
-            } else {
-                ESP_LOGW(TAG, "recovered %s -> %s", src_path, dst_path);
-            }
-        }
-    }
-
-    closedir(dir);
+    app_fs_recovery_t *ctx = malloc(sizeof(*ctx));
+    if (!ctx) return ESP_ERR_NO_MEM;
+    memcpy(ctx->src, src_dir, src_len + 1);
+    memcpy(ctx->dst, dst_dir, dst_len + 1);
+    esp_err_t result = recover_seed_tree(ctx, 0);
+    free(ctx);
     return result;
 }
 
@@ -225,8 +271,8 @@ static esp_err_t app_fs_init_storage(void)
     }
 #endif  /* CONFIG_ESP_BOARD_DEV_FS_FAT_SUPPORT */
 
-    // 2. No usable SD card: mount the flash fatfs partition. If it is corrupt
-    //    and cannot be mounted, format it and remount.
+    // 2. No usable SD card: mount the flash fatfs partition. A mount failure
+    //    is reported to the caller; never automatically format DATA.
     esp_vfs_fat_mount_config_t mount_config = {
         .format_if_mount_failed = false,
         .max_files = 8,

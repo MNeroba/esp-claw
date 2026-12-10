@@ -24,10 +24,11 @@ This walkthrough uses sample app `application/edge_agent`, covering entry <LinkT
     Call `esp_board_manager_init` to assemble board-level device handles.<br />
     If `CONFIG_APP_CLAW_ENABLE_EMOTE` is enabled, `app_claw_ui_start` is also invoked afterward to start the emote-display component and set the screen to an offline hint state.
 
-3. **Mount FATFS**
+3. **Mount filesystems and seed missing DATA files**
 
-    Mount FATFS at the virtual path `/fatfs`.<br />
-    If mount fails, `ESP_ERROR_CHECK` triggers `abort` and the device reboots—a filesystem is required for ESP-Claw to run normally.
+    Mount read-only SYSTEM at `/system`, then use the board manager's mounted SD card for writable DATA when available, otherwise the flash FATFS at `/fatfs`. Automatic formatting on a flash mount failure is disabled. A required filesystem mount failure propagates through `ESP_ERROR_CHECK`.
+
+    Before publishing the configured storage roots, boot copies only missing seed files from the SYSTEM recovery directory into the active DATA mount. Each file is staged with the shared create-only publication helper; incomplete reads, writes and type conflicts are reported rather than replacing an existing file. Existing regular files, including modified or empty ones, are preserved. An incomplete seed recovery is logged and boot continues; retained transactions may require explicit inspection. This is not a verified power-loss recovery mechanism. No automatic deletion or adoption of recovery artifacts is performed.
 
 4. **Init Wi‑Fi and state callback**
 
