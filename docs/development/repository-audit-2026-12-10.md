@@ -1,7 +1,7 @@
 # Repository audit — 2026-12-10
 
 Baseline: `bd4e222264ee62a60e0f9d4d9a839b7e0f8c20f9` (ESP32-S3 N16R8).
-Status: incremental audit, not a release sign-off. Reviewed Memory 2.2 checkpoint mechanics, Agent Core request/response and retry paths, Storage Lifecycle entry points, Backup & Restore, Automation Integration, RGB Status Indicator, and MCP Management. Remaining subsystem reviews and TODO reconciliation are pending.
+Status: incremental audit, not a release sign-off. Reviewed Memory 2.2 checkpoint mechanics, Agent Core request/response and retry paths, Storage Lifecycle entry points, Backup & Restore, Automation Integration, RGB Status Indicator, MCP Management, and Web UI / UX. Remaining subsystem reviews and TODO reconciliation are pending.
 
 ## Memory 2.2 — IMPLEMENTED / PARTIAL validation
 
@@ -466,8 +466,91 @@ Reconstructed the five complete files below from GitHub and verified their Git b
 - Additional isolated fixture compiled the actual response-wrapper region (5208 bytes, FNV-1a32 483074208) and discovery-parser region (1249 bytes, FNV-1a32 2629117345), both checked against GitHub source. It reproduced missing-list and missing-content success (MCP-01), UTF-8 splitting (MCP-02) and inconsistent discovery JSON validation (MCP-03). Positive control: explicit application error correctly failed; valid discovery options and timeout rejection behaved as expected. The transport was replaced with local synthetic result objects, not a real MCP server. ASan/UBSan reported no error in the harness.
 - SDK, full firmware/UI builds, browser connection workflow, NVS, HTTP/TLS/mDNS and measured device resources remain **BLOCKED** in this environment. No live MCP request, credential change, flash or DATA mutation was performed. No production code was changed. Do not classify phase 2 as DONE.
 
+
+## Web UI / UX — PARTIAL; embedded bundle demonstrably stale
+
+Reviewed the current source and the actual tracked gzip at `3f832f7df9a32ab3c4d58df6482d629691c3da44` (audit-only changes since the production baseline). Frontend paths below are relative to `application/edge_agent/components/http_server/frontend_source/`, unless specified otherwise.
+
+**Implementation sequencing (owner decision, 2026-12-10):** defer gzip regeneration, bundle-freshness/build-process changes and publication of the generated asset to the final implementation package, after all other firmware and frontend fixes and enhancements. Source-level tests and code reviews may run earlier. Intermediate commits are development candidates, not flash-ready releases. The final package must verify the generated UI against the completed firmware, run the browser regression, build firmware and check partition margin. No intermediate audit/fix commit should regenerate the gzip merely to address UI-01.
+
+### Source-level coverage and contract checks
+
+| Check | Independently observed result |
+| --- | --- |
+| Route identifiers | All 13 TabId values appear in LEAF_IDS and App rendering conditions; all 11 legacy alias destinations are valid. Login and Setup Wizard are separate views. |
+| Navigation grouping | Agent: webim, automations, memory, skillcatalog. Device: status, files. Settings: basic, llm, im, webreq, system, capabilities, skills (skills is the second Developer subview). |
+| Locale dictionaries | 1257 literal properties in each EN and RU dictionary; no missing, extra or duplicate keys; all named brace-placeholder multisets match. |
+| Configuration field contract | 45 group/field pairs on each side; exact set equality between GROUP_FIELDS in src/api/client.ts and CONFIG_FIELD entries in http_server_config_api.c. This checks names and groups, not all semantic validation. |
+| Dirty form lifecycle | DraftPage keeps dirty editors mounted when navigating; beforeunload and explicit navigation confirmations exist; configTab rebases only unchanged fields and acknowledges the submitted snapshot. Source behavior only. |
+| Browser regression coverage | Existing review-ui.mjs has the 13-route EN/RU shared-workspace matrix at 320, 768, 1280 and 1920 px, a seven-route 390 px check, mobile menu, aliases, dirty drafts and Back/Forward cases. It serves the gzip, not current TSX directly. |
+| Memory, RGB, MCP and storage UI | Current source contains the respective added settings or presentation fields. Runtime and bundle availability differ; see UI-01 and UI-05. |
+
+Sources: src/App.tsx:82–125, 227–309, 415–523; src/state/dirty.ts:5–34, 53–91; src/state/configTab.ts:63–129; src/components/layout/Sidebar.tsx:13–46; src/i18n/en.ts and ru.ts; src/api/client.ts:60–120; http_server_config_api.c configuration field table; tools/visual-check/review-ui.mjs:1–44, 405–558. Prior documented geometry passes do not establish that the current source passes a new browser run. The existing browser script's main 390 px subset does not cover every route; expand the current matrix rather than interpreting it as complete.
+
+### UI-01 — embedded gzip does not contain current frontend changes
+
+P1, severity 8/10; confirmed release blocker, reproduced from the exact tracked binary. Implementation intentionally deferred to the final package by the repository owner.
+
+Source: http_server/CMakeLists.txt:1–13, 71–84; http_server_assets.c:8–9, 22–29; frontend_source/package.json:8–14; vite.config.ts:7–33.
+
+The last commit that changed dist/index.html.gz is `15a8d1593065c97c45ec88bc81b61c10296898af` (2026-12-09 16:55 UTC). Compared with that commit, eleven production frontend files differ: api/client.ts, components/status/StorageSection.tsx, components/system/IndicatorSettings.tsx, both i18n dictionaries, pages/MemoryPage.tsx, StatusPage.tsx, SystemPage.tsx, WebReqPage.tsx, state/config.ts, and utils/indicator.ts. Nine were modified and two added; two additional host contract scripts are new. No frontend paths were deleted.
+
+The tracked gzip blob SHA is `0a81c3950387bd5dd4c37f976b2265d051594b7a`. Independent byte-level decoding of the GitHub base64 blob and DEFLATE decompression produced 804043 bytes from 218372 compressed bytes; the gzip footer size and CRC32 (6232184a) both matched. All 45 EN dictionary keys added since the last bundle commit were absent from the actual decompressed HTML. The MCP and LED field names mcp_policy and led_indicator and the MCP settings heading were absent; older memory fields (auto_compaction, summary_budget, context_target_tokens) were present, but the new Memory 2.2 presentation keys were absent. This is a semantic source/binary mismatch, not evidence that the gzip itself is corrupt.
+
+CMake checks existence and embeds the tracked file, but does not check correspondence with source or lockfile. A successful firmware build can therefore ship an older UI despite the newer firmware APIs. Do not manually patch minified assets.
+
+Acceptance (final implementation package only): complete other source changes first; perform the normal frozen-lockfile installation, full pnpm typecheck and production build; run all host contracts and browser regression against the freshly generated gzip, with new Memory/RGB/MCP/storage settings exercised. Commit the generated asset from that build. Add a reproducible build/input-freshness check to the release workflow, so changes to relevant frontend inputs cannot silently retain an old asset. Record the rebuilt gzip byte size and verify app partition margin on N16R8. The observed current gzip size is 218372 bytes, not a forecast of the new size. No new runtime tasks or dependencies required.
+
+### UI-02 — restart completion is inferred from HTTP success rather than a new server lifetime
+
+P1, severity 7/10; confirmed source-level control-flow gap; actual timing-dependent device manifestation not tested.
+
+Source: src/App.tsx:328–411, 413; src/state/config.ts:44–79, 88–110, 165–207; src/api/client.ts:692–694, 1160–1166; http_server_core.c:59–60.
+
+The normal restart overlay accepts the first successful status request following cooldown. It does not record the pre-restart boot_id or require a different boot_id before closing/reloading/navigating. The regular configuration state already uses boot_id to invalidate settings on a new server lifetime. A delayed or unsuccessful reboot can therefore look complete to the overlay even when boot-initialized settings have not changed. The 30-second deadline is checked before scheduling the next poll; a pending status fetch in this particular flow has no explicit per-attempt timer and can exceed that deadline. The normal shared reloadStatus path has a four-second timeout, but the restart precheck calls fetchStatus directly.
+
+Acceptance: capture the prior nonempty boot_id before requesting restart; require a different nonempty ID and a fresh usable status before displaying success or automatically reloading. A changed server lifetime is necessary for this confirmation, not by itself proof of a physical reboot. Use bounded per-attempt fetches and the remaining overall deadline; distinguish request failure, still-old server, unavailable device, new authenticated session needed, and verified recovery. Mock an old boot returning HTTP 200 repeatedly, a late transition, connection reset, hung request and missing boot ID; verify pending restart indicators and dirty draft behavior. Confirm real restart on the board only in the designated hardware validation stage. No extra permanent polling loop; reuse existing flow.
+
+### UI-03 — ordinary file URLs do not preserve the requested filename
+
+P1, severity 7/10; reproduced URL identity mismatch in an isolated Node fixture. Wrong-file retrieval/editing is conditional on the corresponding decoded path existing; no DATA was accessed.
+
+Source: src/pages/FilesPage.tsx:49–51, 449–455, 548–555, 894–902; src/api/client.ts:1016–1042, 1144; src/utils/webimAttachments.ts:16–18; http_server_files_api.c:63–69, 291–304; http_server_utils.c:124–127.
+
+The generic file editor/read/download path concatenates an unencoded DATA path to /files, while upload/save correctly encode the query value. The Web Chat attachment helper already encodes each path component. Ordinary filenames containing reserved URL characters or literal percent sequences do not necessarily survive the raw URL construction and server decoding unchanged. The UI can request a different file than the selected entry, or fail to read it; the save operation can then target the originally selected file. This compounds the destructive-write problem STO-01. The folder-export completeness problem BKP-01 is tracked separately.
+
+Acceptance: use a shared path-component URL builder for all generic file reads, links, downloads and archive reads while retaining slash separators and existing validated DATA-relative paths. Round-trip spaces, Unicode and literal percent/fragment characters in disposable fixtures; verify read/edit/save identity, missing-file handling, and a consistent encoded-URI length limit. Preserve Web Chat's existing attachment validation. No broader path access or additional dependencies. Resource impact negligible in design; no measured build delta.
+
+### UI-04 — authentication/status polling and settings mutations lack consistent request bounds
+
+P2, severity 6/10; confirmed source-level timeout coverage gap.
+
+Source: src/App.tsx:157–174, 176–209, 271–291; src/api/client.ts:541–542, 673–694, 844–879, 1160–1166; src/state/config.ts:88–110; src/state/configTab.ts:104–129.
+
+The five-second top-level poll waits for fetchAuthStatus before reloadStatus. The authentication status request uses the generic request helper without a timeout; a pending request keeps polling=true and prevents subsequent status polling. Configuration GET and ordinary status have explicit bounds, but the configuration POST and restart POST do not. This makes the visible busy/offline state inconsistent under stalled network or server conditions. A timed-out write must not be interpreted as a definitive failed write, because NVS persistence may already have occurred.
+
+Acceptance: bound authentication status, login and configuration/restart requests appropriately; release busy/guard flags on errors and cancellation, and allow recovery on reconnection. For a mutation with uncertain outcome, refresh status/configuration and compare the actual persisted values before allowing an explicit retry. Do not automatically replay mutations. Test with delayed and non-completing mock responses, auth expiry, recovery, and a write that succeeds server-side but loses its acknowledgement. Retain the single shared status fetch and avoid additional device polling load.
+
+### UI-05 — Memory auto_compaction '0' is displayed as enabled
+
+P2, severity 5/10; confirmed cross-layer contract mismatch, reproduced by a focused truth-table fixture.
+
+Source: src/pages/MemoryPage.tsx:55–63, 250–259; http_server_config_api.c:177–184, 299–305, 461–465, 555–557; components/common/app_claw/app_claw.c:702–705, 731–737.
+
+The configuration API accepts both true/false and 1/0 strings and returns raw non-secret values. The runtime treats '0' as false. MemoryPage treats only the exact string 'false' as disabled; a persisted API-valid '0' is displayed as enabled, despite automatic summarization being off at runtime. The dirty baseline uses the same conversion, so the UI may not recognize the user's intended correction as a change.
+
+Acceptance: normalize every supported boolean representation consistently at the UI/API boundary, preserve valid legacy configuration, and test true, false, 1, 0 and missing/default values. Verify that UI reflects effective behavior and that changing an unrelated field does not silently enable extra LLM requests. No extra task or persistence schema. Coordinate with Memory 2.2 and configuration lifecycle fixes.
+
+### Independent validation — 2026-12-10
+
+- Read the actual current GitHub tree, compared the frontend paths against the last gzip-changing commit, decoded the exact tracked gzip and checked its CRC32 and uncompressed length. UI-01 confirmed. Neither a stale report nor a source-only assumption was used as the binary evidence.
+- Executed static source extraction/checks directly against fetched files: 13/13 route identifiers and all alias destinations; 1257/1257 EN/RU literal keys with zero differences/duplicates and zero placeholder mismatches; 45/45 frontend/backend configuration group/field pairs. These are bounded contract checks, not a full TypeScript compilation or browser run.
+- Node 22.16.0 isolated fixture reproduced generic file URL identity mismatches and verified the existing component-encoding approach with a Unicode control case (UI-03). The four-value boolean truth table reproduced UI-05. The fixture evaluates the relevant production expressions copied from the inspected source; it does not mount SolidJS or execute ESP-IDF.
+- Node 22.16.0, TypeScript 5.8.3 and Chromium 144.0.7559.96 are installed locally; pnpm and idf.py are not. Direct git ls-remote still failed github.com DNS resolution. A full checkout with the exact dependency lockfile installation was not established. Therefore full typecheck, pnpm build, all contract scripts, real browser tests, current Login/Setup Wizard layouts, interactive error/recovery tests, and firmware/hardware validation remain BLOCKED or not run here. Existing review-ui.mjs coverage was inspected, not rerun. Do not report the previous 129 checks as a fresh result.
+- No production code, gzip, firmware, settings, NVS or DATA was changed. Do not mark the Web UI release-ready until UI-01 is resolved and the new artifact is verified. Per owner decision, carry UI-01 forward as the final implementation package after other fixes and enhancements; no premature bundle regeneration.
+
 ## Validation status
 
-Existing test source covers turn boundaries, UTF-8, alternating generations, corrupt and truncated slot fallback, history/index mutation and clear. Prior author reports isolated ASan/UBSan success in session-summary.md; this is historical evidence, not an independent run. For Backup & Restore, the exact four Python blobs passed 33 existing unit tests, and focused TypeScript/TAR and Python fixtures were executed as documented above. Automation Integration independently reproduced AUTO-04 with an isolated ASan/UBSan host harness; remaining findings are static or conditional as stated. RGB Status Indicator passed both existing host controller/profile tests and the isolated TypeScript contract/strict check; an additional injected persistent-refresh fixture reproduced RGB-01. MCP policy/request-parser host binaries passed; isolated local fixtures reproduced MCP-01, MCP-02 and MCP-03. Actual SDK/transport integration remains unverified. Earlier Memory/Core/Storage findings remain static or conditional. No full native C/C++/ASan/UBSan suite, UI typecheck/build, browser regression, docs build or ESP-IDF build has been executed in this audit. GitHub API source access is available; direct git checkout failed DNS resolution, but selected files could be independently tested on the host. No device was flashed.
+Existing test source covers turn boundaries, UTF-8, alternating generations, corrupt and truncated slot fallback, history/index mutation and clear. Prior author reports isolated ASan/UBSan success in session-summary.md; this is historical evidence, not an independent run. For Backup & Restore, the exact four Python blobs passed 33 existing unit tests, and focused TypeScript/TAR and Python fixtures were executed as documented above. Automation Integration independently reproduced AUTO-04 with an isolated ASan/UBSan host harness; remaining findings are static or conditional as stated. RGB Status Indicator passed both existing host controller/profile tests and the isolated TypeScript contract/strict check; an additional injected persistent-refresh fixture reproduced RGB-01. MCP policy/request-parser host binaries passed; isolated local fixtures reproduced MCP-01, MCP-02 and MCP-03. Actual SDK/transport integration remains unverified. Web UI source checks passed for route, dictionary and configuration field parity; the actual tracked gzip was decoded and found stale (UI-01), and focused Node fixtures reproduced UI-03 and UI-05. Full browser/build validation remains unexecuted. Bundle regeneration and its freshness check are intentionally reserved for the final implementation package. Earlier Memory/Core/Storage findings remain static or conditional. No full native C/C++/ASan/UBSan suite, UI typecheck/build, browser regression, docs build or ESP-IDF build has been executed in this audit. GitHub API source access is available; direct git checkout failed DNS resolution, but selected files could be independently tested on the host. No device was flashed.
 
-Next: Web UI, then Security and Performance & Hardware. Complete the remaining writer inventory, backend/concurrency inspection and physical validation. Complete the original TODO status reconciliation and release-blocker assessment only after these reviews. No overall score or repository-wide issue count is assigned yet.
+Next: Security, then Performance & Hardware. Complete the remaining writer inventory, backend/concurrency inspection and physical validation. Complete the original TODO status reconciliation and release-blocker assessment only after these reviews. No overall score or repository-wide issue count is assigned yet.
