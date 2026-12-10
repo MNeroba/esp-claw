@@ -997,7 +997,11 @@ static esp_err_t anthropic_infer_media(void *backend_ctx,
     if (err != ESP_OK) {
         goto cleanup;
     }
-    if (!response.text || !response.text[0]) {
+    /* Only a completed, tool-free interpretation may be published as final
+     * text. A truncated (max_tokens) or cancelled partial answer is an
+     * explicit bounded error, matching the OpenAI-compatible media guard. */
+    if (response.incomplete || response.cancelled || response.tool_call_count ||
+            !response.text || !response.text[0]) {
         err = ESP_FAIL;
         *out_error_message = dup_printf("LLM returned empty media response");
         goto cleanup;

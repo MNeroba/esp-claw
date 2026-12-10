@@ -1017,7 +1017,11 @@ static esp_err_t openai_responses_infer_media(void *backend_ctx,
     if (err != ESP_OK) {
         return err;
     }
-    if (!response.text || !response.text[0] || response.tool_call_count > 0) {
+    /* Only a completed, tool-free interpretation may be published as final
+     * text. A truncated or cancelled partial answer is an explicit bounded
+     * error, matching the OpenAI-compatible media guard. */
+    if (response.incomplete || response.cancelled || response.tool_call_count ||
+            !response.text || !response.text[0]) {
         claw_llm_response_free(&response);
         *out_error_message = dup_printf("OpenAI Responses returned no final media text");
         return ESP_FAIL;

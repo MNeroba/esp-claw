@@ -572,6 +572,128 @@ static void test_media_request_ownership(void)
            request_allocations);
 }
 
+/* LLM-01: every backend must publish media text only from a completed,
+ * tool-free response. Partial (truncated), tool-bearing, empty and malformed
+ * payloads are explicit bounded errors, while normal chat still reports a
+ * partial answer through claw_llm_response_t::incomplete. */
+static void test_media_result_guards(void)
+{
+    enum { GUARD_COMPATIBLE, GUARD_ANTHROPIC, GUARD_RESPONSES, GUARD_BACKEND_COUNT };
+    static const char *const backends[GUARD_BACKEND_COUNT] = {
+        "openai_compatible", "anthropic_compatible", "openai_responses",
+    };
+    static const char *const final_replies[GUARD_BACKEND_COUNT] = {
+        "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"hello\"}}]}",
+        "{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"stop_reason\":\"end_turn\"}",
+        ("{\"status\":\"completed\",\"output\":[{\"type\":\"message\","
+        "\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}]}"),
+    };
+    static const char *const partial_replies[GUARD_BACKEND_COUNT] = {
+        ("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"partial\"},"
+        "\"finish_reason\":\"length\"}]}"),
+        "{\"content\":[{\"type\":\"text\",\"text\":\"partial\"}],\"stop_reason\":\"max_tokens\"}",
+        ("{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},"
+        "\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\","
+        "\"text\":\"partial\"}]}]}"),
+    };
+    static const char *const tool_replies[GUARD_BACKEND_COUNT] = {
+        ("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"hello\","
+        "\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\","
+        "\"function\":{\"name\":\"test_tool\",\"arguments\":\"{}\"}}]},"
+        "\"finish_reason\":\"tool_calls\"}]}"),
+        "{\"content\":[{\"type\":\"text\",\"text\":\"hello\"},{\"type\":\"tool_use\","
+        "\"id\":\"toolu_1\",\"name\":\"test_tool\",\"input\":{}}],"
+        "\"stop_reason\":\"tool_use\"}",
+        ("{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":["
+        "{\"type\":\"output_text\",\"text\":\"hello\"}]},{\"type\":\"function_call\","
+        "\"call_id\":\"call_1\",\"name\":\"test_tool\",\"arguments\":\"{}\"}]}"),
+    };
+    static const char *const empty_replies[GUARD_BACKEND_COUNT] = {
+        "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"\"}}]}",
+        "{\"content\":[{\"type\":\"text\",\"text\":\"\"}],\"stop_reason\":\"end_turn\"}",
+        "{\"status\":\"completed\",\"output\":[]}",
+    };
+    const char *malformed_reply = "{\"unexpected\":true}";
+
+    for (int i = 0; i < GUARD_BACKEND_COUNT; i++) {
+        reset();
+        claw_llm_runtime_config_t config = {
+            .backend_type = backends[i], .endpoint_provider = "test-dynamic",
+            .model = "test", .timeout_ms = 100, .supports_vision = true,
+            .image_max_bytes = 512 * 1024,
+        };
+        claw_llm_runtime_t *runtime = NULL;
+        char *error = NULL;
+        assert(claw_llm_runtime_init(&runtime, &config, &error) == ESP_OK);
+        claw_media_asset_t asset = {
+            .kind = CLAW_MEDIA_ASSET_KIND_INLINE_BYTES, .bytes = TEST_PNG,
+            .byte_count = sizeof(TEST_PNG), .mime_type = "image/png",
+        };
+        claw_llm_media_request_t media = {
+            .system_prompt = "System", .user_prompt = "Describe the image",
+            .session_id = "test-vision", .media = &asset, .media_count = 1,
+        };
+        char *text = NULL;
+
+        /* A completed, tool-free answer is still published verbatim. */
+        reset(); reply = final_replies[i];
+        assert(claw_llm_runtime_infer_media(runtime, &media, &text, &error) == ESP_OK);
+        assert(text && !strcmp(text, "hello") && !error);
+        free(text); text = NULL;
+
+        /* Truncated text is not a final observation on any backend. */
+        reset(); reply = partial_replies[i];
+        assert(claw_llm_runtime_infer_media(runtime, &media, &text, &error) == ESP_FAIL);
+        assert(!text && error && error[0]);
+        free(error); error = NULL;
+
+        /* Tool-bearing output is not a final observation either. */
+        reset(); reply = tool_replies[i];
+        assert(claw_llm_runtime_infer_media(runtime, &media, &text, &error) == ESP_FAIL);
+        assert(!text && error && error[0]);
+        free(error); error = NULL;
+
+        /* Empty and malformed provider payloads remain rejected. */
+        reset(); reply = empty_replies[i];
+        assert(claw_llm_runtime_infer_media(runtime, &media, &text, &error) == ESP_FAIL);
+        assert(!text && error && error[0]);
+        free(error); error = NULL;
+
+        reset(); reply = malformed_reply;
+        assert(claw_llm_runtime_infer_media(runtime, &media, &text, &error) == ESP_FAIL);
+        assert(!text && error && error[0]);
+        free(error); error = NULL;
+
+        /* Normal chat still accepts and exposes a partial answer. */
+        reset(); reply = partial_replies[i];
+        claw_llm_chat_request_t chat = {
+            .system_prompt = "test",
+            .messages = cJSON_Parse("[{\"role\":\"user\",\"content\":\"Hi\"}]"),
+        };
+        assert(chat.messages);
+        claw_llm_response_t response = {0};
+        assert(claw_llm_runtime_chat(runtime, &chat, &response, &error) == ESP_OK);
+        assert(response.incomplete && response.text && !strcmp(response.text, "partial"));
+        claw_llm_response_free(&response);
+        cJSON_Delete(chat.messages);
+        free(error); error = NULL;
+
+        /* Normal chat still surfaces tool calls for the agent loop. */
+        reset(); reply = tool_replies[i];
+        chat.messages = cJSON_Parse("[{\"role\":\"user\",\"content\":\"Hi\"}]");
+        assert(chat.messages);
+        assert(claw_llm_runtime_chat(runtime, &chat, &response, &error) == ESP_OK);
+        assert(response.tool_call_count == 1 && !response.incomplete);
+        claw_llm_response_free(&response);
+        cJSON_Delete(chat.messages);
+        free(error);
+
+        claw_llm_runtime_deinit(runtime);
+    }
+    reset();
+    puts("PASS: media guards reject incomplete/tool-bearing/empty/malformed results on all three backends");
+}
+
 /* Ordinary and Web Chat requests share one body builder. A failed field or
  * ownership transfer must never send a partial request or leak its JSON tree. */
 static void test_chat_request_ownership(void)
@@ -697,6 +819,7 @@ int main(void)
     test_retry_cancel_and_cleanup();
     test_media_pipeline();
     test_media_request_ownership();
+    test_media_result_guards();
     test_chat_request_ownership();
     test_response_lifecycle();
     puts("PASS: static auth, all three protocols with dynamic credentials, bounded retry/redirects, cancellation, shared deadline, ownership, media pipeline, response lifecycle");
