@@ -212,6 +212,9 @@ typedef struct {
     BaseType_t task_core;
     uint32_t max_tool_iterations;
     uint32_t request_queue_len;
+    /** Maximum completed responses retained for retrieval; 0 uses the default.
+     *  Responses beyond this bound make response push fail explicitly rather
+     *  than growing memory without limit. */
     uint32_t response_queue_len;
     size_t max_context_providers;
 } claw_core_config_t;

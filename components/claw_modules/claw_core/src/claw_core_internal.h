@@ -12,6 +12,7 @@
 #include "cJSON.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -33,6 +34,14 @@ extern "C" {
 #define CLAW_CORE_DEFAULT_TOOL_ITERATIONS 10
 #define CLAW_CORE_RUN_INBOX_CAPACITY      4
 #define CLAW_CORE_INFLIGHT_SESSION_ID_SIZE 128
+/* Completed responses are kept in a bounded, lock-protected mail box. The
+ * configured response_queue_len sizes the mail box; this bit only signals
+ * that at least one entry may be available. */
+#define CLAW_CORE_RESPONSE_READY_BIT      (1u << 0)
+/* A saturated mail box must not block the worker forever when nobody
+ * consumes responses. The bounded wait absorbs races with an active
+ * receiver; otherwise push fails explicitly and its caller owns the item. */
+#define CLAW_CORE_RESPONSE_PUSH_TIMEOUT_MS 1000
 #ifndef CLAW_CORE_LOG_SNIPPET_LEN
 #define CLAW_CORE_LOG_SNIPPET_LEN         96
 #endif
@@ -69,11 +78,6 @@ typedef struct {
 typedef struct {
     char *text;
 } claw_core_inbox_item_t;
-
-typedef struct claw_core_pending_response {
-    claw_core_response_item_t item;
-    struct claw_core_pending_response *next;
-} claw_core_pending_response_t;
 
 typedef struct {
     bool valid;
@@ -128,11 +132,19 @@ struct claw_core_state {
     /* Waiting queue: entries start new agent loops when the core task is idle. */
     QueueHandle_t request_queue;
     claw_core_pending_run_t *pending_runs;
-    QueueHandle_t response_queue;
     TaskHandle_t task_handle;
+    /* Bounded completed-response mail box. `response_items` is allocated
+     * once at create. `response_count` and the entries are protected by
+     * response_lock; receivers never block while holding that lock.
+     * response_ready signals that an entry may be available, and
+     * response_space counts free entries so the worker can wait for room
+     * without ever blocking indefinitely. */
     SemaphoreHandle_t response_lock;
-    claw_core_pending_response_t *pending_head;
-    claw_core_pending_response_t *pending_tail;
+    EventGroupHandle_t response_ready;
+    SemaphoreHandle_t response_space;
+    claw_core_response_item_t *response_items;
+    size_t response_capacity;
+    size_t response_count;
     SemaphoreHandle_t inflight_lock;
     uint32_t inflight_request_id;
     char inflight_session_id[CLAW_CORE_INFLIGHT_SESSION_ID_SIZE];

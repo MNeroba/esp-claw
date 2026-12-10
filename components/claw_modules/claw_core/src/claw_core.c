@@ -31,28 +31,43 @@ static void free_context_provider_storage(claw_core_state_t *core)
     core->context_provider_capacity = 0;
 }
 
-static void claw_core_free_pending_responses(claw_core_state_t *core)
+static void claw_core_free_response_store(claw_core_state_t *core)
 {
-    claw_core_pending_response_t *node = core ? core->pending_head : NULL;
+    size_t i;
+    bool locked = false;
 
-    if (!core) return;
-    while (node) {
-        claw_core_pending_response_t *next = node->next;
-        claw_core_free_response_item(&node->item);
-        free(node);
-        node = next;
+    if (!core) {
+        return;
     }
-    core->pending_head = NULL;
-    core->pending_tail = NULL;
-}
-
-static void claw_core_drain_response_queue(claw_core_state_t *core)
-{
-    claw_core_response_item_t item;
-
-    if (!core || !core->response_queue) return;
-    while (xQueueReceive(core->response_queue, &item, 0) == pdTRUE) {
-        claw_core_free_response_item(&item);
+    /* The owner contract requires readers to be quiescent before destroy;
+     * the lock only keeps a late reader from observing a half-freed store. */
+    if (core->response_lock &&
+            xSemaphoreTake(core->response_lock, portMAX_DELAY) == pdTRUE) {
+        locked = true;
+    }
+    if (core->response_items) {
+        for (i = 0; i < core->response_count; i++) {
+            claw_core_free_response_item(&core->response_items[i]);
+        }
+    }
+    core->response_count = 0;
+    if (locked) {
+        xSemaphoreGive(core->response_lock);
+    }
+    free(core->response_items);
+    core->response_items = NULL;
+    core->response_capacity = 0;
+    if (core->response_ready) {
+        vEventGroupDelete(core->response_ready);
+        core->response_ready = NULL;
+    }
+    if (core->response_space) {
+        vSemaphoreDelete(core->response_space);
+        core->response_space = NULL;
+    }
+    if (core->response_lock) {
+        vSemaphoreDelete(core->response_lock);
+        core->response_lock = NULL;
     }
 }
 
@@ -78,15 +93,7 @@ static void claw_core_free_runtime(claw_core_state_t *core)
         vQueueDelete(core->request_queue);
         core->request_queue = NULL;
     }
-    claw_core_drain_response_queue(core);
-    claw_core_free_pending_responses(core);
-    if (core->response_queue) {
-        vQueueDelete(core->response_queue);
-        core->response_queue = NULL;
-    }
-    if (core->response_lock) {
-        vSemaphoreDelete(core->response_lock);
-    }
+    claw_core_free_response_store(core);
     if (core->inflight_lock) {
         if (xSemaphoreTake(core->inflight_lock, portMAX_DELAY) == pdTRUE) {
             claw_core_ingress_clear_run_inbox_locked(core);
@@ -176,13 +183,23 @@ esp_err_t claw_core_create(const claw_core_config_t *config, claw_core_handle_t 
         }
     }
 
+    if ((size_t)response_queue_len > SIZE_MAX / sizeof(claw_core_response_item_t)) {
+        claw_core_free_runtime(core);
+        return ESP_ERR_NO_MEM;
+    }
+    core->response_capacity = response_queue_len;
+    core->response_items = calloc(core->response_capacity,
+                                  sizeof(*core->response_items));
     core->request_queue = xQueueCreate(request_queue_len, sizeof(claw_core_request_item_t));
-    core->response_queue = xQueueCreate(response_queue_len, sizeof(claw_core_response_item_t));
     core->response_lock = xSemaphoreCreateMutex();
+    core->response_ready = xEventGroupCreate();
+    core->response_space = xSemaphoreCreateCounting(response_queue_len,
+                                                    response_queue_len);
     core->inflight_lock = xSemaphoreCreateMutex();
     core->llm_lock = xSemaphoreCreateMutex();
-    if (!core->request_queue || !core->response_queue ||
-            !core->response_lock || !core->inflight_lock || !core->llm_lock) {
+    if (!core->request_queue || !core->response_items ||
+            !core->response_lock || !core->response_ready ||
+            !core->response_space || !core->inflight_lock || !core->llm_lock) {
         claw_core_free_runtime(core);
         return ESP_ERR_NO_MEM;
     }

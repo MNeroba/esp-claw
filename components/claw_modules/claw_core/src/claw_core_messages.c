@@ -325,73 +325,63 @@ void claw_core_free_response_item(claw_core_response_item_t *item)
 
 esp_err_t claw_core_response_push(claw_core_state_t *core, claw_core_response_item_t *item)
 {
-    if (!core || !core->response_queue || !item) {
+    if (!core || !core->response_items || !core->response_lock ||
+            !core->response_ready || !core->response_space || !item) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    if (xQueueSend(core->response_queue, item, portMAX_DELAY) != pdTRUE) {
+    /* Bounded backpressure: a full mail box with no consumer must not stall
+     * the worker forever. On failure the caller still owns the item. */
+    if (xSemaphoreTake(core->response_space,
+                       pdMS_TO_TICKS(CLAW_CORE_RESPONSE_PUSH_TIMEOUT_MS)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (xSemaphoreTake(core->response_lock, portMAX_DELAY) != pdTRUE) {
+        xSemaphoreGive(core->response_space);
+        return ESP_FAIL;
+    }
+    if (core->response_count >= core->response_capacity) {
+        xSemaphoreGive(core->response_lock);
+        xSemaphoreGive(core->response_space);
         return ESP_FAIL;
     }
 
-    item->view.target_channel = NULL;
-    item->view.target_chat_id = NULL;
-    item->view.text = NULL;
-    item->view.error_message = NULL;
-    return ESP_OK;
-}
+    core->response_items[core->response_count++] = *item;
+    /* Set the notification while holding the lock so a receiver cannot
+     * observe the append, clear the bit and then block without a wake-up. */
+    xEventGroupSetBits(core->response_ready, CLAW_CORE_RESPONSE_READY_BIT);
+    xSemaphoreGive(core->response_lock);
 
-static esp_err_t enqueue_pending_response(claw_core_state_t *core,
-                                          claw_core_response_item_t *item)
-{
-    claw_core_pending_response_t *node = calloc(1, sizeof(*node));
-
-    if (!core || !item) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (!node) {
-        return ESP_ERR_NO_MEM;
-    }
-
-    node->item = *item;
-    if (!core->pending_tail) {
-        core->pending_head = node;
-    } else {
-        core->pending_tail->next = node;
-    }
-    core->pending_tail = node;
     memset(item, 0, sizeof(*item));
     return ESP_OK;
 }
 
-static bool pop_pending_response(claw_core_state_t *core,
-                                 uint32_t request_id,
-                                 bool match_any,
-                                 claw_core_response_item_t *out_item)
+static bool remove_response_locked(claw_core_state_t *core,
+                                   uint32_t request_id,
+                                   bool match_any,
+                                   claw_core_response_item_t *out_item)
 {
-    claw_core_pending_response_t *prev = NULL;
-    claw_core_pending_response_t *cur;
+    size_t index;
 
     if (!core || !out_item) {
         return false;
     }
 
-    cur = core->pending_head;
-    while (cur) {
-        if (match_any || cur->item.view.request_id == request_id) {
-            if (prev) {
-                prev->next = cur->next;
-            } else {
-                core->pending_head = cur->next;
-            }
-            if (core->pending_tail == cur) {
-                core->pending_tail = prev;
-            }
-            *out_item = cur->item;
-            free(cur);
-            return true;
+    for (index = 0; index < core->response_count; index++) {
+        claw_core_response_item_t *entry = &core->response_items[index];
+
+        if (!match_any && entry->view.request_id != request_id) {
+            continue;
         }
-        prev = cur;
-        cur = cur->next;
+        *out_item = *entry;
+        core->response_count--;
+        if (index < core->response_count) {
+            memmove(entry, entry + 1,
+                    (core->response_count - index) * sizeof(*entry));
+        }
+        memset(&core->response_items[core->response_count], 0,
+               sizeof(core->response_items[core->response_count]));
+        return true;
     }
 
     return false;
@@ -411,54 +401,73 @@ esp_err_t claw_core_response_receive_for(claw_core_state_t *core,
 {
     claw_core_response_item_t item = {0};
     TickType_t start_ticks;
+    TickType_t timeout_ticks;
+    bool infinite;
     bool match_any;
 
     if (!core || !core->started || !response) {
         return (core && core->started) ? ESP_ERR_INVALID_ARG : ESP_ERR_INVALID_STATE;
     }
-
-    if (xSemaphoreTake(core->response_lock, portMAX_DELAY) != pdTRUE) {
-        return ESP_FAIL;
+    if (!core->response_items || !core->response_lock ||
+            !core->response_ready || !core->response_space) {
+        return ESP_ERR_INVALID_STATE;
     }
+
+    /* The clock starts before the first lock acquisition: lock time is part
+     * of the caller's total receive budget. */
     start_ticks = xTaskGetTickCount();
+    infinite = (timeout_ms == UINT32_MAX);
+    timeout_ticks = infinite ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
     match_any = (request_id == 0);
 
-    if (pop_pending_response(core, request_id, match_any, &item)) {
-        xSemaphoreGive(core->response_lock);
-        move_response_item(response, &item);
-        return ESP_OK;
-    }
-
     while (true) {
-        TickType_t wait_ticks;
         TickType_t elapsed = xTaskGetTickCount() - start_ticks;
+        bool expired = !infinite && elapsed >= timeout_ticks;
+        TickType_t wait_ticks = expired ? 0 :
+                                (infinite ? portMAX_DELAY : timeout_ticks - elapsed);
 
-        if (timeout_ms == UINT32_MAX) {
-            wait_ticks = portMAX_DELAY;
-        } else {
-            TickType_t timeout_ticks = pdMS_TO_TICKS(timeout_ms);
-
-            if (elapsed >= timeout_ticks) {
-                xSemaphoreGive(core->response_lock);
-                return ESP_ERR_TIMEOUT;
-            }
-            wait_ticks = timeout_ticks - elapsed;
+        /* Never block on a mutex past the deadline. The lock is only held for
+         * a bounded store scan, so a short wait is enough in practice. */
+        if (xSemaphoreTake(core->response_lock, wait_ticks) != pdTRUE) {
+            return infinite ? ESP_FAIL : ESP_ERR_TIMEOUT;
         }
 
-        if (xQueueReceive(core->response_queue, &item, wait_ticks) != pdTRUE) {
+        if (remove_response_locked(core, request_id, match_any, &item)) {
             xSemaphoreGive(core->response_lock);
-            return ESP_ERR_TIMEOUT;
-        }
-
-        if (match_any || item.view.request_id == request_id) {
-            xSemaphoreGive(core->response_lock);
+            xSemaphoreGive(core->response_space);
             move_response_item(response, &item);
             return ESP_OK;
         }
 
-        if (enqueue_pending_response(core, &item) != ESP_OK) {
-            claw_core_free_response_item(&item);
+        /* A zero/finite timeout still performs this poll before returning,
+         * so a response already in the mail box is never missed. */
+        if (expired) {
+            xSemaphoreGive(core->response_lock);
+            return ESP_ERR_TIMEOUT;
         }
+
+        /* Clear and re-check under the same lock that push uses. A push is
+         * therefore either visible to the scan above or sets the bit after
+         * this clear, which makes the wait below return. */
+        xEventGroupClearBits(core->response_ready, CLAW_CORE_RESPONSE_READY_BIT);
+        xSemaphoreGive(core->response_lock);
+
+        elapsed = xTaskGetTickCount() - start_ticks;
+        if (!infinite) {
+            if (elapsed >= timeout_ticks) {
+                /* Deadline crossed while scanning: one final zero-wait poll. */
+                continue;
+            }
+            wait_ticks = timeout_ticks - elapsed;
+        } else {
+            wait_ticks = portMAX_DELAY;
+        }
+
+        /* Every receiver waits on the same "response available" bit, so all
+         * of them re-scan by request id; unrelated entries stay in the store. */
+        (void)xEventGroupWaitBits(core->response_ready,
+                                  CLAW_CORE_RESPONSE_READY_BIT,
+                                  pdTRUE, pdFALSE, wait_ticks);
     }
 }
 
