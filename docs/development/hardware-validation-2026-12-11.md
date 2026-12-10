@@ -17,6 +17,7 @@ entry valid.
   `identity.md 7e1cf620…f990`, `soul.md ff897c18…3fdf`,
   `user.md 43518ec4…2ccd`, `memory_records.jsonl 466a8cf6…0c51`,
   `memory_index.json be5d3f18…a06a`.
+- Device UI route smoke: authenticated headless Edge loaded 13 routes (status, basic, llm, im, memory, skills, webim, automations, files, webreq, system, capabilities, skillcatalog) in both EN and RU with the app shell and correct hash; no route fell back to login. Responsive 320/768/1280/1920 matrix not re-run on device.
 - Config preserved after both OTA boots (`led_indicator=1,off…`, `memory_mode=smart`,
   `auto_compaction=true`, `context_target_tokens=16384`, `recent_messages=12`).
 - GPIO38/RMT indicator: setting `1,manual,10,ff0000,…` made status `supported=true, owned=true, result=ok, rgb=0x1A0000` (10% brightness), proving the driver acquired GPIO38 and refreshed; restoring `1,off,…` returned `owned=false, result=off` and released the driver.
