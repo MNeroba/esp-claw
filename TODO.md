@@ -129,8 +129,8 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | PERF-02 | PARTIAL | P2 | Учитывать реальный объём сериализации и одновременно живые allocations | All backends, escaped keys/depth, Vision, multiple tool rounds, OOM; измерить реальные peak heap/PSRAM и largest block, сохранить limits. | CORE-03; LLM-01; VAL-01 | H+B+D |
 | RGB-03 | PARTIAL | P1 | Безопасная boot fallback необязательного RGB setting | Invalid/missing NVS field/read failure не блокирует boot; предыдущие settings сохраняются. | SEC-02/03; RGB-01/02 | H+I+D |
-| RGB-01 | TODO | P2 | Восстановление драйвера при persistent RMT refresh error | Injected driver errors и recovery на GPIO38; сохраняется корректное владение и bounded retry. | RGB-02; HW-01 | H+I+D |
-| RGB-02 | TODO | P2 | Корректное освобождение driver/lease при cleanup error | Fault injection driver/registry release; ownership сохраняется до подтверждённого cleanup; Lua/OFF переходы на плате. | RGB-01; HW-01 | H+I+D |
+| RGB-01 | PARTIAL | P2 | Восстановление драйвера при persistent RMT refresh error | Injected driver errors и recovery на GPIO38; сохраняется корректное владение и bounded retry. | RGB-02; HW-01 | H+I+D |
+| RGB-02 | PARTIAL | P2 | Корректное освобождение driver/lease при cleanup error | Fault injection driver/registry release; ownership сохраняется до подтверждённого cleanup; Lua/OFF переходы на плате. | RGB-01; HW-01 | H+I+D |
 
 ## 8. Future Features
 

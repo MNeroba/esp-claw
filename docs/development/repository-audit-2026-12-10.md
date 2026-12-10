@@ -1227,3 +1227,12 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - MEM-01/PARTIAL: 512 KiB checkpoint window, complete-turn rebase and explicit BOUNDED result; measured read bounds and legacy compatibility. Oversized single turn, unsupported in-place prefix rewrite and device latency remain.
 - PERF-02/PARTIAL: conservative serialized-size estimate includes member names, escaping and depth; base64 multiplication bounded. Host serialized-byte tests PASS; actual heap peak/transport admission remains unmeasured.
 - CORE-04 teardown/PARTIAL: active response waiters are tracked and must drain before free; destroy retains state on timeout. Race regression remains.
+
+### Round 7 implementation slices
+
+- AUTO-03/PARTIAL: immutable deny-by-default exact-ID policy for autonomous runs; full explicit-tool validation, identity/definition/group fail-closed, historical read-only defaults, trusted caller preservation. Lua bridge denies automation-control/file mutation; transitive provenance remains a documented redesign. Host 42+13+77+21 cases PASS; syntax checks pass.
+- RGB-01/PARTIAL: persistent indicator refresh failure moves through bounded delete/recreate; OFF is reported only after proven black; unavailable retains the lease. Host fault-injection PASS.
+- RGB-02/PARTIAL: failed Lua finalizer handles/leases are adopted into a bounded orphan table and retried at `new()`/script exit; reacquisition blocked until release. Host Lua/registry suite PASS.
+- UI-04/PARTIAL: timeout/network/5xx mutations do one bounded authoritative readback and never replay; config/session/automation/file flows return applied/not-applied/unknown with RU/EN messages. 21 host cases PASS; upload/create/update/draft/send flows remain.
+- UI-01: final gzip regenerated (227,730 B), 127+129 checks PASS; firmware build embeds it.
+- STO-03 extra: Lua storage absolute mutation guard added; relative paths, Telegram and durable identity remain open.

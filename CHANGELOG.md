@@ -2,6 +2,23 @@
 
 ## 2026-12-10
 
+### Autonomous capability policy, indicator recovery and mutation readback
+
+* Enforce a deny-by-default exact-ID capability policy for autonomous runs;
+  validate every explicit tool entry, group, definition and identity, fail
+  closed on load/parse errors, and preserve trusted callers.
+* Deny automation-control and file-mutation capabilities in the Lua bridge and
+  document the remaining delegated-provenance gap.
+* Add bounded RGB driver recovery (delete/recreate attempts, proven OFF) and a
+  fixed orphan table for failed Lua LED finalizers; retain leases until cleanup
+  is confirmed.
+* Reconcile ambiguous UI mutations with one bounded authoritative readback,
+  never replaying; cover config/session/automation/file flows with localized
+  results.
+* Final UI gzip 227,730 B; 127+129 browser checks pass. Firmware builds.
+  Hardware GPIO38/Telegram, transitive Lua provenance, remaining UI flows and
+  device gates remain open.
+
 ### Attachment pins, delivery outcomes and bounded checkpoints
 
 * Add a bounded SHA-256 attachment pin registry. Web Chat images are pinned
