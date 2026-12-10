@@ -31,6 +31,31 @@ static void free_context_provider_storage(claw_core_state_t *core)
     core->context_provider_capacity = 0;
 }
 
+static void claw_core_free_pending_responses(claw_core_state_t *core)
+{
+    claw_core_pending_response_t *node = core ? core->pending_head : NULL;
+
+    if (!core) return;
+    while (node) {
+        claw_core_pending_response_t *next = node->next;
+        claw_core_free_response_item(&node->item);
+        free(node);
+        node = next;
+    }
+    core->pending_head = NULL;
+    core->pending_tail = NULL;
+}
+
+static void claw_core_drain_response_queue(claw_core_state_t *core)
+{
+    claw_core_response_item_t item;
+
+    if (!core || !core->response_queue) return;
+    while (xQueueReceive(core->response_queue, &item, 0) == pdTRUE) {
+        claw_core_free_response_item(&item);
+    }
+}
+
 static void claw_core_free_runtime(claw_core_state_t *core)
 {
     if (!core) {
@@ -45,15 +70,19 @@ static void claw_core_free_runtime(claw_core_state_t *core)
         vSemaphoreDelete(core->llm_lock);
     }
     if (core->request_queue) {
-        claw_core_request_item_t *item = calloc(1, sizeof(*item));
-        if (item) {
-            while (xQueueReceive(core->request_queue, item, 0) == pdTRUE) claw_core_free_request_item(item);
-            free(item);
+        /* Drain without depending on a heap allocation during teardown. */
+        claw_core_request_item_t item;
+        while (xQueueReceive(core->request_queue, &item, 0) == pdTRUE) {
+            claw_core_free_request_item(&item);
         }
         vQueueDelete(core->request_queue);
+        core->request_queue = NULL;
     }
+    claw_core_drain_response_queue(core);
+    claw_core_free_pending_responses(core);
     if (core->response_queue) {
         vQueueDelete(core->response_queue);
+        core->response_queue = NULL;
     }
     if (core->response_lock) {
         vSemaphoreDelete(core->response_lock);
