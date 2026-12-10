@@ -32,6 +32,11 @@ static const char *TAG = "claw_memory";
 #define CLAW_MEMORY_ASYNC_EXTRACT_PRIORITY 2
 #define CLAW_MEMORY_ASYNC_EXTRACT_SWEEP_TICKS pdMS_TO_TICKS(60000)
 
+/* One incremental summary request: raw delta admitted by the checkpoint
+ * selector and the serialized JSON ceiling checked after loading it. */
+#define CLAW_MEMORY_SUMMARY_DELTA_BYTES (24U * 1024U)
+#define CLAW_MEMORY_SUMMARY_DELTA_JSON_MAX (28U * 1024U)
+
 typedef struct claw_memory_pending_summary {
     char *session_id;
     char *summary_list;
@@ -2947,6 +2952,7 @@ static esp_err_t session_summary_run(const char *session_id, size_t keep,
     cJSON *messages = NULL;
     claw_memory_session_index_t index = {0};
     claw_llm_response_t response = {0};
+    claw_checkpoint_plan_t plan = {0};
     unsigned char hash[32], rechecked[32];
     size_t cut = 0;
     uint32_t revision = 0;
@@ -2977,15 +2983,50 @@ static esp_err_t session_summary_run(const char *session_id, size_t keep,
     if (automatic && bytes < cap * 3U / 4U) { err = ESP_ERR_INVALID_STATE; goto cleanup; }
     if (!keep) keep = 1;
     if (keep > 48) keep = 48;
-    cut = claw_checkpoint_select(index.entries, index.count, prior->covered, keep, 24U * 1024U);
-    if (cut <= prior->covered) { err = ESP_ERR_INVALID_STATE; goto cleanup; }
-    if (!claw_checkpoint_hash(file, index.entries, cut, hash)) { err = ESP_FAIL; goto cleanup; }
+    /* Never let one request extend the verified raw window beyond its
+     * ceiling. At the ceiling the plan rebases the window to a recent
+     * complete-turn boundary instead of failing forever; the cumulative
+     * summary text is preserved and raw history is never deleted. */
+    claw_checkpoint_plan(index.entries, index.count, prior->base, prior->covered,
+                         keep, CLAW_MEMORY_SUMMARY_DELTA_BYTES,
+                         CLAW_CHECKPOINT_MAX_WINDOW_BYTES, &plan);
+    if (plan.status == CLAW_CHECKPOINT_PLAN_NONE) {
+        err = ESP_ERR_INVALID_STATE;
+        goto cleanup;
+    }
+    if (plan.status != CLAW_CHECKPOINT_PLAN_ADVANCE &&
+            plan.status != CLAW_CHECKPOINT_PLAN_REBASE) {
+        /* Explicit bounded status: a complete turn exists but cannot be
+         * represented in one request. Nothing is written or deleted. */
+        ESP_LOGW(TAG,
+                 "Session summary cannot advance for %s: status=%d base=%u "
+                 "covered=%u window=%u delta=%u",
+                 session_id, (int)plan.status, (unsigned)plan.base,
+                 (unsigned)plan.covered, (unsigned)plan.window_bytes,
+                 (unsigned)plan.delta_bytes);
+        err = plan.status == CLAW_CHECKPOINT_PLAN_BOUNDED ?
+              ESP_ERR_INVALID_SIZE : ESP_ERR_INVALID_STATE;
+        goto cleanup;
+    }
+    if (plan.status == CLAW_CHECKPOINT_PLAN_REBASE) {
+        ESP_LOGW(TAG,
+                 "Session summary verification window rebased for %s: "
+                 "base=%u covered=%u window=%u",
+                 session_id, (unsigned)plan.base, (unsigned)plan.covered,
+                 (unsigned)plan.window_bytes);
+    }
+    cut = plan.covered;
+    if (!claw_checkpoint_hash_range(file, index.entries, plan.base, cut, hash)) {
+        err = ESP_FAIL; goto cleanup;
+    }
     claw_memory_session_index_t range = {
         .entries = index.entries + prior->covered, .count = cut - prior->covered,
     };
     err = session_history_load_indexed_json(file, &range, &delta);
     if (err != ESP_OK) goto cleanup;
-    if (!delta || strlen(delta) > 28U * 1024U) { err = ESP_ERR_INVALID_SIZE; goto cleanup; }
+    if (!delta || strlen(delta) > CLAW_MEMORY_SUMMARY_DELTA_JSON_MAX) {
+        err = ESP_ERR_INVALID_SIZE; goto cleanup;
+    }
     fclose(file); file = NULL;
     session_history_index_free(&index);
     claw_memory_session_pair_free(&pair);
@@ -3038,11 +3079,16 @@ static esp_err_t session_summary_run(const char *session_id, size_t keep,
     file = fopen(pair.data_path, "rb");
     if (!file) { err = ESP_FAIL; goto cleanup; }
     int loaded = claw_checkpoint_load(data_path, file, index.entries, index.count, current);
-    if (loaded < 0 || current->revision != prior->revision || current->covered != prior->covered ||
+    if (loaded < 0 || current->revision != prior->revision ||
+        current->base != prior->base || current->covered != prior->covered ||
         memcmp(current->hash, prior->hash, sizeof(hash)) || strcmp(current->text, prior->text) ||
-        !claw_checkpoint_hash(file, index.entries, cut, rechecked) || memcmp(hash, rechecked, sizeof(hash)) ||
-        s_auxiliary_abort) { err = ESP_ERR_INVALID_STATE; goto cleanup; }
-    if (!claw_checkpoint_save(data_path, current, cut, hash, response.text)) { err = ESP_FAIL; goto cleanup; }
+        !claw_checkpoint_hash_range(file, index.entries, plan.base, cut, rechecked) ||
+        memcmp(hash, rechecked, sizeof(hash)) || s_auxiliary_abort) {
+        err = ESP_ERR_INVALID_STATE; goto cleanup;
+    }
+    if (!claw_checkpoint_save(data_path, current, plan.base, cut, hash, response.text)) {
+        err = ESP_FAIL; goto cleanup;
+    }
     ++s_summary_revision;
     if (out_skipped) *out_skipped = cut;
     if (out_summary && summary_size) strlcpy(out_summary, response.text, summary_size);
