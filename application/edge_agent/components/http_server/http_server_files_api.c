@@ -149,7 +149,21 @@ static esp_err_t files_list_handler_impl(httpd_req_t *req)
     size_t invalid_count = 0;
     size_t inaccessible_count = 0;
     struct dirent *entry = NULL;
-    while ((entry = readdir(dir)) != NULL) {
+    for (;;) {
+        errno = 0;
+        entry = readdir(dir);
+        if (!entry) {
+            if (errno != 0) {
+                ESP_LOGW(TAG, "Directory enumeration failed for %s: %s",
+                         relative_path, strerror(errno));
+                closedir(dir);
+                cJSON_Delete(root);
+                cJSON_Delete(entries);
+                return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                           "Directory enumeration failed");
+            }
+            break;
+        }
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
         bool lossy = false;
         if (!file_name_is_valid(entry->d_name, &lossy)) {
@@ -174,7 +188,13 @@ static esp_err_t files_list_handler_impl(httpd_req_t *req)
         if (total <= offset || page_count >= limit) continue;
 
         cJSON *item = cJSON_CreateObject();
-        if (!item) continue;
+        if (!item) {
+            closedir(dir);
+            cJSON_Delete(root);
+            cJSON_Delete(entries);
+            httpd_resp_send_500(req);
+            return ESP_ERR_NO_MEM;
+        }
         http_server_json_add_string(item, "name", entry->d_name);
         http_server_json_add_string(item, "path", child_relative);
         cJSON_AddBoolToObject(item, "is_dir", S_ISDIR(st.st_mode));
@@ -184,7 +204,13 @@ static esp_err_t files_list_handler_impl(httpd_req_t *req)
         cJSON_AddItemToArray(entries, item);
         page_count++;
     }
-    closedir(dir);
+    if (closedir(dir) != 0) {
+        ESP_LOGW(TAG, "Directory close failed for %s: %s", relative_path, strerror(errno));
+        cJSON_Delete(root);
+        cJSON_Delete(entries);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "Directory close failed");
+    }
     if (invalid_count || inaccessible_count) {
         ESP_LOGW(TAG, "%u invalid filename(s), %u inaccessible entry/entries in %s",
                  (unsigned)invalid_count, (unsigned)inaccessible_count, relative_path);
