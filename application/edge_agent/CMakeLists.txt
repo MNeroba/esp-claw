@@ -6,6 +6,12 @@ include("${CMAKE_SOURCE_DIR}/tools/cmake/flash_partition_defaults.cmake")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(edge_agent VERSION 0.1.0)
 
+# The effective ESP-IDF configuration must still select the partition file
+# derived from the board flash size. The generated partition-table binary is
+# checked again by an ALL target after it is built.
+edge_agent_verify_partition_defaults()
+edge_agent_add_partition_binary_check()
+
 set(EDGE_AGENT_FATFS_IMAGE_ROOT "${CMAKE_SOURCE_DIR}/fatfs_image")
 set(EDGE_AGENT_FATFS_SOURCE_ROOT "${EDGE_AGENT_FATFS_IMAGE_ROOT}/storage")
 set(EDGE_AGENT_FATFS_BUILD_ROOT "${CMAKE_BINARY_DIR}/fatfs_image")

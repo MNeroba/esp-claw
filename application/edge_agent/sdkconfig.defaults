@@ -3,7 +3,9 @@
 #
 CONFIG_FREERTOS_HZ=1000
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_8MB.csv"
+# The custom partition filename is selected from the board flash size by
+# tools/cmake/flash_partition_defaults.cmake. Do not hardcode a flash-size
+# specific partitions_<size>MB.csv here.
 CONFIG_PARTITION_TABLE_OFFSET=0x9000
 CONFIG_HTTPD_WS_SUPPORT=y
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
