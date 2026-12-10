@@ -2729,10 +2729,17 @@ static esp_err_t session_history_append_records(
     }
 
     for (i = 0; i < record_count; i++) {
+        /* The index entry is packed: never take the address of its uint32_t
+         * members, which would produce an unaligned store. */
+        uint32_t record_offset = 0;
+        uint32_t record_length = 0;
+
         err = claw_memory_write_session_raw_record(data_file,
                                                    records[i].json,
-                                                   &entries[i].offset,
-                                                   &entries[i].length);
+                                                   &record_offset,
+                                                   &record_length);
+        entries[i].offset = record_offset;
+        entries[i].length = record_length;
         if (err != ESP_OK) {
             ESP_LOGE(TAG,
                      "write session history record %u failed: %s",
