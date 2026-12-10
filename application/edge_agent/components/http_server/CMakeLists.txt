@@ -40,6 +40,7 @@ set(http_server_requires
     cap_im_platform
     app_claw
     claw_core
+    claw_utils
     claw_skill
     claw_cap
     esp_hw_support

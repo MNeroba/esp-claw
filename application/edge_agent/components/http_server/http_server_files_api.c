@@ -7,6 +7,7 @@
 
 #include "llm/claw_llm_reservation.h"
 #include "claw_web_image_path.h"
+#include "claw_utils_file.h"
 #include "llm/media/claw_media_pipeline.h"
 
 #include <dirent.h>
@@ -386,10 +387,7 @@ static esp_err_t files_upload_handler(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Parent directory not found");
     }
 
-    /* Reserve the upload buffer before opening a destination with "wb":
-     * an allocation failure must never truncate or unlink an existing file.
-     * This is not a transactional replacement; transport/I/O errors after
-     * opening still need the separate restore/staging protocol. */
+    /* Reserve the bounded receive buffer before creating the stage. */
     char *scratch = NULL;
     if (req->content_len > 0) {
         scratch = http_server_alloc_scratch_buffer();
@@ -400,11 +398,12 @@ static esp_err_t files_upload_handler(httpd_req_t *req)
         }
     }
 
-    FILE *file = fopen(full_path, "wb");
-    if (!file) {
-        ESP_LOGE(TAG, "Failed to create %s: errno=%d", full_path, errno);
+    claw_utils_file_txn_t txn = NULL;
+    esp_err_t err = claw_utils_file_txn_begin(full_path, &txn);
+    if (err != ESP_OK) {
         free(scratch);
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to create file");
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                  "Cannot stage upload; check destination and recovery files");
     }
 
     ESP_LOGI(TAG, "Uploading %zu bytes to %s", req->content_len, full_path);
@@ -412,29 +411,28 @@ static esp_err_t files_upload_handler(httpd_req_t *req)
     while (remaining > 0) {
         size_t chunk = remaining > HTTP_SERVER_SCRATCH_SIZE ? HTTP_SERVER_SCRATCH_SIZE : remaining;
         int received = httpd_req_recv(req, scratch, chunk);
-        if (received <= 0) {
+        if (received <= 0 || (size_t)received > chunk) {
             ESP_LOGE(TAG, "Receive failed for %s: error=%d", full_path, received);
-            free(scratch);
-            fclose(file);
-            unlink(full_path);
-            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Upload failed");
+            err = ESP_FAIL;
+            break;
         }
-        size_t written = fwrite(scratch, 1, received, file);
-        if (written != (size_t)received) {
-            ESP_LOGE(TAG, "Write failed for %s: written=%u expected=%d errno=%d", full_path, (unsigned)written, received, errno);
-            free(scratch);
-            fclose(file);
-            unlink(full_path);
-            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Upload failed");
+        err = claw_utils_file_txn_write(txn, scratch, (size_t)received);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Stage write failed for %s", full_path);
+            break;
         }
         remaining -= (size_t)received;
     }
 
     free(scratch);
-    if (fclose(file) != 0) {
-        ESP_LOGE(TAG, "Failed to close %s: errno=%d", full_path, errno);
-        unlink(full_path);
+    if (err != ESP_OK) {
+        claw_utils_file_txn_abort(txn);
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Upload failed");
+    }
+    err = claw_utils_file_txn_commit(txn);
+    if (err != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                  "Upload publication failed; check destination and recovery files before retrying");
     }
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store, max-age=0");
