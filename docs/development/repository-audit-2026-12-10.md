@@ -1,7 +1,7 @@
 # Repository audit — 2026-12-10
 
 Baseline: `bd4e222264ee62a60e0f9d4d9a839b7e0f8c20f9` (ESP32-S3 N16R8).
-Status: incremental audit, not a release sign-off. Reviewed Memory 2.2 checkpoint mechanics, Agent Core request/response and retry paths, Storage Lifecycle entry points, and Backup & Restore. Remaining subsystem reviews and TODO reconciliation are pending.
+Status: incremental audit, not a release sign-off. Reviewed Memory 2.2 checkpoint mechanics, Agent Core request/response and retry paths, Storage Lifecycle entry points, Backup & Restore, and Automation Integration. Remaining subsystem reviews and TODO reconciliation are pending.
 
 ## Memory 2.2 — IMPLEMENTED / PARTIAL validation
 
@@ -245,8 +245,93 @@ Direct git checkout was blocked by DNS resolution in the audit container. The fo
 
 `python3 -m unittest discover -s tools/tests -p 'test_data_*.py' -v`: **33/33 PASS** (17 backup + 16 restore; Python 3.13.5, 7.554 s). Also executed the four focused TAR reproductions above and the independent double-read/capacity fixtures. These fixtures demonstrate limitations; they do not constitute a complete browser/firmware regression. No full pnpm/ESP-IDF build, documentation build, board flash, live restore or power-failure simulation was performed. No production code was changed.
 
+## Automation Integration — IMPLEMENTED / PARTIAL validation
+
+Reviewed Automation Manager CRUD, draft creation/claim/confirmation, persistent definition and execution store, scheduler bridge, asynchronous Event Router, Lua capability dispatch, Telegram/Web draft UI, delivery/baseline handling and skill registration. Existing queue reservation, owner comparison, random draft IDs, exclusive claims, revision checks and bounded history are valuable safeguards. They do not prove end-to-end durability or authorization. No live schedules or user Skills were changed.
+
+### AUTO-01 — scheduler acknowledges publication, not accepted execution
+
+P1, severity 8/10; confirmed asynchronous acknowledgement gap and volatile accepted queue.
+
+Source: `components/claw_capabilities/cap_scheduler/src/cap_scheduler.c:419–552`; `components/claw_modules/claw_event_router/src/claw_event_router.c:2498–2554, 2557–2582, 2824–2845`; `components/claw_capabilities/cap_scheduler/src/claw_automation_cap.c:323–342`; `claw_automation.c:261–291, 1587–1678, 994–1063, 2343–2437`.
+
+Scheduler increments run_count and marks a once entry COMPLETED after the event router accepts a cloned event into its RAM queue. This occurs before the router invokes automation_dispatch. Manager queue reservation can subsequently fail (capacity eight or same automation already queued/running); the router logs action errors and releases the event, without returning a durable acceptance outcome to Scheduler. A one-shot reminder can therefore be counted as fired and never executed. Accepted Run Now and scheduled jobs are also held only in RAM until the worker pops them. The initial running-record write is ignored on failure, so reboot recovery cannot report every accepted/interrupted occurrence. Misfire processing can store its seen marker after volatile enqueue but before durable execution acceptance. Existing active-run drain and duplicate reservation are useful but do not close this boundary.
+
+Acceptance: saturate the manager queue, schedule a once reminder, inject router/dispatch errors and reboot at each handoff boundary. Every accepted occurrence must have a durable identity and observable terminal/uncertain state, not a silently lost success. Persist or explicitly reject acceptance before advancing the schedule; use the stable schedule ID plus planned occurrence time rather than transient queue order. Verify max_runs semantics, misfire skip/run_once, manual run and duplicate event handling. Do not automatically replay uncertain side effects (CORE-02/03). Depend on recoverable publication (STO-01) and storage budget policy. Bound the acceptance journal and reuse existing workers; measure flash writes and RAM/PSRAM peaks.
+
+### AUTO-02 — definition and scheduler state can diverge after successful API actions
+
+P1, severity 7/10; confirmed ignored errors and incomplete reconciliation coverage.
+
+Source: `components/claw_capabilities/cap_scheduler/src/claw_automation.c:1385–1580, 2172–2322`; `claw_automation_schedule.c:289–321`; `cap_scheduler.c:934–1015, 1049–1102`.
+
+Create/update use transaction journals; enable, pause and resume persist the definition/instruction without opening such a journal and discard scheduler operation errors. Sync itself ignores the result of the final pause/resume. The dirty flag triggers reconciliation of existing transaction files, not a complete scan of all definitions and scheduler entries, so marking it does not ensure repair of these unjournaled changes. Delete also discards scheduler-remove errors. Reproduce by forcing scheduler runtime-state save failure during resume: the manager can report success and persist enabled/unpaused while the scheduler stays paused. A failed remove can retain an orphan scheduler entry. Scheduled dispatch checks the current definition's enabled/paused state, which mitigates some unintended executions but does not restore missing runs or scheduler consistency.
+
+Acceptance: inject errors at definition, instruction, schedule definition and runtime-state writes for create/update/enable/disable/pause/resume/delete. Verify an API success corresponds to consistent durable state, or an explicit recoverable pending transaction. Reconcile missing/orphan/mismatched managed entries at startup, preserve run/missed counters and keep legacy entries untouched. Compare paused runtime status as well as definitions. Include revision conflicts and interrupted rollback. Depends on STO-01 and AUTO-01. Prefer bounded journals and targeted reconciliation over a new permanent task; resource and timing impact unmeasured.
+
+### AUTO-03 — automation authorization is not consistently enforced across capabilities and Lua
+
+P1, severity 9/10; confirmed authorization gaps in the reviewed call paths. Actual exposure depends on enabled groups/modules and caller permissions; not an assertion of unauthenticated device access.
+
+Source: `components/claw_capabilities/cap_scheduler/src/claw_automation.c:35–129`; `claw_automation_store.c:524–546`; `claw_automation_schedule.c:149–286`; `components/claw_capabilities/cap_files/src/cap_files.c:821–883`; `claw_automation_cap.c:479–577`; `components/claw_capabilities/cap_lua/src/cap_lua.c:258–322, 702–736`; `components/lua_modules/lua_module_call_capability/src/lua_module_capability.c:249–335`; `components/claw_modules/claw_cap/src/claw_cap.c:627–662, 1860–1912`.
+
+The automation authorizer discards group_id and hard-denies string prefixes on descriptor IDs. The actual file capability IDs include write_file, delete_file, copy_file and move_file rather than files_*. Thus, when otherwise exposed to the agent, an explicit per-task tool list can admit these destructive file capabilities despite the documented hard denial of file operations. Other effectful IDs require systematic classification, not a prefix guess. The explicit list is exclusive, but the definition parser does not validate it against an immutable safe-tool policy. If loading the current automation definition fails, the authorizer falls back to default safe tools instead of denying the unidentified run.
+
+Direct automation_create/confirm are correctly marked non-LLM-callable. However, the Lua script capability discards the original call context, and the Lua capability bridge constructs a SYSTEM caller with script-provided context fields. The generic dispatcher enforces the LLM authorizer/visibility/flags only for agent callers. This means the confirmation and direct tool gates are not transitive across an agent-launched Lua script when that bridge is available. The retained legacy scheduler controls also remain LLM-callable under their own group rules; the new skill's ordinary-user confirmation workflow is a prompt convention rather than an enforced boundary. Do not remove explicit owner/admin low-level administration or trusted system scripts indiscriminately.
+
+Acceptance: audit all registered capability IDs, groups and actual side effects; use deny-by-default typed policy for autonomous execution with explicit approved safe exceptions. Fail closed if automation identity/policy cannot be loaded. Preserve trusted caller provenance and authorization through Lua, event routing and any delegated execution rather than accepting script-supplied SYSTEM authority. Test direct and delegated confirmation/creation, allowed read-only calls, denied file mutations, group visibility, caller-controlled context, and legacy administration with explicit approval. Use disposable fixtures, not real user schedules/files. This supplies a concrete conditional path to the side-effect replay risk in CORE-02. Coordinate with Security and MCP audits. No additional permanent worker; code/data footprint and performance impact unmeasured.
+
+### AUTO-04 — use-after-free when returning a successful capability update
+
+P1, severity 7/10; independently reproduced with ASan.
+
+Source: `components/claw_capabilities/cap_scheduler/src/claw_automation_cap.c:133–172` (especially 145, 165, 170).
+
+execute_update obtains id from the parsed cJSON root, passes it to the update operation, deletes root, then interpolates the freed string into a successful response. This may produce malformed output, an invalid memory read or a crash after a successful durable update. This is separate from the previously fixed draft-instruction lifetime issue. The capability is not directly LLM-callable; non-agent/trusted capability paths remain relevant. The Web update handler is a separate implementation and is not implicated by this finding.
+
+Independent reproduction: exact function excerpt at baseline, 1413 ASCII bytes including trailing newline, FNV-1a 1726035812; source blob 6d345d72dd77d85a9d1de186bac26017feb950ec. Compiled a host harness with the installed real libcjson.so.1 and stubbed only definition parsing/update and ESP-IDF error helpers; `cc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer`, `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1`. Successful mocked update of a valid ID exited 1 with AddressSanitizer heap-use-after-free at snprintf, with allocation and free in cJSON. No board or persistent files were touched.
+
+Acceptance: keep root alive until all uses of borrowed strings finish or copy/validate a bounded identifier before release. Verify success/error response JSON with ASan/UBSan, including maximum valid ID and output buffer bounds. Audit adjacent borrowed cJSON pointers. Independent, minimal fix; negligible expected RAM and flash change but not measured.
+
+### AUTO-05 — notification delivery retries and recovery lack an uncertain-outcome contract
+
+P1, severity 7/10; confirmed blind retry at the Automation Manager boundary and incomplete delivery recovery. Duplicate or missing notifications depend on transport outcome.
+
+Source: `components/claw_capabilities/cap_scheduler/src/claw_automation.c:425–472, 474–545, 930–991`; `claw_automation_store.c:1743–1799`; `components/common/app_claw/app_claw.c:917–928`; `components/claw_capabilities/cap_im_platform/src/cap_im_tg_http.c:126–150, 230–238, 299–363`.
+
+Manager writes execution result with delivery=pending before sending, suppressing delivery when result persistence fails. This is useful. But deliver_result calls the delivery callback again after any error; a transport failure after Telegram accepts the first send may duplicate the notification. This outer retry reintroduces ambiguous replay even though the lower-level Telegram API client limits its own retry to explicit short 429 rejection. A crash or final save error between successful send and status publication leaves pending; boot mark_interrupted handles running/queued execution states, not terminal executions with pending delivery. In addition, the comparison baseline advances after successful execution even when notification delivery fails, so a subsequent unchanged on_change result may suppress the missed alert. Define whether this behavior is desired separately for observed state and delivered state.
+
+Acceptance: inject explicit rejection, ambiguous send failure, successful send followed by persistence failure and restart with pending delivery. Expose confirmed delivered, not sent, failed and unknown outcomes; do not blindly resend unknown deliveries. Keep execution success independent of delivery success and make missed change alerts visible without replaying the agent. Verify cancel/skip notification policy and stored Web delivery. Use bounded outcome metadata/explicit user retry rather than unbounded history. Depends on CORE-02/03 and STO-01; measure write amplification and delivery latency.
+
+### AUTO-06 — Telegram confirmation preview can omit material task details
+
+P2, severity 6/10; confirmed preview truncation, not a claim that Web Chat loses the full draft.
+
+Source: `components/claw_capabilities/cap_scheduler/src/claw_automation.c:1750–1805, 1807–1886, 1913–1925`; `claw_automation_cap.c:378–399`; `components/claw_capabilities/cap_im_platform/src/cap_im_tg_cmd_automation.c:20–60, 92–95`; `include/claw_automation.h:33`; `application/edge_agent/components/http_server/frontend_source/src/components/automations/AutomationDraftCards.tsx:134–199`.
+
+The draft may store up to 16 KiB of instruction, but the capability supplies a 512-byte summary buffer, and draft_summary emits instruction before delivery/limits/tools (with an additional 600-byte instruction cap). A long instruction can therefore consume the summary and hide the target, limits and tools while Telegram still displays Confirm/Cancel. The Telegram callback also reports cancelled without checking discard_draft's result. Web draft cards render the stored instruction and more structured fields, so do not equate that UI with the truncated Telegram summary.
+
+Acceptance: always show destination, schedule, effective limits and tool permissions before confirmation; make full instruction available through a bounded review workflow, clearly mark truncation and bind approval to the exact normalized draft. Test long UTF-8 content, failed/expired discard and owner mismatch; do not activate on incomplete authorization. A bounded preview with paging is preferable to a permanently larger buffer. Check the exact 16 KiB boundary (confirmation copies into a buffer of that size); ensure the saved and confirmed instruction are identical. RAM/Flash changes not measured.
+
+### Legacy migration and skill priority — pending device-specific work
+
+The bundled `application/edge_agent/fatfs_image/storage/skills/scheduled_task/SKILL.md:20–54` explicitly chooses automation_draft for ordinary tasks, preserves legacy schedules and forbids fallback to raw Scheduler/Router. But `components/common/app_claw/app_claw.c:778–779` registers DATA Skills before SYSTEM, and `components/claw_modules/claw_skill/src/claw_skill.c:954–1004` intentionally resolves duplicate IDs in favor of the earlier writable root. Consequently an existing valid DATA copy of scheduled_task can shadow the new bundled policy. No actual user DATA was inspected, so presence of that old copy is unknown. Preserve general user-Skill overrides; propose an explicit audit/migration for this system policy skill, with checksum/version identification and user approval rather than blanket deletion or overwriting.
+
+Migration proposal (design only):
+1. Read-only inventory of legacy scheduler definitions, runtime counters, event rules and managed automations, preserving IDs, schedules, timezone, max_runs/remaining runs, event parameters, targets, owner and enabled/paused state. Match managed entries by verified definition linkage, not merely event_type or name; the current legacy endpoint filters all automation_run events (http_server_automation_api.c:751–799).
+2. Produce a dry-run plan mapping supported fixed reminders and ordinary agent tasks to managed equivalents; identify ambiguous duplicates and custom router/Lua scripts that cannot be translated without semantic change. Leave unsupported schedules unchanged. Reserve capacity within the actual 32 shared scheduler slots (app_claw.c:986–996).
+3. Require explicit plan approval and a verified DATA backup. Under the scheduler/automation writer barrier, stage disabled replacements, verify definitions and next-fire/runtime semantics, then disable original and activate replacement as one recoverable transition. Keep the original definition and migration journal until verified; rollback must never leave both active or neither without a reported recovery state. Coordinate with AUTO-01/02 and Backup & Restore.
+4. Validate unchanged legacy schedules and test first occurrence, reboot, timezone/DST, cancellation, delivery, deduplication and rollback before any deletion. Report conflicts, unsupported tasks and the exact migration outcome; never replay an uncertain past occurrence.
+
+### Validation and remaining work
+
+- The existing draft host test source and historical reports are not independent integration verification. This stage ran the focused ASan/UBSan update reproducer above, not the complete draft suite or ESP-IDF build.
+- The current docs/development/automations.md has contradictory historical limitations at lines 380 onward versus corrective implementation notes at 310–375. Reconcile in the final TODO/docs pass; misfire run_once has historically failed a board catch-up test, and no new hardware result is asserted.
+- The existing worker/task allocation is retained. Before maintenance integration, prove cooperative worker shutdown (claw_automation.c:2439–2486 currently creates the worker before marking interrupted records and stop deletes it directly), recovery ordering and the full writer inventory.
+- Proposed implementation order: AUTO-04 as a small isolated fix; AUTO-03 policy and caller provenance before claiming confirmation/permissions; AUTO-01/02 durable scheduling and consistent state, in coordination with CORE and Storage; AUTO-05 delivery outcomes; AUTO-06 preview and migration. These are separate implementation tasks, not firmware changes made by this audit.
+
 ## Validation status
 
-Existing test source covers turn boundaries, UTF-8, alternating generations, corrupt and truncated slot fallback, history/index mutation and clear. Prior author reports isolated ASan/UBSan success in session-summary.md; this is historical evidence, not an independent run. For Backup & Restore, the exact four Python blobs passed 33 existing unit tests, and focused TypeScript/TAR and Python fixtures were executed as documented above. Earlier Memory/Core/Storage findings remain static or conditional as stated in those sections. No full native C/C++/ASan/UBSan suite, UI typecheck/build, browser regression, docs build or ESP-IDF build has been executed in this audit. GitHub API source access is available; direct git checkout failed DNS resolution, but selected files could be independently tested on the host. No device was flashed.
+Existing test source covers turn boundaries, UTF-8, alternating generations, corrupt and truncated slot fallback, history/index mutation and clear. Prior author reports isolated ASan/UBSan success in session-summary.md; this is historical evidence, not an independent run. For Backup & Restore, the exact four Python blobs passed 33 existing unit tests, and focused TypeScript/TAR and Python fixtures were executed as documented above. Automation Integration independently reproduced AUTO-04 with an isolated ASan/UBSan host harness; remaining findings are static or conditional as stated. Earlier Memory/Core/Storage findings remain static or conditional. No full native C/C++/ASan/UBSan suite, UI typecheck/build, browser regression, docs build or ESP-IDF build has been executed in this audit. GitHub API source access is available; direct git checkout failed DNS resolution, but selected files could be independently tested on the host. No device was flashed.
 
-Next: Automation Integration, then RGB, MCP, Web UI and security. Complete the remaining writer inventory, backend/concurrency inspection and physical validation. Complete the original TODO status reconciliation and release-blocker assessment only after these reviews. No overall score or repository-wide issue count is assigned yet.
+Next: RGB Status Indicator, then MCP Management, Web UI and security. Complete the remaining writer inventory, backend/concurrency inspection and physical validation. Complete the original TODO status reconciliation and release-blocker assessment only after these reviews. No overall score or repository-wide issue count is assigned yet.
