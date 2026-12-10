@@ -1,7 +1,7 @@
 # Repository audit — 2026-12-10
 
 Baseline: `bd4e222264ee62a60e0f9d4d9a839b7e0f8c20f9` (ESP32-S3 N16R8).
-Status: incremental audit, not a release sign-off. Reviewed Memory 2.2 checkpoint mechanics, Agent Core request/response and retry paths, and Storage Lifecycle entry points. Remaining subsystem reviews and TODO reconciliation are pending.
+Status: incremental audit, not a release sign-off. Reviewed Memory 2.2 checkpoint mechanics, Agent Core request/response and retry paths, Storage Lifecycle entry points, and Backup & Restore. Remaining subsystem reviews and TODO reconciliation are pending.
 
 ## Memory 2.2 — IMPLEMENTED / PARTIAL validation
 
@@ -181,8 +181,72 @@ The ordinary physical history threshold is 150 KiB (claw_memory_internal.h:29), 
 
 STO-01 and STO-02 are proposed release blockers for a data-safety release; STO-03 must precede any automatic TTL/cleanup and STO-04 should use the common replacement primitive. No automatic cleanup should be enabled by this audit. First establish protected DATA mutation and fault-injectable recoverable single-file publication; then history generation recovery; then durable attachment ownership and cleanup; integrate router publication and all writer coordination. Reuse existing tasks. Require host failure-injection tests plus real FATFS/ESP-IDF validation, including disposable data, storage-full and controlled power interruption. The current audit is static; no host, browser, firmware build, flash or power-interruption tests were run. No measured Flash/RAM/PSRAM delta is available.
 
+## Backup & Restore — IMPLEMENTED offline / BLOCKED device restore
+
+Reviewed both Python tools, their 33 existing unit tests, the documented backup/recovery workflow, firmware file listing/download and status contracts, frontend folder TAR export and the N16R8 partition profile. The offline implementation is materially useful and should be retained; it does not claim a live transactional restore.
+
+### Verified existing implementation
+
+- `tools/data_backup.py:43–103, 161–225, 231–350, 369–391`: strict path and collision checks, bounded tree/manifest size, explicit scope, double read with SHA-256, exact expected ZIP members, exclusive output creation and complete verification before local extraction. Archive integrity is not authenticity or application-level consistency.
+- `tools/data_restore.py:36–142, 145–225, 228–250`: explicitly replaces selected top-level entries or all DATA, preserves other entries from a full current backup, reports adds/removals/replacements, binds preparation to the reviewed plan ID, verifies the materialized tree, and creates a completion record outside DATA. Inventory is read-only and authorizes no deletion.
+- `http_server_status_api.c:530–542, 962–1012` exposes the mounted volume's usable total/free bytes, agent phase, queue and completed-run counters; the backup client uses compatible fields. The status snapshot is not a storage-writer fence.
+- Both tools run on the host. No configuration API or NVS backup/restore is included. This is appropriate for the current stage. Credentials, device configuration and any raw Flash disaster-recovery backup must be treated separately.
+- The backup manifest records schema, consistency label, scope and source boot ID, but no firmware or per-subsystem data-format compatibility contract. Whole-root merging is not a reference-integrity validator; `docs/development/data-backup.md` already acknowledges this limitation.
+
+### BKP-01 — Web UI folder export silently produces incomplete or ambiguous archives
+
+P1, severity 8/10; independently reproduced with production TypeScript functions and a mocked file API. This is a defect in the current folder-download feature, not in the host ZIP backup.
+
+Source: `application/edge_agent/components/http_server/frontend_source/src/api/client.ts:6–10, 1069–1158`; `src/pages/FilesPage.tsx:491–529`.
+
+The browser TAR builder silently caps collection at 50 files and three directory levels, omits empty directories, ignores the list response's invalid/inaccessible counts, and treats incomplete traversal as success. The TAR header copies at most 100 UTF-8 bytes of a relative name without long-name support or rejection. Different names may therefore map to one archive member name. The download uses the received byte length instead of comparing it with the collected file size. The page shows success when a Blob is returned.
+
+Independent reproductions on Node.js 22.16.0 and Python 3.13.5 tarfile:
+- 51 accessible files produce a valid TAR with 50 members and reported progress 50/50.
+- A fixture with a shallow file, an empty directory, a deeper file and invalid_count=1 returns success; only the shallow file is present.
+- Two 101-byte names with the same first 100 bytes become two members with identical names.
+- A listed size of 9 and downloaded length of 1 produces a successful one-byte member.
+
+The tested TypeScript excerpt (client.ts:1069–1158) matches the GitHub text fingerprint (3079 characters, FNV-1a 4124307425). The original production functions were executed using Node type stripping, with injected listing/download fixtures; Python parsed the actual generated TARs. No browser/device validation is claimed.
+
+Acceptance: never report complete export when a limit, list failure, invalid entry or size mismatch prevents it. Preserve all supported paths and empty directories, use an appropriate TAR long-name format or fail before download, percent-encode path segments for actual HTTP retrieval, and verify pagination completeness. Add explicit partial-export semantics only if separately requested. Add tests for 51+ files, depth >3, non-ASCII and long colliding names, empty directories, mismatched sizes, damaged entries and interrupted transfer. Do not market the folder TAR as a verified DATA backup. Prefer client-side packaging to avoid extra firmware allocation; measure browser memory for large folders. Firmware RAM/Flash impact of client changes is not measured; embedded bundle size still requires a normal frontend build.
+
+### BKP-02 — directory iterator failure is not distinguishable from successful EOF
+
+P1, severity 7/10; confirmed missing error-handling boundary in the firmware, with device manifestation conditional on actual FATFS/VFS error signaling.
+
+Source: `application/edge_agent/components/http_server/http_server_files_api.c:114–208`; `tools/data_backup.py:174–225, 263–295`.
+
+The listing loop terminates when readdir returns NULL and emits total/has_more from entries observed so far. It does not distinguish an iteration error from clean EOF (nor check closedir). invalid_count/inaccessible_count cover observed invalid paths and stat failures, not an interrupted enumeration. If FATFS/VFS reports a stable premature termination as NULL, every backup pass can receive the same apparently complete but partial listing; ZIP verification then cannot detect files absent from the manifest. The Python client's strict page checks are useful but depend on an honest backend completeness contract. Actual SDK errno behavior and damaged-media reachability remain unverified.
+
+Acceptance: fault-inject directory enumeration failure after valid entries, including root and selected subtree, and verify the backend explicitly reports incomplete/error and the Python backup refuses publication. Check ESP-IDF FATFS VFS return/errno semantics rather than assuming POSIX behavior; fail closed if the interface cannot prove enumeration completeness. Preserve read-only diagnostic access for damaged DATA. No new task required; measure any code/heap delta.
+
+### Existing release gates for live Backup & Restore (not additional counted defects)
+
+**BKP-G1 — Consistent snapshot and Maintenance Mode.** The current tool documents its live-double-read limitation. Executing the exact checked-in backup function with a deterministic fake device whose two files change between reads produced a SHA-256-verified archive (A=0,B=1) even though the only live states were (0,0), (1,0) and (1,1). This demonstrates why a second pass and unchanged agent counters cannot prove a common snapshot. It is not a new regression in the documented host tool. Do not advertise atomic backup or permit live restore without a real writer barrier.
+
+Implement a shared storage coordinator with a defined RUNNING → QUIESCING → MAINTENANCE → RECOVERING → RUNNING transition and explicit failure/locked state. First stop new Web/Telegram/automation/Lua ingress and schedule dispatch, then cooperatively drain existing operations and flush/close handles. Cancellation is not proof that a side effect completed; require terminal acknowledgements. Gate every DATA mutator, including direct libc/Lua io, attachment jobs, session/catalog/Memory, rules, scheduler/automation, skills/apps, startup recovery and diagnostics; extend the Storage Lifecycle inventory before implementation. Preserve read-only access for export and recovery diagnostics. On failure to quiesce, do not start a mutation. No independent permanent background task is required.
+
+**BKP-G2 — Real capacity, staging and recovery.** The selected 16 MiB profile has a raw 3 MiB storage partition (partitions_16MB.csv:5–8; boards/community/esp32_s3_n16r8/sdkconfig.defaults.board:2–9). The usable FATFS volume is smaller. `capacity_estimate` accounts for rounded file clusters, directory entries and long-name overhead for the *final tree*, not the peak additional storage while retaining current data and rollback material; this is correctly documented as an offline estimate. The real allocation unit and root-directory constraints must be read from target geometry, not assumed from the 4096-byte default. A host calculation using the actual function gives 2,101,248 bytes for a single 2 MiB file and root allocation with 3,145,728 bytes nominal capacity at 4096-byte clusters: the final tree fits the estimate, but a second complete copy does not. This is an illustration, not a measured board capacity.
+
+Preflight both the final tree and the maximum simultaneous allocations for verified staging, old generations/rollback, directory growth and recovery metadata. Establish a protected transaction record outside the replaced roots and validate its boot recovery semantics on the actual FATFS/ESP-IDF profile. Publish only verified files/generations; preserve the rollback source until commit and verification. If sufficient space cannot be proven, refuse an on-device transactional restore. An explicitly approved offline recovery procedure using an externally verified backup may be designed separately; do not silently format, erase, alter partitions or reset NVS. A raw Flash partition size or final-tree estimate is not permission to overwrite live DATA.
+
+**BKP-G3 — Application compatibility and reload.** Extend the manifest with versioned firmware/data schemas and required capabilities, validate dependency groups (session catalog/log/index/checkpoints, referenced attachments, Memory, scheduler/router/automations, skills/apps), and plan migrations explicitly. Verify the current target generation and backup/plan identity again under the writer barrier immediately before commit. Bind the preview to the target, scope, source manifest and actual space requirement. On recovery or successful publication, reopen/reload the runtime components or perform a controlled restart with a recovery marker before normal writers start. Do not import NVS, bot tokens or provider credentials implicitly; preserve independent user authorization and provisioning for a different board.
+
+Recommended order: fix STO-01/STO-02 and establish STO-03 cross-subsystem ownership/mutation coordination; address BKP-02 enumeration completeness and BKP-01 archive export; then implement and test the maintenance protocol, compatibility and capacity-aware device restore. Reuse the host archive/plan format rather than duplicate it blindly in firmware. Measure Flash, internal RAM, PSRAM, peak allocation, write amplification and recovery latency on N16R8. Archive generation should be streamed/bounded where practical; do not hold the entire DATA volume in device RAM.
+
+### Independent validation — 2026-12-10
+
+Direct git checkout was blocked by DNS resolution in the audit container. The four exact Python blobs were reconstructed locally from authenticated GitHub source responses and verified with git hash-object before execution:
+- tools/data_backup.py: 639bacf8ea99b0823cddb69ca13207e7c22a2e8a
+- tools/data_restore.py: 6415c210395153da6c5fb605f95ac51a664150ca
+- tools/tests/test_data_backup.py: 811a79fbd225767366061000b95f5847698facfc
+- tools/tests/test_data_restore.py: 005fca33998f77597ee52f4b3a3484ad75f78ae1
+
+`python3 -m unittest discover -s tools/tests -p 'test_data_*.py' -v`: **33/33 PASS** (17 backup + 16 restore; Python 3.13.5, 7.554 s). Also executed the four focused TAR reproductions above and the independent double-read/capacity fixtures. These fixtures demonstrate limitations; they do not constitute a complete browser/firmware regression. No full pnpm/ESP-IDF build, documentation build, board flash, live restore or power-failure simulation was performed. No production code was changed.
+
 ## Validation status
 
-Existing test source covers turn boundaries, UTF-8, alternating generations, corrupt and truncated slot fallback, history/index mutation and clear. Prior author reports isolated ASan/UBSan success in session-summary.md; this is historical evidence, not an independent run. No host tests, Python suite, UI typecheck/build, browser tests, docs build or ESP-IDF build were executed in this audit environment. GitHub API source access is available but a local validated checkout/toolchain was not established. No device was flashed.
+Existing test source covers turn boundaries, UTF-8, alternating generations, corrupt and truncated slot fallback, history/index mutation and clear. Prior author reports isolated ASan/UBSan success in session-summary.md; this is historical evidence, not an independent run. For Backup & Restore, the exact four Python blobs passed 33 existing unit tests, and focused TypeScript/TAR and Python fixtures were executed as documented above. Earlier Memory/Core/Storage findings remain static or conditional as stated in those sections. No full native C/C++/ASan/UBSan suite, UI typecheck/build, browser regression, docs build or ESP-IDF build has been executed in this audit. GitHub API source access is available; direct git checkout failed DNS resolution, but selected files could be independently tested on the host. No device was flashed.
 
-Next: Backup & Restore, then Automation, RGB, MCP, Web UI and security. Complete the remaining writer inventory, backend/concurrency inspection and physical validation. Complete the original TODO status reconciliation and release-blocker assessment only after these reviews. No overall score or repository-wide issue count is assigned yet.
+Next: Automation Integration, then RGB, MCP, Web UI and security. Complete the remaining writer inventory, backend/concurrency inspection and physical validation. Complete the original TODO status reconciliation and release-blocker assessment only after these reviews. No overall score or repository-wide issue count is assigned yet.
