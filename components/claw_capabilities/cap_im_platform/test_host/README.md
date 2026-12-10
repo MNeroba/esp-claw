@@ -10,9 +10,11 @@ This compiles the complete production localization module with its real internal
 header. The expected table is the unchanged `cap_im_tg_i18n_strings.inc` from
 commit `c9aa25adce39aeba15e938cb5309487ff00a819b`, frozen in
 `fixtures/i18n_c9aa25a.inc` and checked by SHA-256. It is not regenerated from the
-table being tested. Every one of the 497 ID mappings and both language strings
-must match the baseline byte for byte, including printf placeholders, precision,
-escaped percent signs, newlines and UTF-8 bytes.
+table being tested. Every one of the 497 baseline ID mappings and both language
+strings must match the baseline byte for byte, including printf placeholders,
+precision, escaped percent signs, newlines and UTF-8 bytes. Four AUTO-06
+additions are appended after the frozen baseline and checked explicitly in
+`test_i18n.c`; they do not change any historical ID or text.
 
 The tests also cover negative/out-of-range IDs, EN fallback for unknown
 language value, stable read-only string pointers, string/signed/unsigned/mixed
@@ -109,6 +111,20 @@ Resend tests verify large answers and saved failure notes, delivery-state errors
 and zero agent submissions. Disabled quick actions perform zero history reads
 on completion. Returned history strings transfer ownership without a second
 full-text allocation.
+
+## Automation draft confirmation callback (AUTO-06)
+
+```bash
+python3 run_automation_callback_tests.py
+```
+
+This extracts the production `auto:ok|no|pg` callback and its argument parsers.
+Localization, interactive delivery and Automation Manager confirmation/discard
+are scripted. It covers honest Cancel results (success, expired, missing,
+owner mismatch, and discard I/O failure), Confirm result mapping (success,
+expired, mismatch, creation failure), approval-carrying callback syntax and
+page-offset validation. The tests exercise deterministic host branches, not a
+live Telegram request.
 
 ## Attachment ingress and Reply context
 

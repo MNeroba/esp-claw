@@ -26,11 +26,50 @@ static const char *const id_names[] = {
 };
 
 _Static_assert(sizeof(baseline) / sizeof(baseline[0]) == 497, "Frozen baseline changed");
-_Static_assert(CAP_IM_TG_STR_COUNT == 497, "All baseline translations must remain present");
+_Static_assert(CAP_IM_TG_STR_COUNT == 501, "Unexpected localization count");
+
+static void test_added_translations(void)
+{
+    /* New AUTO-06 strings are appended after the frozen baseline so every
+     * historical ID and translation keeps its exact index and bytes. */
+    struct added {
+        cap_im_tg_i18n_id_t id;
+        const char *en;
+        const char *ru;
+    } const entries[] = {
+        {
+            CAP_IM_TG_STR_AUTO_DRAFT_LOAD_FAILED,
+            "Could not load the automation draft: %s",
+            "Не удалось загрузить черновик автоматизации: %s",
+        },
+        {
+            CAP_IM_TG_STR_AUTO_DRAFT_REVIEW,
+            "Review full instruction",
+            "Просмотреть инструкцию полностью",
+        },
+        {
+            CAP_IM_TG_STR_AUTO_CANCEL_FAILED,
+            "Could not discard the draft: %s. It may still exist; try again or remove it in the Web UI.",
+            "Не удалось отклонить черновик: %s. Он может остаться; повторите попытку или удалите его в Web UI.",
+        },
+        {
+            CAP_IM_TG_STR_AUTO_CONFIRM_MISMATCH,
+            "This draft no longer matches this chat or the preview, or it is already in use. Check the Web UI before retrying.",
+            "Черновик больше не соответствует этому чату или предпросмотру либо уже используется. Проверьте Web UI перед повторной попыткой.",
+        },
+    };
+
+    for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
+        assert(strcmp(cap_im_tg_tr(CAP_IM_TG_LANG_EN, entries[i].id),
+                      entries[i].en) == 0);
+        assert(strcmp(cap_im_tg_tr(CAP_IM_TG_LANG_RU, entries[i].id),
+                      entries[i].ru) == 0);
+    }
+}
 
 static void test_all_translations(void)
 {
-    for (unsigned i = 0; i < CAP_IM_TG_STR_COUNT; i++) {
+    for (unsigned i = 0; i < sizeof(baseline) / sizeof(baseline[0]); i++) {
         /* Verify that the enum keeps the same key-to-text mapping, not merely
          * that some translation in the table has the expected bytes. */
         size_t length = strlen(baseline[i].key);
@@ -138,9 +177,10 @@ static void test_formatting(void)
 int main(void)
 {
     test_all_translations();
+    test_added_translations();
     test_invalid_ids_and_buffers();
     test_formatting();
-    puts("PASS Telegram i18n: all 497 EN/RU strings and printf formats match c9aa25a, "
+    puts("PASS Telegram i18n: 497 frozen EN/RU strings plus 4 AUTO-06 additions, "
          "enum mapping, invalid IDs, language fallback and bounded formatting");
     return 0;
 }

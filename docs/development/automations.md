@@ -1,6 +1,6 @@
 # Autonomous Tasks and Automations
 
-**Current status (10 December 2026):** the manager, draft flow, per-request limits, retries, tool-list policy and journal/reconciliation mechanisms are implemented. They are not fully validated on the current firmware. See the [independent audit](repository-audit-2026-12-10.md#automation-integration--implemented--partial-validation) and [prioritized TODO](../../TODO.md). Historical device checks below belong to their stated revisions; release gates AUTO-01…06 and CORE/Storage/Security remain open.
+**Current status (10 December 2026):** the manager, draft flow, per-request limits, retries, tool-list policy and journal/reconciliation mechanisms are implemented. They are not fully validated on the current firmware. See the [independent audit](repository-audit-2026-12-10.md#automation-integration--implemented--partial-validation) and [prioritized TODO](../../TODO.md). Historical device checks below belong to their stated revisions; release gates AUTO-01…05 and CORE/Storage/Security remain open. AUTO-06 preview/confirmation is implemented and host-validated; device validation remains pending.
 
 The Automation Manager turns the existing scheduler into a small autonomous-task
 system. It does **not** replace the scheduler or the event router:
@@ -207,14 +207,22 @@ Manager, so Telegram and Web UI share definitions and execution history:
 
 The natural-language flow uses the existing agent tool surface: the model calls the
 `automation_draft` capability, the capability validates and stores a draft, and the
-Telegram gateway sends a confirmation keyboard (`auto:ok|no:<draft_id>`). Web Chat
-polls `GET /api/automations/drafts` and shows the same confirmation card in the
-chat. Only after confirmation is the automation activated. Drafts are bound to
-their owner, expire after 15 minutes, are limited to 8, and are claimed with an
-atomic rename before creation, so repeated or concurrent confirmation cannot
-create two tasks. `automation_create`, `automation_update`, `automation_delete`,
+Telegram gateway sends a confirmation keyboard (`auto:ok:<draft_id>:<approval>`
+and `auto:no:<draft_id>`; a bounded `auto:pg:<draft_id>:<offset>` reviews further
+instruction pages). Web Chat polls `GET /api/automations/drafts` and shows the
+same confirmation card in the chat. Only after confirmation is the automation
+activated. Drafts are bound to their owner, expire after 15 minutes, are limited
+to 8, and are claimed with an atomic rename before creation, so repeated or
+concurrent confirmation cannot create two tasks. The confirmation is also bound
+to an approval digest over the exact normalized definition, instruction and
+owner, so a changed draft or a mismatched owner/approval is rejected instead of
+activated. The Telegram preview always renders destination, schedule, effective
+limits and tool permissions before a UTF-8-safe instruction excerpt; truncation
+and paging are explicit, and Cancel reports an expired, mismatched or failed
+discard as a failure instead of claiming success. `automation_create`,
+`automation_update`, `automation_delete`,
 `automation_run_now`, `automation_cancel` and `automation_confirm` are **not**
-directly LLM-callable. The intended flow requires user confirmation; delegated paths must still satisfy AUTO-03. The Web card shows structured draft fields; the Telegram preview is bounded and may omit material details for long instructions (AUTO-06).
+directly LLM-callable. The intended flow requires user confirmation; delegated paths must still satisfy AUTO-03. The Web card shows structured draft fields.
 
 ## Resource usage and storage recovery
 

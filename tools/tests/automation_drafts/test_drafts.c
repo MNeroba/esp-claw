@@ -16,11 +16,13 @@
 
 #define CLAW_AUTOMATION_DRAFT_LEN 32
 #define CLAW_AUTOMATION_PATH_MAX 256
+#define CLAW_AUTOMATION_DRAFT_PREVIEW_MAX 1280
 #define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
 typedef int esp_err_t;
 enum { ESP_OK = 0, ESP_FAIL = -1, ESP_ERR_NO_MEM = 1,
        ESP_ERR_INVALID_SIZE, ESP_ERR_INVALID_ARG, ESP_ERR_INVALID_RESPONSE,
-       ESP_ERR_INVALID_STATE };
+       ESP_ERR_INVALID_STATE, ESP_ERR_NOT_FOUND, ESP_ERR_TIMEOUT };
 typedef struct { const char *chat_id, *channel, *session_id; } claw_cap_call_context_t;
 typedef struct { bool enabled; } claw_automation_def_t;
 static struct {
@@ -37,6 +39,9 @@ static size_t test_strlcpy(char *dst, const char *src, size_t size) {
     if (size) { size_t m = n < size - 1 ? n : size - 1; memcpy(dst, src, m); dst[m] = 0; }
     return n;
 }
+#ifdef strlcpy
+#undef strlcpy
+#endif
 #define strlcpy test_strlcpy
 static const char *esp_err_to_name(esp_err_t err) { (void)err; return "error"; }
 static void automation_lock(void) { assert(!locked); locked = 1; }
@@ -51,8 +56,8 @@ static esp_err_t claw_automation_validate_def(const claw_automation_def_t *def, 
 static cJSON *claw_automation_def_to_json(const claw_automation_def_t *def) {
     assert(!def->enabled); return cJSON_CreateObject();
 }
-static void draft_summary(const claw_automation_def_t *def,const char *instruction,char *summary,size_t size) {
-    (void)def; assert(!strcmp(instruction,expected_instruction)); strlcpy(summary,"draft",size);
+static esp_err_t claw_automation_render_draft(const void *def,const char *instruction,size_t offset,char *summary,size_t size,void *preview) {
+    (void)def; (void)preview; assert(!offset); assert(!strcmp(instruction,expected_instruction)); strlcpy(summary,"draft",size); return ESP_OK;
 }
 static esp_err_t claw_automation_store_prune_drafts(size_t count,int64_t now) { assert(locked && count && now > 0); return ESP_OK; }
 static esp_err_t claw_automation_store_save_draft(const char *id,const char *json,const char *instruction,const char *owner) {
@@ -116,14 +121,16 @@ int main(void) {
     assert(runtime_create_draft("{}",expected_instruction,expected_owner,id,sizeof(id),NULL,0) == ESP_FAIL && attempts-prev_attempts == 1);
     assert(runtime_create_draft("{}",expected_instruction,"",id,sizeof(id),NULL,0) == ESP_ERR_INVALID_ARG);
     assert(runtime_create_draft("{}",expected_instruction,expected_owner,id,19,NULL,0) == ESP_ERR_INVALID_ARG);
-    loaded_json = "{\"owner\":\"alice\"}";
+    loaded_json = "{\"owner\":\"alice\",\"expires_ms\":9999999999999}";
     assert(claw_automation_discard_draft("dr_123","bob") == ESP_ERR_INVALID_STATE && deletions == 0);
     assert(claw_automation_discard_draft("dr_123",NULL) == ESP_ERR_INVALID_STATE && deletions == 0);
     assert(claw_automation_discard_draft("dr_123","alice") == ESP_OK && deletions == 1);
+    loaded_json = "{\"owner\":\"alice\",\"expires_ms\":1}";
+    assert(claw_automation_discard_draft("dr_123","alice") == ESP_ERR_TIMEOUT && deletions == 2);
     loaded_json = "{}";
-    assert(claw_automation_discard_draft("dr_123","alice") == ESP_ERR_INVALID_STATE && deletions == 1);
+    assert(claw_automation_discard_draft("dr_123","alice") == ESP_ERR_INVALID_STATE && deletions == 2);
     loaded_json = "{";
-    assert(claw_automation_discard_draft("dr_123","alice") == ESP_ERR_INVALID_RESPONSE && deletions == 1);
+    assert(claw_automation_discard_draft("dr_123","alice") == ESP_ERR_INVALID_RESPONSE && deletions == 2);
     assert(!draft_id_valid("dr_../x") && !draft_id_valid("dr_/") && !draft_id_valid("dr_") && !draft_id_valid(NULL));
     assert(draft_id_valid("dr_0123456789012") && draft_id_valid("dr_0123456789abcdef"));
     assert(!draft_filename_id("dr_1.json.bak",id) && !draft_filename_id("dr_../x.json",id));

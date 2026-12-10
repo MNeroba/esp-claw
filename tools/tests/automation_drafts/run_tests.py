@@ -5,13 +5,33 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 SCHED = ROOT / "components/claw_capabilities/cap_scheduler/src"
+SCHED_INCLUDE = ROOT / "components/claw_capabilities/cap_scheduler/include"
 FILES = ROOT / "application/edge_agent/components/http_server/http_server_files_api.c"
 UTILS = ROOT / "components/claw_modules/claw_utils"
+
+DRAFT_FUNCTIONS = [
+    "draft_hash_update",
+    "claw_automation_draft_approval",
+    "claw_automation_text_prefix",
+    "draft_write",
+    "draft_type_string",
+    "draft_channel_string",
+    "draft_policy_string",
+    "draft_day_name",
+    "draft_format_time",
+    "draft_format_cap",
+    "draft_write_schedule",
+    "draft_write_limits",
+    "draft_write_tools",
+    "draft_write_instruction",
+    "claw_automation_render_draft",
+]
 
 
 def definitions(path, names):
@@ -31,6 +51,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cjson-dir", type=Path)
     parser.add_argument("--upload-only", action="store_true", help="Run file publication regressions without cJSON")
+    parser.add_argument("--skip-upload", action="store_true", help="Skip the GNU --wrap publication test")
     parser.add_argument("--sanitize", action="store_true")
     args = parser.parse_args()
     cjson = args.cjson_dir.resolve() if args.cjson_dir else None
@@ -38,34 +59,64 @@ def main():
         parser.error("--cjson-dir must contain cJSON.c and cJSON.h (or use --upload-only)")
     flags = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-Wall",
              "-Wextra", "-Werror", "-fno-omit-frame-pointer"]
+    if sys.platform == "darwin":
+        flags.append("-Wno-deprecated-declarations")
     if args.sanitize:
-        flags.extend(["-fsanitize=address,undefined", "-no-pie"])
+        flags.append("-fsanitize=address,undefined")
+        if sys.platform != "darwin":
+            flags.append("-no-pie")
     with tempfile.TemporaryDirectory(prefix="claw-automation-drafts-") as directory:
         temp = Path(directory)
+        (temp / "freertos").mkdir()
+        (temp / "freertos/FreeRTOS.h").write_text(
+            "#pragma once\ntypedef unsigned int UBaseType_t;\ntypedef int BaseType_t;\n")
+        (temp / "esp_err.h").write_text(
+            "#pragma once\ntypedef int esp_err_t;\n"
+            "enum { ESP_OK=0, ESP_FAIL=-1, ESP_ERR_NO_MEM=0x101, ESP_ERR_INVALID_ARG=0x102, "
+            "ESP_ERR_INVALID_STATE=0x103, ESP_ERR_INVALID_SIZE=0x104, "
+            "ESP_ERR_INVALID_RESPONSE=0x105, ESP_ERR_NOT_FOUND=0x106, "
+            "ESP_ERR_TIMEOUT=0x107 };\n")
+        (temp / "esp_log.h").write_text("#pragma once\n#include <stdio.h>\n"
+            "#define ESP_LOGW(tag, ...) do { (void)(tag); if (0) fprintf(stderr, __VA_ARGS__); } while (0)\n"
+            "#define ESP_LOGE ESP_LOGW\n")
         fragments = {"upload.inc": (FILES, ["files_upload_handler"])}
         if not args.upload_only:
             fragments.update({
                 "cap.inc": (SCHED / "claw_automation_cap.c",
                             ["copy_json", "execute_list", "execute_draft"]),
                 "runtime.inc": (SCHED / "claw_automation.c",
-                                ["claw_automation_discard_draft", "claw_automation_create_draft"]),
+                                ["claw_automation_discard_draft",
+                                 "claw_automation_create_draft"]),
+                "confirm.inc": (SCHED / "claw_automation.c",
+                                ["draft_load_verified",
+                                 "claw_automation_confirm_draft_bound",
+                                 "claw_automation_confirm_draft",
+                                 "claw_automation_discard_draft"]),
+                "draft.inc": (SCHED / "claw_automation_draft.c", DRAFT_FUNCTIONS),
+                "draft_approval.inc": (SCHED / "claw_automation_draft.c",
+                                        ["draft_hash_update",
+                                         "claw_automation_draft_approval"]),
                 "store.inc": (SCHED / "claw_automation_store.c",
-                              ["draft_id_valid", "draft_filename_id", "draft_path", "draft_path_available"]),
+                              ["draft_id_valid", "draft_filename_id", "draft_path",
+                               "draft_path_available"]),
+                "store_delete.inc": (SCHED / "claw_automation_store.c",
+                                     ["draft_id_valid", "draft_path",
+                                      "claw_automation_store_delete_draft"]),
             })
         for file, (source, names) in fragments.items():
             (temp / file).write_text(definitions(source, names))
-        # Host-only SDK seams; compile the real file helper, not a mock replacement.
-        (temp / "esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n"
-            "enum { ESP_OK=0, ESP_FAIL=-1, ESP_ERR_NO_MEM=0x101, ESP_ERR_INVALID_ARG=0x102, "
-            "ESP_ERR_INVALID_STATE=0x103, ESP_ERR_INVALID_SIZE=0x104 };\n")
-        (temp / "esp_log.h").write_text("#pragma once\n#include <stdio.h>\n"
-            "#define ESP_LOGW(tag, ...) do { (void)(tag); if (0) fprintf(stderr, __VA_ARGS__); } while (0)\n"
-            "#define ESP_LOGE ESP_LOGW\n")
-        tests = [("test_upload", [str(UTILS / "src/claw_utils_file.c")],
-                  ["-I" + str(UTILS / "include")],
-                  ["-Wl,--wrap=" + name for name in ("calloc", "fwrite", "fflush", "fsync", "fclose", "rename", "unlink", "stat", "open", "fdopen")])]
+        tests = []
+        if not args.skip_upload:
+            tests.append(("test_upload", [str(UTILS / "src/claw_utils_file.c")],
+                          ["-I" + str(UTILS / "include")],
+                          ["-Wl,--wrap=" + name for name in ("calloc", "fwrite", "fflush", "fsync", "fclose", "rename", "unlink", "stat", "open", "fdopen")]))
         if not args.upload_only:
-            tests.insert(0, ("test_drafts", [str(cjson / "cJSON.c")], ["-I" + str(cjson)], []))
+            tests = [
+                ("test_preview", [], ["-I" + str(SCHED_INCLUDE), "-I" + str(cjson)], []),
+                ("test_drafts", [str(cjson / "cJSON.c")], ["-I" + str(cjson)], []),
+                ("test_confirm", [str(cjson / "cJSON.c")], ["-I" + str(cjson)], []),
+                ("test_store_delete", [], [], []),
+            ] + tests
         for test, sources, includes, linker in tests:
             executable = temp / test
             subprocess.run(flags + ["-I" + str(temp)] + includes +

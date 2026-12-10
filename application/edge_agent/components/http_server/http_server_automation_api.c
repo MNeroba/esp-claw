@@ -590,19 +590,22 @@ static esp_err_t automation_draft_create_handler(httpd_req_t *req)
     const char *instruction = cJSON_GetStringValue(
                                   cJSON_GetObjectItem(root, "instruction"));
     char draft_id[32] = {0};
-    char summary[768] = {0};
-    esp_err_t err = def_text ? claw_automation_create_draft(def_text,
-                                                          instruction ? instruction : "",
-                                                          "web", draft_id,
-                                                          sizeof(draft_id),
-                                                          summary, sizeof(summary)) :
-                      ESP_ERR_NO_MEM;
+    char *summary = calloc(1, CLAW_AUTOMATION_DRAFT_PREVIEW_MAX);
+    esp_err_t err = def_text && summary ?
+                    claw_automation_create_draft(def_text,
+                                                 instruction ? instruction : "",
+                                                 "web", draft_id,
+                                                 sizeof(draft_id),
+                                                 summary,
+                                                 CLAW_AUTOMATION_DRAFT_PREVIEW_MAX) :
+                    ESP_ERR_NO_MEM;
 
     free(def_text);
     cJSON_Delete(root);
     cJSON *response = cJSON_CreateObject();
 
     if (!response) {
+        free(summary);
         return automation_error(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
     }
     cJSON_AddBoolToObject(response, "ok", err == ESP_OK);
@@ -613,6 +616,7 @@ static esp_err_t automation_draft_create_handler(httpd_req_t *req)
         cJSON_AddStringToObject(response, "error", esp_err_to_name(err));
         httpd_resp_set_status(req, "400 Bad Request");
     }
+    free(summary);
     return automation_send_json(req, response);
 }
 

@@ -104,6 +104,9 @@ int __wrap_unlink(const char *path) {
 static size_t test_strlcpy(char *dst, const char *src, size_t size) {
     size_t n = strlen(src); if (size) { size_t m = n < size-1 ? n : size-1; memcpy(dst,src,m); dst[m] = 0; } return n;
 }
+#ifdef strlcpy
+#undef strlcpy
+#endif
 #define strlcpy test_strlcpy
 static bool http_server_auth_require(httpd_req_t *r) { (void)r; return true; }
 static int http_server_query_get(httpd_req_t *r,const char *key,char *dst,size_t n) { (void)r; (void)key; strlcpy(dst,"/file",n); return ESP_OK; }

@@ -32,6 +32,13 @@ extern "C" {
 #define CLAW_AUTOMATION_TOOLS_LEN           256
 #define CLAW_AUTOMATION_EXEC_ID_LEN         40
 #define CLAW_AUTOMATION_INSTRUCTION_MAX     (16 * 1024)
+/* Bounded, structured draft preview. The instruction is excerpted, never
+ * allowed to push destination/schedule/limits/tools out of the confirmation. */
+#define CLAW_AUTOMATION_DRAFT_PREVIEW_MAX   1280
+/* One full-instruction review page. Still bounded well below the Telegram
+ * message limit; continuation pages are requested by callback. */
+#define CLAW_AUTOMATION_DRAFT_PAGE_MAX      3584
+#define CLAW_AUTOMATION_DRAFT_APPROVAL_LEN  17  /* 16 hex digits + NUL */
 #define CLAW_AUTOMATION_QUEUE_LEN           8
 #define CLAW_AUTOMATION_HISTORY_PER_TASK    20
 #define CLAW_AUTOMATION_HISTORY_TOTAL_BYTES (512 * 1024)
@@ -229,7 +236,10 @@ size_t claw_automation_queue_depth(void);
 /** Called by the `automation_dispatch` capability (event router action). */
 esp_err_t claw_automation_dispatch(const char *automation_id, const char *event_id);
 
-/* Natural-language draft flow (used by the `automation_draft` capability). */
+/* Natural-language draft flow (used by the `automation_draft` capability).
+ * When out_summary is supplied its buffer must be at least
+ * CLAW_AUTOMATION_DRAFT_PREVIEW_MAX bytes; the structured preview always starts
+ * with destination, schedule, limits and tools. */
 esp_err_t claw_automation_create_draft(const char *draft_json,
                                        const char *instruction,
                                        const char *owner,
@@ -237,10 +247,40 @@ esp_err_t claw_automation_create_draft(const char *draft_json,
                                        size_t out_draft_id_size,
                                        char *out_summary,
                                        size_t out_summary_size);
+
+/** Bounded preview/page metadata. `approval` binds the displayed content. */
+typedef struct {
+    char approval[CLAW_AUTOMATION_DRAFT_APPROVAL_LEN];
+    size_t instruction_len;
+    size_t instruction_offset; /* UTF-8 aligned start actually rendered */
+    size_t instruction_bytes;  /* instruction bytes included in this page */
+    size_t next_offset;        /* non-zero only when more remains */
+    bool instruction_truncated;
+} claw_automation_draft_preview_t;
+
+/**
+ * Render a draft preview/page after verifying its owner, expiry and the
+ * stored approval digest for the exact normalized definition + instruction.
+ * Material fields are always rendered before the instruction excerpt.
+ * @param instruction_offset byte offset requested by a review callback.
+ */
+esp_err_t claw_automation_draft_page(const char *draft_id,
+                                     const char *owner,
+                                     size_t instruction_offset,
+                                     char *out_text,
+                                     size_t out_text_size,
+                                     claw_automation_draft_preview_t *out_preview);
+
 esp_err_t claw_automation_confirm_draft(const char *draft_id,
                                         const char *owner,
                                         char *out_id,
                                         size_t out_id_size);
+/** Confirm only when the caller still holds the approval shown in the preview. */
+esp_err_t claw_automation_confirm_draft_bound(const char *draft_id,
+                                              const char *owner,
+                                              const char *approval,
+                                              char *out_id,
+                                              size_t out_id_size);
 esp_err_t claw_automation_discard_draft(const char *draft_id, const char *owner);
 esp_err_t claw_automation_get_draft(const char *draft_id, char **out_json);
 esp_err_t claw_automation_list_drafts_json(const char *owner, char **out_json);

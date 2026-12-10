@@ -17,6 +17,7 @@
 #define CLAW_AUTOMATION_ROOT_MAX   160
 #define CLAW_AUTOMATION_PATH_MAX   256
 #define CLAW_AUTOMATION_DRAFT_LEN  32
+#define CLAW_AUTOMATION_DRAFT_FILE_MAX (2 * CLAW_AUTOMATION_INSTRUCTION_MAX + 4096)
 #define CLAW_AUTOMATION_RESULT_MAX 2048
 
 typedef struct {
@@ -93,6 +94,27 @@ esp_err_t claw_automation_preview_ms(const claw_automation_def_t *def,
                                      size_t count,
                                      int64_t *out_ms,
                                      size_t *out_count);
+
+/* ---- draft preview ---------------------------------------------------- */
+/* FNV-1a approval over the exact normalized definition JSON, instruction and
+ * owner. The same bytes are recomputed when the draft is displayed/confirmed. */
+void claw_automation_draft_approval(const char *def_json,
+                                    const char *instruction,
+                                    const char *owner,
+                                    char *out,
+                                    size_t out_size);
+/** UTF-8-safe prefix starting at @p offset; reports the aligned start. */
+size_t claw_automation_text_prefix(const char *text,
+                                   size_t offset,
+                                   size_t max_bytes,
+                                   size_t *out_start);
+/** Pure structured renderer shared by the summary and review pages. */
+esp_err_t claw_automation_render_draft(const claw_automation_def_t *def,
+                                       const char *instruction,
+                                       size_t instruction_offset,
+                                       char *out,
+                                       size_t out_size,
+                                       claw_automation_draft_preview_t *out_preview);
 
 /* ---- core ------------------------------------------------------------- */
 esp_err_t claw_automation_sync_scheduler(const claw_automation_def_t *def);

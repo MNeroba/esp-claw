@@ -1836,76 +1836,83 @@ esp_err_t claw_automation_cancel(const char *exec_id)
 /* Drafts                                                                 */
 /* ---------------------------------------------------------------------- */
 
-static const char *claw_automation_type_to_string(claw_automation_type_t type)
+/* Load a draft and prove that the stored approval digest belongs to the exact
+ * normalized definition, instruction and owner. Caller holds automation_lock.
+ * The returned instruction points into *out_root and remains valid until the
+ * caller releases it. */
+static esp_err_t draft_load_verified(const char *draft_id,
+                                     const char *owner,
+                                     cJSON **out_root,
+                                     cJSON **out_def,
+                                     const char **out_instruction,
+                                     char *out_approval,
+                                     size_t out_approval_size)
 {
-    switch (type) {
-    case CLAW_AUTOMATION_TYPE_REMINDER:
-        return "reminder";
-    case CLAW_AUTOMATION_TYPE_AGENT_TASK:
-        return "agent_task";
-    case CLAW_AUTOMATION_TYPE_MONITORING:
-        return "monitoring";
-    case CLAW_AUTOMATION_TYPE_CAPABILITY_TASK:
-    default:
-        return "capability_task";
-    }
-}
+    char *json = NULL;
+    esp_err_t err;
 
-static void draft_summary(const claw_automation_def_t *def,
-                          const char *instruction,
-                          char *out,
-                          size_t size)
-{
-    char schedule[96];
-    char when[40] = "";
-
-    switch (def->schedule_kind) {
-    case CLAW_AUTOMATION_SCHEDULE_ONCE: {
-        time_t at = (time_t)(def->at_ms / 1000);
-        struct tm local = {0};
-
-        localtime_r(&at, &local);
-        strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &local);
-        snprintf(schedule, sizeof(schedule), "once %s", when);
-        break;
+    *out_root = NULL;
+    *out_def = NULL;
+    *out_instruction = NULL;
+    if (out_approval && out_approval_size > 0) {
+        out_approval[0] = '\0';
     }
-    case CLAW_AUTOMATION_SCHEDULE_DAILY:
-        snprintf(schedule, sizeof(schedule), "daily %s", def->time);
-        break;
-    case CLAW_AUTOMATION_SCHEDULE_WEEKLY:
-        snprintf(schedule, sizeof(schedule), "weekly %s (mask 0x%02x)",
-                 def->time, def->weekdays);
-        break;
-    case CLAW_AUTOMATION_SCHEDULE_INTERVAL:
-        snprintf(schedule, sizeof(schedule), "every %lld ms",
-                 (long long)def->interval_ms);
-        break;
-    case CLAW_AUTOMATION_SCHEDULE_CRON:
-    default:
-        snprintf(schedule, sizeof(schedule), "cron %s", def->cron);
-        break;
+    err = claw_automation_store_load_draft(draft_id, &json);
+    if (err != ESP_OK) {
+        return err;
     }
-    snprintf(out, size,
-             "%s\n"
-             "Type: %s\n"
-             "Schedule: %s\n"
-             "Instruction: %.600s\n"
-             "Delivery: %s%s%s / %s\n"
-             "Limits: %us timeout, %u tokens\n"
-             "Tools: %s",
-             def->name,
-             claw_automation_type_to_string(def->type),
-             schedule,
-             instruction && instruction[0] ? instruction : "(empty)",
-             def->channel == CLAW_AUTOMATION_DELIVERY_TELEGRAM ? "telegram" :
-             def->channel == CLAW_AUTOMATION_DELIVERY_NONE ? "none" : "web",
-             def->chat_id[0] ? ":" : "",
-             def->chat_id,
-             def->policy == CLAW_AUTOMATION_POLICY_ALWAYS ? "always" :
-             def->policy == CLAW_AUTOMATION_POLICY_ON_CHANGE ? "on_change" :
-             def->policy == CLAW_AUTOMATION_POLICY_ON_ERROR ? "on_error" : "never",
-             (unsigned)(def->timeout_ms / 1000), (unsigned)def->token_budget,
-             def->tools_csv[0] ? def->tools_csv : "read-only defaults");
+    cJSON *root = cJSON_Parse(json);
+
+    free(json);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    const char *stored_owner = cJSON_GetStringValue(
+                                   cJSON_GetObjectItem(root, "owner"));
+    cJSON *def_json = cJSON_GetObjectItem(root, "def");
+    const char *instruction = cJSON_GetStringValue(
+                                  cJSON_GetObjectItem(root, "instruction"));
+    const char *stored_approval = cJSON_GetStringValue(
+                                      cJSON_GetObjectItem(root, "approval"));
+
+    if (!stored_owner || !stored_owner[0] || !owner || !owner[0] ||
+            strcmp(stored_owner, owner) != 0 || !cJSON_IsObject(def_json) ||
+            !stored_approval ||
+            strlen(stored_approval) != CLAW_AUTOMATION_DRAFT_APPROVAL_LEN - 1) {
+        cJSON_Delete(root);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!instruction) {
+        instruction = "";
+    }
+    if (strnlen(instruction, CLAW_AUTOMATION_INSTRUCTION_MAX + 1) >
+            CLAW_AUTOMATION_INSTRUCTION_MAX) {
+        cJSON_Delete(root);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    char *canonical = cJSON_PrintUnformatted(def_json);
+
+    if (!canonical) {
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
+    char computed[CLAW_AUTOMATION_DRAFT_APPROVAL_LEN];
+
+    claw_automation_draft_approval(canonical, instruction, stored_owner,
+                                   computed, sizeof(computed));
+    free(canonical);
+    if (strcmp(stored_approval, computed) != 0) {
+        cJSON_Delete(root);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (out_approval && out_approval_size > 0) {
+        strlcpy(out_approval, stored_approval, out_approval_size);
+    }
+    *out_root = root;
+    *out_def = def_json;
+    *out_instruction = instruction;
+    return ESP_OK;
 }
 
 esp_err_t claw_automation_create_draft(const char *draft_json,
@@ -1919,6 +1926,9 @@ esp_err_t claw_automation_create_draft(const char *draft_json,
     if (!draft_json || !out_draft_id || out_draft_id_size < 20 ||
             !owner || !owner[0]) {
         return ESP_ERR_INVALID_ARG;
+    }
+    if (out_summary && out_summary_size < CLAW_AUTOMATION_DRAFT_PREVIEW_MAX) {
+        return ESP_ERR_INVALID_SIZE;
     }
     out_draft_id[0] = '\0';
     cJSON *root = cJSON_Parse(draft_json);
@@ -1947,6 +1957,14 @@ esp_err_t claw_automation_create_draft(const char *draft_json,
     if (err != ESP_OK) {
         free(def);
         return err;
+    }
+    if (out_summary && out_summary_size > 0) {
+        err = claw_automation_render_draft(def, instruction, 0, out_summary,
+                                           out_summary_size, NULL);
+        if (err != ESP_OK) {
+            free(def);
+            return err;
+        }
     }
     char draft_id[CLAW_AUTOMATION_DRAFT_LEN];
     cJSON *def_json = claw_automation_def_to_json(def);
@@ -1978,80 +1996,150 @@ esp_err_t claw_automation_create_draft(const char *draft_json,
     if (out_draft_id && out_draft_id_size > 0) {
         strlcpy(out_draft_id, draft_id, out_draft_id_size);
     }
-    if (out_summary && out_summary_size > 0) {
-        draft_summary(def, instruction, out_summary, out_summary_size);
-    }
     if (s_automation.draft_ui_fn && owner && owner[0] &&
             strcmp(owner, "web") != 0) {
-        (void)s_automation.draft_ui_fn(owner, draft_id, out_summary,
-                                       s_automation.draft_ui_user_ctx);
+        esp_err_t ui_err = s_automation.draft_ui_fn(owner, draft_id, out_summary,
+                                                    s_automation.draft_ui_user_ctx);
+
+        if (ui_err != ESP_OK) {
+            ESP_LOGW(TAG, "draft %s confirmation UI failed: %s", draft_id,
+                     esp_err_to_name(ui_err));
+        }
     }
     free(def);
     return ESP_OK;
 }
 
-esp_err_t claw_automation_confirm_draft(const char *draft_id,
-                                        const char *owner,
-                                        char *out_id,
-                                        size_t out_id_size)
+esp_err_t claw_automation_draft_page(const char *draft_id,
+                                     const char *owner,
+                                     size_t instruction_offset,
+                                     char *out_text,
+                                     size_t out_text_size,
+                                     claw_automation_draft_preview_t *out_preview)
 {
-    if (!draft_id || !draft_id[0]) {
+    if (!draft_id || !draft_id[0] || !out_text || out_text_size == 0) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (out_preview) {
+        memset(out_preview, 0, sizeof(*out_preview));
+    }
     automation_lock();
-    char *json = NULL;
-    esp_err_t err = claw_automation_store_load_draft(draft_id, &json);
+    cJSON *root = NULL;
+    cJSON *def_json = NULL;
+    const char *instruction = NULL;
+    esp_err_t err = draft_load_verified(draft_id, owner, &root, &def_json,
+                                        &instruction,
+                                        out_preview ? out_preview->approval : NULL,
+                                        out_preview ? sizeof(out_preview->approval) : 0);
 
     if (err != ESP_OK) {
         automation_unlock();
         return err;
     }
-    cJSON *root = cJSON_Parse(json);
+    cJSON *expires = cJSON_GetObjectItem(root, "expires_ms");
 
-    free(json);
-    if (!cJSON_IsObject(root)) {
+    if (!cJSON_IsNumber(expires)) {
         cJSON_Delete(root);
         automation_unlock();
-        return ESP_ERR_INVALID_RESPONSE;
+        return ESP_ERR_INVALID_STATE;
     }
-    const char *stored_owner = cJSON_GetStringValue(
-                                   cJSON_GetObjectItem(root, "owner"));
-    cJSON *expires = cJSON_GetObjectItem(root, "expires_ms");
-    cJSON *def_json = cJSON_GetObjectItem(root, "def");
-    const char *instruction = cJSON_GetStringValue(
-                                  cJSON_GetObjectItem(root, "instruction"));
-    char *instruction_buf = calloc(1, CLAW_AUTOMATION_INSTRUCTION_MAX);
+    if ((int64_t)expires->valuedouble < (int64_t)time(NULL) * 1000) {
+        cJSON_Delete(root);
+        esp_err_t cleanup = claw_automation_store_delete_draft(draft_id);
+
+        if (cleanup != ESP_OK) {
+            ESP_LOGW(TAG, "could not remove expired draft %s: %s", draft_id,
+                     esp_err_to_name(cleanup));
+        }
+        automation_unlock();
+        return ESP_ERR_TIMEOUT;
+    }
     claw_automation_def_t *def = calloc(1, sizeof(*def));
 
-    if (instruction_buf && instruction) {
-        strlcpy(instruction_buf, instruction, CLAW_AUTOMATION_INSTRUCTION_MAX);
+    if (!def) {
+        cJSON_Delete(root);
+        automation_unlock();
+        return ESP_ERR_NO_MEM;
     }
-    if (!instruction_buf || !def || !cJSON_IsObject(def_json)) {
+    err = claw_automation_def_from_json(def_json, def);
+    if (err == ESP_OK) {
+        err = claw_automation_render_draft(def, instruction, instruction_offset,
+                                           out_text, out_text_size, out_preview);
+    }
+    free(def);
+    cJSON_Delete(root);
+    automation_unlock();
+    return err;
+}
+
+esp_err_t claw_automation_confirm_draft_bound(const char *draft_id,
+                                              const char *owner,
+                                              const char *approval,
+                                              char *out_id,
+                                              size_t out_id_size)
+{
+    if (!draft_id || !draft_id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    automation_lock();
+    cJSON *root = NULL;
+    cJSON *def_json = NULL;
+    const char *instruction = NULL;
+    char stored_approval[CLAW_AUTOMATION_DRAFT_APPROVAL_LEN];
+    esp_err_t err = draft_load_verified(draft_id, owner, &root, &def_json,
+                                        &instruction, stored_approval,
+                                        sizeof(stored_approval));
+
+    if (err != ESP_OK) {
+        automation_unlock();
+        return err;
+    }
+    cJSON *expires = cJSON_GetObjectItem(root, "expires_ms");
+
+    if (!cJSON_IsNumber(expires)) {
+        cJSON_Delete(root);
+        automation_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
+    if ((int64_t)expires->valuedouble < (int64_t)time(NULL) * 1000) {
+        cJSON_Delete(root);
+        esp_err_t cleanup = claw_automation_store_delete_draft(draft_id);
+
+        if (cleanup != ESP_OK) {
+            ESP_LOGW(TAG, "could not remove expired draft %s: %s", draft_id,
+                     esp_err_to_name(cleanup));
+        }
+        automation_unlock();
+        return ESP_ERR_TIMEOUT;
+    }
+    if (approval && approval[0] && strcmp(approval, stored_approval) != 0) {
+        cJSON_Delete(root);
+        automation_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
+    size_t instruction_len = strnlen(instruction, CLAW_AUTOMATION_INSTRUCTION_MAX + 1);
+
+    if (instruction_len > CLAW_AUTOMATION_INSTRUCTION_MAX) {
+        cJSON_Delete(root);
+        automation_unlock();
+        return ESP_ERR_INVALID_SIZE;
+    }
+    /* Exact boundary: the saved 16 KiB instruction must be confirmed in full,
+     * not silently shortened to 16 KiB - 1 by a strlcpy-sized buffer. */
+    char *instruction_buf = calloc(1, CLAW_AUTOMATION_INSTRUCTION_MAX + 1);
+    claw_automation_def_t *def = calloc(1, sizeof(*def));
+
+    if (!instruction_buf || !def) {
         free(instruction_buf);
         free(def);
         cJSON_Delete(root);
         automation_unlock();
         return ESP_ERR_NO_MEM;
     }
-    if (!stored_owner || !stored_owner[0] || !owner || !owner[0] ||
-            strcmp(stored_owner, owner) != 0) {
-        free(instruction_buf);
-        free(def);
-        cJSON_Delete(root);
-        automation_unlock();
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (cJSON_IsNumber(expires) &&
-            (int64_t)expires->valuedouble < (int64_t)time(NULL) * 1000) {
-        free(instruction_buf);
-        free(def);
-        cJSON_Delete(root);
-        (void)claw_automation_store_delete_draft(draft_id);
-        automation_unlock();
-        return ESP_ERR_TIMEOUT;
+    if (instruction_len > 0) {
+        memcpy(instruction_buf, instruction, instruction_len);
     }
     err = claw_automation_def_from_json(def_json, def);
-
     cJSON_Delete(root);
     if (err != ESP_OK) {
         free(instruction_buf);
@@ -2061,7 +2149,6 @@ esp_err_t claw_automation_confirm_draft(const char *draft_id,
     }
     def->enabled = true;
     err = claw_automation_store_claim_draft(draft_id);
-
     if (err != ESP_OK) {
         free(instruction_buf);
         free(def);
@@ -2074,15 +2161,34 @@ esp_err_t claw_automation_confirm_draft(const char *draft_id,
     free(instruction_buf);
     free(def);
     if (err == ESP_OK) {
-        (void)claw_automation_store_delete_draft(draft_id);
+        esp_err_t cleanup = claw_automation_store_delete_draft(draft_id);
+
+        if (cleanup != ESP_OK) {
+            ESP_LOGW(TAG, "created %s but could not remove draft %s: %s",
+                     id, draft_id, esp_err_to_name(cleanup));
+        }
         if (out_id && out_id_size > 0) {
             strlcpy(out_id, id, out_id_size);
         }
     } else {
-        (void)claw_automation_store_release_draft(draft_id);
+        esp_err_t release = claw_automation_store_release_draft(draft_id);
+
+        if (release != ESP_OK) {
+            ESP_LOGW(TAG, "could not release draft %s after create failure: %s",
+                     draft_id, esp_err_to_name(release));
+        }
     }
     automation_unlock();
     return err;
+}
+
+esp_err_t claw_automation_confirm_draft(const char *draft_id,
+                                        const char *owner,
+                                        char *out_id,
+                                        size_t out_id_size)
+{
+    return claw_automation_confirm_draft_bound(draft_id, owner, NULL,
+                                               out_id, out_id_size);
 }
 
 esp_err_t claw_automation_discard_draft(const char *draft_id, const char *owner)
@@ -2107,16 +2213,29 @@ esp_err_t claw_automation_discard_draft(const char *draft_id, const char *owner)
         return ESP_ERR_INVALID_RESPONSE;
     }
     const char *stored_owner = cJSON_GetStringValue(cJSON_GetObjectItem(root, "owner"));
+    cJSON *expires = cJSON_GetObjectItem(root, "expires_ms");
     bool matches = stored_owner && stored_owner[0] && owner && owner[0] &&
                    strcmp(stored_owner, owner) == 0;
+    bool has_expiry = cJSON_IsNumber(expires);
+    bool expired = has_expiry &&
+                   (int64_t)expires->valuedouble < (int64_t)time(NULL) * 1000;
+
     cJSON_Delete(root);
     if (!matches) {
         automation_unlock();
         return ESP_ERR_INVALID_STATE;
     }
+    if (!has_expiry) {
+        /* A draft without an expiry cannot be treated as a normal cancel. */
+        automation_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
     err = claw_automation_store_delete_draft(draft_id);
     automation_unlock();
-    return err;
+    if (err != ESP_OK) {
+        return err;
+    }
+    return expired ? ESP_ERR_TIMEOUT : ESP_OK;
 }
 
 esp_err_t claw_automation_get_draft(const char *draft_id, char **out_json)

@@ -1881,11 +1881,16 @@ esp_err_t claw_automation_store_save_draft(const char *draft_id,
     if (!draft_path(path, sizeof(path), draft_id) || !owner || !owner[0]) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (instruction && strlen(instruction) > CLAW_AUTOMATION_INSTRUCTION_MAX) {
+        return ESP_ERR_INVALID_SIZE;
+    }
     esp_err_t err = draft_path_available(path);
     if (err != ESP_OK) return err;
     cJSON *root = cJSON_CreateObject();
     cJSON *def;
+    char *def_text;
     char *rendered;
+    char approval[CLAW_AUTOMATION_DRAFT_APPROVAL_LEN];
     int64_t now = (int64_t)time(NULL) * 1000;
 
     if (!root) {
@@ -1896,6 +1901,19 @@ esp_err_t claw_automation_store_save_draft(const char *draft_id,
         cJSON_Delete(root);
         return ESP_ERR_INVALID_ARG;
     }
+    /* The approval is computed from the canonical serialization that is also
+     * written here. Confirmation recomputes it from the stored definition, so
+     * a modified definition/instruction/owner can never inherit an old
+     * approval. */
+    def_text = cJSON_PrintUnformatted(def);
+    if (!def_text) {
+        cJSON_Delete(def);
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
+    claw_automation_draft_approval(def_text, instruction ? instruction : "",
+                                   owner, approval, sizeof(approval));
+    free(def_text);
     if (!cJSON_AddItemToObject(root, "def", def)) {
         cJSON_Delete(def);
         cJSON_Delete(root);
@@ -1903,6 +1921,7 @@ esp_err_t claw_automation_store_save_draft(const char *draft_id,
     }
     if (!cJSON_AddStringToObject(root, "instruction", instruction ? instruction : "") ||
         !cJSON_AddStringToObject(root, "owner", owner) ||
+        !cJSON_AddStringToObject(root, "approval", approval) ||
         !cJSON_AddNumberToObject(root, "created_ms", (double)now) ||
         !cJSON_AddNumberToObject(root, "expires_ms", (double)(now + 15 * 60 * 1000))) {
         cJSON_Delete(root);
@@ -1962,7 +1981,7 @@ esp_err_t claw_automation_store_prune_drafts(size_t max_drafts, int64_t now_ms)
         strlcpy(path, dir, sizeof(path));
         strlcat(path, "/", sizeof(path));
         strlcat(path, entry->d_name, sizeof(path));
-        if (read_file_alloc(path, 32768, &json) != ESP_OK) {
+        if (read_file_alloc(path, CLAW_AUTOMATION_DRAFT_FILE_MAX, &json) != ESP_OK) {
             continue;
         }
         root = cJSON_Parse(json);
@@ -2016,7 +2035,7 @@ esp_err_t claw_automation_store_list_drafts_json(const char *owner, char **out_j
             strlcpy(path, dir, sizeof(path));
             strlcat(path, "/", sizeof(path));
             strlcat(path, entry->d_name, sizeof(path));
-            if (read_file_alloc(path, 32768, &json) != ESP_OK) {
+            if (read_file_alloc(path, CLAW_AUTOMATION_DRAFT_FILE_MAX, &json) != ESP_OK) {
                 continue;
             }
             cJSON *root = cJSON_Parse(json);
@@ -2057,17 +2076,22 @@ esp_err_t claw_automation_store_load_draft(const char *draft_id, char **out_json
 
     *out_json = NULL;
     if (!draft_path(path, sizeof(path), draft_id)) return ESP_ERR_INVALID_ARG;
-    return read_file_alloc(path, 32768, out_json);
+    return read_file_alloc(path, CLAW_AUTOMATION_DRAFT_FILE_MAX, out_json);
 }
 
 esp_err_t claw_automation_store_delete_draft(const char *draft_id)
 {
     char path[CLAW_AUTOMATION_PATH_MAX];
     char used[CLAW_AUTOMATION_PATH_MAX + 8];
+    bool failed = false;
 
     if (!draft_path(path, sizeof(path), draft_id)) return ESP_ERR_INVALID_ARG;
     snprintf(used, sizeof(used), "%s.used", path);
-    remove(path);
-    remove(used);
-    return ESP_OK;
+    if (remove(path) != 0 && errno != ENOENT) {
+        failed = true;
+    }
+    if (remove(used) != 0 && errno != ENOENT) {
+        failed = true;
+    }
+    return failed ? ESP_FAIL : ESP_OK;
 }

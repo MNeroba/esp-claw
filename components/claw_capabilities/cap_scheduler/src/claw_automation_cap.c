@@ -378,9 +378,11 @@ static esp_err_t execute_draft(const char *input_json,
     }
     char *def_json = cJSON_PrintUnformatted(root);
     char draft_id[CLAW_AUTOMATION_DRAFT_LEN] = {0};
-    char summary[512] = {0};
+    char *summary = calloc(1, CLAW_AUTOMATION_DRAFT_PREVIEW_MAX);
 
-    if (!def_json) {
+    if (!def_json || !summary) {
+        free(def_json);
+        free(summary);
         cJSON_Delete(root);
         return ESP_ERR_NO_MEM;
     }
@@ -397,18 +399,21 @@ static esp_err_t execute_draft(const char *input_json,
                                                  instruction ? instruction : "",
                                                  owner,
                                                  draft_id, sizeof(draft_id),
-                                                 summary, sizeof(summary));
+                                                 summary,
+                                                 CLAW_AUTOMATION_DRAFT_PREVIEW_MAX);
 
     /* instruction points into the input tree. Keep it alive until saved. */
     cJSON_Delete(root);
     free(def_json);
     if (err != ESP_OK) {
         snprintf(output, output_size, "{\"error\":\"%s\"}", esp_err_to_name(err));
+        free(summary);
         return err;
     }
     cJSON *result = cJSON_CreateObject();
 
     if (!result) {
+        free(summary);
         return ESP_ERR_NO_MEM;
     }
     cJSON_AddStringToObject(result, "draft_id", draft_id);
@@ -418,12 +423,14 @@ static esp_err_t execute_draft(const char *input_json,
 
     cJSON_Delete(result);
     if (!rendered) {
+        free(summary);
         return ESP_ERR_NO_MEM;
     }
     err = copy_json(rendered, output, output_size);
     if (err == ESP_OK && summary[0]) {
         ESP_LOGI(TAG, "draft %s prepared", draft_id);
     }
+    free(summary);
     return err;
 }
 
