@@ -112,9 +112,22 @@ esp_err_t http_server_parse_json_body(httpd_req_t *req, cJSON **out_root)
         received += ret;
     }
 
-    cJSON *root = cJSON_Parse(body);
+    /* Reject embedded NULs and trailing documents: cJSON_Parse accepts a
+     * valid prefix, which could mask a malformed or smuggled mutation body. */
+    if (memchr(body, '\0', (size_t)received) != NULL) {
+        free(body);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    while (received > 0) {
+        char last = body[received - 1];
+        if (last != ' ' && last != '\t' && last != '\r' && last != '\n') break;
+        body[--received] = '\0';
+    }
+    const char *parse_end = NULL;
+    cJSON *root = cJSON_ParseWithOpts(body, &parse_end, true);
     free(body);
-    if (!root) {
+    if (!root || !parse_end || *parse_end != '\0') {
+        cJSON_Delete(root);
         return ESP_ERR_INVALID_RESPONSE;
     }
 
