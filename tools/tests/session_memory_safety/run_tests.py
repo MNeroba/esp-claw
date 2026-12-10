@@ -80,6 +80,7 @@ def main() -> None:
     for name in ("claw_memory_session_index_header_t",
                  "claw_memory_session_index_t", "claw_memory_session_turn_t",
                  "claw_memory_session_append_record_t",
+                 "claw_memory_session_round_journal_header_t",
                  "claw_memory_session_round_journal_t"):
         declarations.append(declaration(session, "struct", name))
     for source, names in (
@@ -90,7 +91,11 @@ def main() -> None:
                    "CLAW_MEMORY_SESSION_TAIL_COPY_CHUNK",
                    "CLAW_MEMORY_SESSION_APPEND_BATCH_MAX",
                    "CLAW_MEMORY_SESSION_ROUND_MAGIC",
-                   "CLAW_MEMORY_SESSION_ROUND_VERSION")),
+                   "CLAW_MEMORY_SESSION_ROUND_VERSION_LEGACY",
+                   "CLAW_MEMORY_SESSION_ROUND_VERSION",
+                   "CLAW_MEMORY_SESSION_ROUND_KIND_NONE",
+                   "CLAW_MEMORY_SESSION_ROUND_KIND_TOOL",
+                   "CLAW_MEMORY_SESSION_ROUND_KIND_BATCH")),
     ):
         for name in names:
             declarations.append(re.search(r"(?m)^#define " + name + r"\s+[^\n]+", source).group(0) + "\n")
@@ -124,6 +129,7 @@ def main() -> None:
         "session_history_round_journal_tmp_path_dup",
         "session_history_checksum_update",
         "session_history_round_journal_checksum",
+        "session_history_round_journal_legacy_checksum",
         "session_history_round_journal_read",
         "session_history_round_journal_write",
         "session_history_round_journal_remove",
@@ -133,8 +139,10 @@ def main() -> None:
         "session_history_record_object_len", "session_history_write_index_header",
         "session_history_entry_count_from_idx_size", "session_history_index_free",
         "session_history_read_index_file", "session_history_validate_pair",
-        "session_history_stream_size", "session_history_round_tail_complete",
-        "session_history_round_recover", "session_history_read_record_into",
+        "session_history_stream_size", "session_history_round_tail_entry_valid",
+        "session_history_round_tail_complete",
+        "session_history_round_recover", "session_history_round_visible_count",
+        "session_history_read_record_into",
         "session_history_read_record_text", "session_history_append_loaded_record",
         "session_history_message_role", "session_history_message_role_is",
         "session_history_tool_call_count", "session_history_tool_call_id_at",
@@ -146,13 +154,14 @@ def main() -> None:
         "session_history_create_empty_pair",
         "session_load_json_unlocked", "session_history_open_pair_for_append",
         "session_history_build_text_record_json", "session_history_append_rollback",
-        "session_history_append_records", "session_history_append_indexed_record",
+        "session_history_append_journal_kind", "session_history_append_records",
+        "session_history_append_indexed_record",
         "session_history_analyze_turns", "session_history_compact_keep_record",
         "session_history_plan_compaction", "session_history_rewrite_compacted",
         "session_history_compact_if_needed", "claw_memory_session_validate_batch",
         "claw_memory_session_record_text_role",
         "session_history_free_prepared_records", "session_history_prepare_batch",
-        "session_history_batch_has_tool_records", "persist_context_unlocked",
+        "persist_context_unlocked",
         "session_history_insert_context_note", "claw_memory_history_recent_json",
     )
     functions = [function(utils, name) for name in utility_names]

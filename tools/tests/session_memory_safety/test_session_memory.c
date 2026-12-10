@@ -6,6 +6,7 @@
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -238,6 +239,10 @@ static const char s_two_call_full_results[] =
     "{\"role\":\"tool\",\"tool_call_id\":\"call-b\",\"content\":\"ok-b\"}]";
 static const char s_orphan_result[] =
     "[{\"role\":\"tool\",\"tool_call_id\":\"call-z\",\"content\":\"orphan\"}]";
+static const char s_text_user[] =
+    "{\"role\":\"user\",\"content\":\"batched user one\"}";
+static const char s_text_final[] =
+    "{\"role\":\"assistant\",\"content\":\"batched final one\"}";
 
 static void journal_paths_init(void)
 {
@@ -810,6 +815,121 @@ static void assert_prior_history(const char *json)
     assert_no_dangling_tool_messages(json);
 }
 
+/* A text batch is two independent records: either both become visible or
+ * neither may, because there is no tool structure to quarantine at load. */
+static void assert_text_batch_pair(const char *json, bool present)
+{
+    assert((strstr(json, "batched user one") != NULL) == present);
+    assert((strstr(json, "batched final one") != NULL) == present);
+}
+
+static esp_err_t append_text_batch(const claw_memory_session_append_record_t *records,
+                                   size_t count)
+{
+    FILE *data = NULL;
+    FILE *index = NULL;
+    char *journal = NULL;
+    esp_err_t err;
+
+    err = session_history_open_pair_for_append(data_path, index_path,
+                                               &data, &index, &journal);
+    if (err == ESP_OK) {
+        err = session_history_append_records(data, index, journal, records, count);
+    }
+    if (data && session_history_close_file(data) != ESP_OK && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    if (index && session_history_close_file(index) != ESP_OK && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    fault_free(journal);
+    return err;
+}
+
+/* Reopen and close the pair so the production recovery path runs. */
+static esp_err_t recover_pair(void)
+{
+    FILE *data = NULL;
+    FILE *index = NULL;
+    char *journal = NULL;
+    esp_err_t err;
+
+    err = session_history_open_pair_for_append(data_path, index_path,
+                                               &data, &index, &journal);
+    if (data && session_history_close_file(data) != ESP_OK && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    if (index && session_history_close_file(index) != ESP_OK && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    fault_free(journal);
+    return err;
+}
+
+/* Data bytes without an index entry: an interrupted append at the data or
+ * index-write boundary. */
+static void append_raw_data_only(const char *json, uint32_t *out_offset,
+                                 uint32_t *out_length)
+{
+    FILE *data = fopen(data_path, "ab");
+
+    assert(data);
+    assert(claw_memory_write_session_raw_record(data, json, out_offset, out_length) == ESP_OK);
+    assert(fclose(data) == 0);
+}
+
+static void append_raw_index_entry(uint32_t offset, uint32_t length, uint8_t type)
+{
+    claw_memory_session_index_entry_t entry = {
+        .offset = offset,
+        .length = length,
+        .record_type = type,
+        .backend_format = CLAW_MEMORY_BACKEND_FORMAT_OPENAI,
+    };
+    FILE *index = fopen(index_path, "ab");
+
+    assert(index);
+    assert(fwrite(&entry, sizeof(entry), 1, index) == 1);
+    assert(fclose(index) == 0);
+}
+
+/* Version-1 journals predate the kind field and only describe a tool round. */
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t header_size;
+    uint32_t committed_entry_count;
+    uint32_t committed_data_size;
+    uint32_t pending_entry_count;
+    uint32_t pending_data_size;
+    uint32_t checksum;
+} __attribute__((packed)) legacy_tool_journal_t;
+
+static void write_legacy_tool_journal(uint32_t committed_entries,
+                                      uint32_t committed_data,
+                                      uint32_t pending_entries,
+                                      uint32_t pending_data)
+{
+    legacy_tool_journal_t journal = {
+        .magic = CLAW_MEMORY_SESSION_ROUND_MAGIC,
+        .version = CLAW_MEMORY_SESSION_ROUND_VERSION_LEGACY,
+        .header_size = sizeof(legacy_tool_journal_t),
+        .committed_entry_count = committed_entries,
+        .committed_data_size = committed_data,
+        .pending_entry_count = pending_entries,
+        .pending_data_size = pending_data,
+    };
+    FILE *file;
+
+    journal.checksum = session_history_checksum_update(
+        CLAW_MEMORY_SESSION_CHECKSUM_SEED, &journal,
+        offsetof(legacy_tool_journal_t, checksum));
+    file = fopen(journal_path, "wb");
+    assert(file);
+    assert(fwrite(&journal, 1, sizeof(journal), file) == sizeof(journal));
+    assert(fclose(file) == 0);
+}
+
 static void tool_round_transaction_semantics(void)
 {
     char *json = NULL;
@@ -946,18 +1066,27 @@ static void persist_batch_uses_transaction(void)
     fault_free(json);
     memcpy(totals, io_calls, sizeof(totals));
 
-    /* A text-only batch never creates a round journal. */
+    /* A text-only batch is journaled as one transaction; one record keeps the
+     * fast path without a journal. */
     reset_faults();
     fixture(FIX_SMALL);
     measurement_reset();
     claw_core_context_persist_batch_t text_batch = batch;
     text_batch.records = text_records;
     assert(persist_context_unlocked(&text_batch, NULL) == ESP_OK);
-    assert(io_calls[IO_RENAME] == 0 && access(journal_path, F_OK) != 0);
+    assert(io_calls[IO_RENAME] == 1 && access(journal_path, F_OK) != 0);
     assert(index_entry_count() == 4);
     assert(session_load_json_unlocked("case", &json) == ESP_OK);
     assert(strstr(json, "batched user one") && strstr(json, "batched user two"));
     fault_free(json);
+    reset_faults();
+    fixture(FIX_SMALL);
+    measurement_reset();
+    claw_core_context_persist_batch_t single_batch = text_batch;
+    single_batch.record_count = 1;
+    assert(persist_context_unlocked(&single_batch, NULL) == ESP_OK);
+    assert(io_calls[IO_RENAME] == 0 && access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == 3);
 
     for (enum io_kind kind = IO_STAT; kind < IO_COUNT; kind++) {
         for (size_t failure = 1; failure <= totals[kind]; failure++) {
@@ -1001,6 +1130,563 @@ static void persist_batch_uses_transaction(void)
     printf("persist callback batch transaction: %zu fault cases PASS\n", cases);
 }
 
+static void text_batch_transaction_semantics(void)
+{
+    static const claw_memory_session_append_record_t pair_records[] = {
+        { .type = CLAW_CORE_CONTEXT_RECORD_USER, .json = s_text_user },
+        { .type = CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, .json = s_text_final },
+    };
+    static const char *const user_texts[] = {
+        "{\"role\":\"user\",\"content\":\"fanout one\"}",
+        "{\"role\":\"user\",\"content\":\"fanout two\"}",
+        "{\"role\":\"user\",\"content\":\"fanout three\"}",
+        "{\"role\":\"user\",\"content\":\"fanout four\"}",
+    };
+    claw_memory_session_append_record_t fanout[4] = {0};
+    claw_core_context_record_t final_record = {
+        .type = CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL,
+        .text = "persisted final text",
+    };
+    claw_core_context_persist_batch_t final_batch = {
+        .session_id = "case",
+        .records = &final_record,
+        .record_count = 1,
+    };
+    char *json = NULL;
+    size_t committed_entries = 0;
+    snapshot_t committed_data;
+
+    reset_faults();
+    fixture(FIX_SMALL);
+    committed_entries = index_entry_count();
+    committed_data = snapshot(data_path);
+    measurement_reset();
+    assert(append_text_batch(pair_records, 2) == ESP_OK);
+    assert(io_calls[IO_RENAME] == 1);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == committed_entries + 2);
+    snapshot_t appended = snapshot(data_path);
+    assert(appended.length == committed_data.length +
+                             strlen(s_text_user) + 1 + strlen(s_text_final) + 1);
+    assert(memcmp(appended.bytes, committed_data.bytes, committed_data.length) == 0);
+    assert(memcmp(appended.bytes + committed_data.length, s_text_user,
+                  strlen(s_text_user)) == 0);
+    assert(appended.bytes[committed_data.length + strlen(s_text_user)] == '\n');
+    free(appended.bytes);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert_prior_history(json);
+    assert_text_batch_pair(json, true);
+    fault_free(json);
+
+    /* A multi-record batch cannot be written without its journal path. */
+    {
+        FILE *data = NULL;
+        FILE *index = NULL;
+        char *journal = NULL;
+
+        assert(session_history_open_pair_for_append(data_path, index_path,
+                                                    &data, &index, &journal) == ESP_OK);
+        assert(journal != NULL);
+        assert(session_history_append_records(data, index, NULL, pair_records, 2) ==
+               ESP_ERR_INVALID_ARG);
+        assert(session_history_close_file(data) == ESP_OK);
+        assert(session_history_close_file(index) == ESP_OK);
+        fault_free(journal);
+    }
+    assert(index_entry_count() == committed_entries + 2);
+
+    /* One record keeps the fast path even when the caller offers a journal. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    committed_entries = index_entry_count();
+    measurement_reset();
+    assert(append_text_batch(pair_records, 1) == ESP_OK);
+    assert(io_calls[IO_RENAME] == 0 && access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == committed_entries + 1);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "batched user one") && !strstr(json, "batched final one"));
+    fault_free(json);
+
+    /* Every multi-record text batch is journaled, including a four-record one. */
+    for (size_t i = 0; i < sizeof(fanout) / sizeof(fanout[0]); i++) {
+        fanout[i].type = CLAW_CORE_CONTEXT_RECORD_USER;
+        fanout[i].json = user_texts[i];
+    }
+    reset_faults();
+    fixture(FIX_SMALL);
+    committed_entries = index_entry_count();
+    measurement_reset();
+    assert(append_text_batch(fanout, sizeof(fanout) / sizeof(fanout[0])) == ESP_OK);
+    assert(io_calls[IO_RENAME] == 1 && access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == committed_entries + 4);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "fanout one") && strstr(json, "fanout four"));
+    fault_free(json);
+
+    /* The production callback journals a user+final text batch the same way. */
+    {
+        claw_core_context_record_t pair[2] = {
+            { .type = CLAW_CORE_CONTEXT_RECORD_USER, .text = "batched user one" },
+            { .type = CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL,
+              .text = "batched final one" },
+        };
+        claw_core_context_persist_batch_t batch = {
+            .session_id = "case", .records = pair, .record_count = 2,
+        };
+
+        reset_faults();
+        fixture(FIX_SMALL);
+        committed_entries = index_entry_count();
+        measurement_reset();
+        assert(persist_context_unlocked(&batch, NULL) == ESP_OK);
+        assert(io_calls[IO_RENAME] == 1 && access(journal_path, F_OK) != 0);
+        assert(index_entry_count() == committed_entries + 2);
+        assert(session_load_json_unlocked("case", &json) == ESP_OK);
+        assert_text_batch_pair(json, true);
+        fault_free(json);
+    }
+
+    /* A lone final record still uses the fast path. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    committed_entries = index_entry_count();
+    measurement_reset();
+    assert(persist_context_unlocked(&final_batch, NULL) == ESP_OK);
+    assert(io_calls[IO_RENAME] == 0 && access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == committed_entries + 1);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "persisted final text"));
+    fault_free(json);
+
+    free(committed_data.bytes);
+    assert(live_allocations == 0);
+    puts("text-batch transaction success, raw bytes and single-record fast path: PASS");
+}
+
+static void text_batch_transaction_fault_windows(void)
+{
+    static const claw_memory_session_append_record_t records[] = {
+        { .type = CLAW_CORE_CONTEXT_RECORD_USER, .json = s_text_user },
+        { .type = CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, .json = s_text_final },
+    };
+    const size_t committed_entries = 2;
+    size_t totals[IO_COUNT];
+    size_t cases = 0;
+    char *json = NULL;
+
+    reset_faults();
+    fixture(FIX_SMALL);
+    measurement_reset();
+    assert(append_text_batch(records, 2) == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    memcpy(totals, io_calls, sizeof(totals));
+
+    for (enum io_kind kind = IO_STAT; kind < IO_COUNT; kind++) {
+        for (size_t failure = 1; failure <= totals[kind]; failure++) {
+            reset_faults();
+            fixture(FIX_SMALL);
+            measurement_reset();
+            snapshot_t before_data = snapshot(data_path);
+            snapshot_t before_index = snapshot(index_path);
+            bool present;
+            size_t expected_entries;
+
+            fail_io_kind = kind;
+            fail_io_at = failure;
+            esp_err_t err = append_text_batch(records, 2);
+            reset_faults();
+
+            /* Whatever was injected, the immediately following reader must
+             * never observe exactly one record of the two-record batch. */
+            json = NULL;
+            assert(session_load_json_unlocked("case", &json) == ESP_OK);
+            assert_prior_history(json);
+            present = strstr(json, "batched user one") != NULL;
+            assert(present == (strstr(json, "batched final one") != NULL));
+            if (err == ESP_OK) {
+                assert(present);
+            } else if (!present) {
+                /* Rolled back: the pair must be byte-identical to the state
+                 * before the attempted batch. */
+                unchanged(data_path, &before_data);
+                unchanged(index_path, &before_index);
+            }
+            fault_free(json);
+            free(before_data.bytes);
+            free(before_index.bytes);
+
+            /* The next writer reconciles any surviving journal and commits the
+             * batch exactly once. If the records were already durable (for
+             * example only the journal removal failed) the retry appends a
+             * second pair instead of duplicating the adopted one. */
+            expected_entries = committed_entries + 2 + (present ? 2 : 0);
+            reset_faults();
+            assert(append_text_batch(records, 2) == ESP_OK);
+            assert(access(journal_path, F_OK) != 0);
+            assert(index_entry_count() == expected_entries);
+            json = NULL;
+            assert(session_load_json_unlocked("case", &json) == ESP_OK);
+            assert_prior_history(json);
+            assert_text_batch_pair(json, true);
+            fault_free(json);
+            assert(live_allocations == 0);
+            cases++;
+        }
+    }
+    printf("text-batch transaction I/O fault windows: %zu cases PASS\n", cases);
+}
+
+static void text_batch_crash_visibility(void)
+{
+    static const claw_memory_session_append_record_t records[] = {
+        { .type = CLAW_CORE_CONTEXT_RECORD_USER, .json = s_text_user },
+        { .type = CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, .json = s_text_final },
+    };
+    const size_t committed_entries = 2;
+    const size_t pending_entries = 4;
+    const size_t pending_bytes = strlen(s_text_user) + 1 + strlen(s_text_final) + 1;
+    char *json = NULL;
+    size_t committed_data;
+    uint32_t user_offset = 0, user_length = 0;
+    uint32_t final_offset = 0, final_length = 0;
+
+    /* 1. Journal only: no batch byte exists yet. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    committed_data = file_size_bytes(data_path);
+    assert(session_history_round_journal_write(journal_path,
+                                               CLAW_MEMORY_SESSION_ROUND_KIND_BATCH,
+                                               committed_entries,
+                                               (uint32_t)committed_data,
+                                               pending_entries,
+                                               (uint32_t)(committed_data + pending_bytes)) == ESP_OK);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert_prior_history(json);
+    assert_text_batch_pair(json, false);
+    fault_free(json);
+    assert(claw_memory_history_recent_json("case", 20, &json) == ESP_OK);
+    assert_prior_history(json);
+    assert_text_batch_pair(json, false);
+    fault_free(json);
+    assert(recover_pair() == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == committed_entries);
+    assert(file_size_bytes(data_path) == committed_data);
+
+    /* 2. Journal plus all data bytes but no index entry: unindexed tail bytes
+     * stay invisible and are truncated by the next writer. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    committed_data = file_size_bytes(data_path);
+    assert(session_history_round_journal_write(journal_path,
+                                               CLAW_MEMORY_SESSION_ROUND_KIND_BATCH,
+                                               committed_entries,
+                                               (uint32_t)committed_data,
+                                               pending_entries,
+                                               (uint32_t)(committed_data + pending_bytes)) == ESP_OK);
+    append_raw_data_only(s_text_user, &user_offset, &user_length);
+    append_raw_data_only(s_text_final, &final_offset, &final_length);
+    assert(index_entry_count() == committed_entries);
+    assert(file_size_bytes(data_path) == committed_data + pending_bytes);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert_prior_history(json);
+    assert_text_batch_pair(json, false);
+    fault_free(json);
+    assert(recover_pair() == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == committed_entries);
+    assert(file_size_bytes(data_path) == committed_data);
+    assert(append_text_batch(records, 2) == ESP_OK);
+    assert(index_entry_count() == committed_entries + 2);
+
+    /* 3. Journal plus all data plus the first index entry: the partial batch
+     * must not become visible, and recovery must truncate it away. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    committed_data = file_size_bytes(data_path);
+    assert(session_history_round_journal_write(journal_path,
+                                               CLAW_MEMORY_SESSION_ROUND_KIND_BATCH,
+                                               committed_entries,
+                                               (uint32_t)committed_data,
+                                               pending_entries,
+                                               (uint32_t)(committed_data + pending_bytes)) == ESP_OK);
+    append_raw_data_only(s_text_user, &user_offset, &user_length);
+    append_raw_data_only(s_text_final, &final_offset, &final_length);
+    append_raw_index_entry(user_offset, user_length, CLAW_CORE_CONTEXT_RECORD_USER);
+    assert(index_entry_count() == committed_entries + 1);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert_prior_history(json);
+    assert_text_batch_pair(json, false);
+    fault_free(json);
+    assert(claw_memory_history_recent_json("case", 20, &json) == ESP_OK);
+    assert_prior_history(json);
+    assert_text_batch_pair(json, false);
+    fault_free(json);
+    assert(recover_pair() == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == committed_entries);
+    assert(file_size_bytes(data_path) == committed_data);
+    assert(append_text_batch(records, 2) == ESP_OK);
+    assert(index_entry_count() == committed_entries + 2);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert_text_batch_pair(json, true);
+    fault_free(json);
+
+    /* 3b. A four-record batch interrupted after two of its four index entries:
+     * the two visible records must not be exposed without their successors. */
+    {
+        static const claw_memory_session_append_record_t fanout[4] = {
+            { .type = CLAW_CORE_CONTEXT_RECORD_USER,
+              .json = "{\"role\":\"user\",\"content\":\"partial one\"}" },
+            { .type = CLAW_CORE_CONTEXT_RECORD_USER,
+              .json = "{\"role\":\"user\",\"content\":\"partial two\"}" },
+            { .type = CLAW_CORE_CONTEXT_RECORD_USER,
+              .json = "{\"role\":\"user\",\"content\":\"partial three\"}" },
+            { .type = CLAW_CORE_CONTEXT_RECORD_USER,
+              .json = "{\"role\":\"user\",\"content\":\"partial four\"}" },
+        };
+        uint32_t offsets[4] = {0};
+        uint32_t lengths[4] = {0};
+        size_t batch_bytes = 0;
+
+        for (size_t i = 0; i < 4; i++) {
+            batch_bytes += strlen(fanout[i].json) + 1;
+        }
+        reset_faults();
+        fixture(FIX_SMALL);
+        committed_data = file_size_bytes(data_path);
+        assert(session_history_round_journal_write(journal_path,
+                                                   CLAW_MEMORY_SESSION_ROUND_KIND_BATCH,
+                                                   committed_entries,
+                                                   (uint32_t)committed_data,
+                                                   (uint32_t)(committed_entries + 4),
+                                                   (uint32_t)(committed_data + batch_bytes)) == ESP_OK);
+        for (size_t i = 0; i < 4; i++) {
+            append_raw_data_only(fanout[i].json, &offsets[i], &lengths[i]);
+        }
+        append_raw_index_entry(offsets[0], lengths[0], CLAW_CORE_CONTEXT_RECORD_USER);
+        append_raw_index_entry(offsets[1], lengths[1], CLAW_CORE_CONTEXT_RECORD_USER);
+        assert(index_entry_count() == committed_entries + 2);
+        assert(session_load_json_unlocked("case", &json) == ESP_OK);
+        assert_prior_history(json);
+        assert(!strstr(json, "partial one") && !strstr(json, "partial two"));
+        fault_free(json);
+        assert(claw_memory_history_recent_json("case", 20, &json) == ESP_OK);
+        assert_prior_history(json);
+        assert(!strstr(json, "partial one") && !strstr(json, "partial two"));
+        fault_free(json);
+        assert(recover_pair() == ESP_OK);
+        assert(access(journal_path, F_OK) != 0);
+        assert(index_entry_count() == committed_entries);
+        assert(file_size_bytes(data_path) == committed_data);
+        assert(append_text_batch(fanout, 4) == ESP_OK);
+        assert(index_entry_count() == committed_entries + 4);
+        assert(session_load_json_unlocked("case", &json) == ESP_OK);
+        assert(strstr(json, "partial one") && strstr(json, "partial four"));
+        fault_free(json);
+    }
+
+    /* 4. Journal plus the complete pending tail: fully durable and visible,
+     * then adopted by the next writer without duplicating it. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    committed_data = file_size_bytes(data_path);
+    assert(session_history_round_journal_write(journal_path,
+                                               CLAW_MEMORY_SESSION_ROUND_KIND_BATCH,
+                                               committed_entries,
+                                               (uint32_t)committed_data,
+                                               pending_entries,
+                                               (uint32_t)(committed_data + pending_bytes)) == ESP_OK);
+    append_raw_data_only(s_text_user, &user_offset, &user_length);
+    append_raw_data_only(s_text_final, &final_offset, &final_length);
+    append_raw_index_entry(user_offset, user_length, CLAW_CORE_CONTEXT_RECORD_USER);
+    append_raw_index_entry(final_offset, final_length,
+                           CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL);
+    assert(index_entry_count() == pending_entries);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert_text_batch_pair(json, true);
+    fault_free(json);
+    assert(recover_pair() == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == pending_entries);
+    assert(file_size_bytes(data_path) == committed_data + pending_bytes);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert_text_batch_pair(json, true);
+    fault_free(json);
+    assert(append_text_batch(records, 2) == ESP_OK);
+    assert(index_entry_count() == pending_entries + 2);
+
+    /* 5. A version-1 tool-round journal is still read as a tool round. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    committed_data = file_size_bytes(data_path);
+    write_legacy_tool_journal((uint32_t)committed_entries, (uint32_t)committed_data,
+                              (uint32_t)(committed_entries + 2),
+                              (uint32_t)(committed_data + strlen(s_tool_assistant) + 1 +
+                                         strlen(s_tool_results) + 1));
+    append_raw_data_only(s_tool_assistant, &user_offset, &user_length);
+    append_raw_data_only(s_tool_results, &final_offset, &final_length);
+    append_raw_index_entry(user_offset, user_length,
+                           CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL);
+    append_raw_index_entry(final_offset, final_length,
+                           CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT);
+    assert(file_size_bytes(journal_path) == 28);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert(strstr(json, "call-1") && strstr(json, "output-1"));
+    assert_no_dangling_tool_messages(json);
+    fault_free(json);
+    assert(recover_pair() == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == committed_entries + 2);
+
+    /* 6. A version-1 journal with an incomplete tool round is rolled back. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    committed_data = file_size_bytes(data_path);
+    write_legacy_tool_journal((uint32_t)committed_entries, (uint32_t)committed_data,
+                              (uint32_t)(committed_entries + 2),
+                              (uint32_t)(committed_data + strlen(s_tool_assistant) + 1 +
+                                         strlen(s_tool_results) + 1));
+    append_raw_data_only(s_tool_assistant, &user_offset, &user_length);
+    append_raw_data_only(s_tool_results, &final_offset, &final_length);
+    append_raw_index_entry(user_offset, user_length,
+                           CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert_prior_history(json);
+    assert(!strstr(json, "call-1"));
+    fault_free(json);
+    assert(recover_pair() == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == committed_entries);
+    assert(file_size_bytes(data_path) == committed_data);
+
+    assert(live_allocations == 0);
+    puts("text-batch crash windows, next-writer recovery and legacy journals: PASS");
+}
+
+static void text_batch_journal_kind_and_retention(void)
+{
+    static const claw_memory_session_append_record_t records[] = {
+        { .type = CLAW_CORE_CONTEXT_RECORD_USER, .json = s_text_user },
+        { .type = CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, .json = s_text_final },
+    };
+    claw_memory_session_round_journal_t journal = {0};
+    bool exists = false;
+    char *json = NULL;
+
+    /* A post-commit journal-removal failure retains the journal. The durable
+     * marker must describe the batch kind, and the next writer adopts it
+     * instead of duplicating or discarding the fully written records. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    measurement_reset();
+    fail_io_kind = IO_UNLINK;
+    fail_io_at = 1;
+    assert(append_text_batch(records, 2) == ESP_OK);
+    reset_faults();
+    assert(access(journal_path, F_OK) == 0);
+    assert(file_size_bytes(journal_path) == 32);
+    assert(session_history_round_journal_read(journal_path, &journal, &exists) == ESP_OK);
+    assert(exists);
+    assert(journal.kind == CLAW_MEMORY_SESSION_ROUND_KIND_BATCH);
+    assert(journal.committed_entry_count == 2 && journal.pending_entry_count == 4);
+    assert(journal.pending_data_size > journal.committed_data_size);
+
+    /* Readers expose the durable tail, and the next writer adopts it. */
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert_text_batch_pair(json, true);
+    fault_free(json);
+    assert(recover_pair() == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == 4);
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    assert_text_batch_pair(json, true);
+    fault_free(json);
+
+    /* A tool round keeps the typed journal kind. */
+    reset_faults();
+    fixture(FIX_SMALL);
+    measurement_reset();
+    fail_io_kind = IO_UNLINK;
+    fail_io_at = 1;
+    assert(append_tool_round(s_tool_assistant, s_tool_results) == ESP_OK);
+    reset_faults();
+    assert(access(journal_path, F_OK) == 0);
+    assert(session_history_round_journal_read(journal_path, &journal, &exists) == ESP_OK);
+    assert(exists && journal.kind == CLAW_MEMORY_SESSION_ROUND_KIND_TOOL);
+    assert(recover_pair() == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == 4);
+
+    assert(live_allocations == 0);
+    puts("durable batch journal kind and post-commit adoption: PASS");
+}
+
+static void text_batch_persist_callback_fault_windows(void)
+{
+    static const claw_core_context_record_t text_records[] = {
+        { .type = CLAW_CORE_CONTEXT_RECORD_USER, .text = "batched user one" },
+        { .type = CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL, .text = "batched final one" },
+    };
+    claw_core_context_persist_batch_t batch = {
+        .session_id = "case",
+        .request = NULL,
+        .records = text_records,
+        .record_count = 2,
+        .turn_completed = false,
+        .turn_successful = false,
+    };
+    size_t totals[IO_COUNT];
+    size_t cases = 0;
+    char *json = NULL;
+
+    reset_faults();
+    fixture(FIX_SMALL);
+    measurement_reset();
+    assert(persist_context_unlocked(&batch, NULL) == ESP_OK);
+    assert(access(journal_path, F_OK) != 0);
+    assert(index_entry_count() == 4);
+    memcpy(totals, io_calls, sizeof(totals));
+
+    for (enum io_kind kind = IO_STAT; kind < IO_COUNT; kind++) {
+        for (size_t failure = 1; failure <= totals[kind]; failure++) {
+            reset_faults();
+            fixture(FIX_SMALL);
+            measurement_reset();
+            bool present;
+            size_t expected_entries;
+
+            fail_io_kind = kind;
+            fail_io_at = failure;
+            esp_err_t err = persist_context_unlocked(&batch, NULL);
+            reset_faults();
+
+            json = NULL;
+            assert(session_load_json_unlocked("case", &json) == ESP_OK);
+            assert_prior_history(json);
+            present = strstr(json, "batched user one") != NULL;
+            assert(present == (strstr(json, "batched final one") != NULL));
+            if (err == ESP_OK) {
+                assert(present);
+            }
+            fault_free(json);
+
+            expected_entries = 4 + (present ? 2 : 0);
+            reset_faults();
+            assert(persist_context_unlocked(&batch, NULL) == ESP_OK);
+            assert(access(journal_path, F_OK) != 0);
+            assert(index_entry_count() == expected_entries);
+            json = NULL;
+            assert(session_load_json_unlocked("case", &json) == ESP_OK);
+            assert_text_batch_pair(json, true);
+            fault_free(json);
+            assert(live_allocations == 0);
+            cases++;
+        }
+    }
+    printf("text-batch persist callback fault windows: %zu cases PASS\n", cases);
+}
+
 static void interrupted_round_recovery(void)
 {
     const size_t committed_entries = 2;
@@ -1013,7 +1699,9 @@ static void interrupted_round_recovery(void)
     reset_faults();
     fixture(FIX_SMALL);
     size_t committed_data = file_size_bytes(data_path);
-    assert(session_history_round_journal_write(journal_path, committed_entries,
+    assert(session_history_round_journal_write(journal_path,
+                                               CLAW_MEMORY_SESSION_ROUND_KIND_TOOL,
+                                               committed_entries,
                                                (uint32_t)committed_data, pending_entries,
                                                (uint32_t)(committed_data + assistant_bytes +
                                                           result_bytes)) == ESP_OK);
@@ -1046,7 +1734,9 @@ static void interrupted_round_recovery(void)
     reset_faults();
     fixture(FIX_SMALL);
     committed_data = file_size_bytes(data_path);
-    assert(session_history_round_journal_write(journal_path, committed_entries,
+    assert(session_history_round_journal_write(journal_path,
+                                               CLAW_MEMORY_SESSION_ROUND_KIND_TOOL,
+                                               committed_entries,
                                                (uint32_t)committed_data, pending_entries,
                                                (uint32_t)(committed_data + assistant_bytes +
                                                           result_bytes)) == ESP_OK);
@@ -1072,7 +1762,9 @@ static void interrupted_round_recovery(void)
     reset_faults();
     fixture(FIX_SMALL);
     committed_data = file_size_bytes(data_path);
-    assert(session_history_round_journal_write(journal_path, committed_entries,
+    assert(session_history_round_journal_write(journal_path,
+                                               CLAW_MEMORY_SESSION_ROUND_KIND_TOOL,
+                                               committed_entries,
                                                (uint32_t)committed_data, pending_entries,
                                                (uint32_t)(committed_data + assistant_bytes +
                                                           result_bytes)) == ESP_OK);
@@ -1112,7 +1804,8 @@ static void interrupted_round_recovery(void)
             assert(fwrite("bad", 1, 3, file) == 3);
             assert(fclose(file) == 0);
         } else {
-            assert(session_history_round_journal_write(journal_path, 9, 9, 10, 10) == ESP_OK);
+            assert(session_history_round_journal_write(
+                       journal_path, CLAW_MEMORY_SESSION_ROUND_KIND_TOOL, 9, 9, 10, 10) == ESP_OK);
         }
         data = NULL;
         index = NULL;
@@ -1586,6 +2279,11 @@ int main(void)
     tool_round_transaction_semantics();
     tool_round_transaction_fault_windows();
     persist_batch_uses_transaction();
+    text_batch_transaction_semantics();
+    text_batch_transaction_fault_windows();
+    text_batch_crash_visibility();
+    text_batch_journal_kind_and_retention();
+    text_batch_persist_callback_fault_windows();
     interrupted_round_recovery();
     legacy_dangling_round_quarantine();
     torn_index_tail_recovery();

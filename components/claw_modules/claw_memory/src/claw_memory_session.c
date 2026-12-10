@@ -136,10 +136,7 @@ typedef struct {
     char *owned_json;
 } claw_memory_session_append_record_t;
 
-/* Write-ahead marker for one bounded tool-round append. It records the exact
- * committed pair state and the state expected after the batch, so an
- * interrupted append is either adopted in full or truncated back. The journal
- * lives next to the active pair and never changes the data/index format. */
+/* Fields shared by every round-journal version. */
 typedef struct {
     uint32_t magic;
     uint16_t version;
@@ -148,6 +145,24 @@ typedef struct {
     uint32_t committed_data_size;
     uint32_t pending_entry_count;
     uint32_t pending_data_size;
+} __attribute__((packed)) claw_memory_session_round_journal_header_t;
+
+/* Write-ahead marker for one bounded multi-record append. It records the exact
+ * committed pair state and the state expected after the batch, so an
+ * interrupted append is either adopted in full or truncated back. The journal
+ * lives next to the active pair and never changes the data/index format.
+ * Version 1 markers (still accepted on read) predate `kind` and can only
+ * describe an assistant-tool/tool-result round. */
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t header_size;
+    uint32_t committed_entry_count;
+    uint32_t committed_data_size;
+    uint32_t pending_entry_count;
+    uint32_t pending_data_size;
+    uint16_t kind;
+    uint16_t reserved;
     uint32_t checksum;
 } __attribute__((packed)) claw_memory_session_round_journal_t;
 
@@ -160,7 +175,15 @@ typedef struct {
  * headroom for a future multi-result round without allowing unbounded stack. */
 #define CLAW_MEMORY_SESSION_APPEND_BATCH_MAX 8
 #define CLAW_MEMORY_SESSION_ROUND_MAGIC 0x31444852u /* RHD1 */
-#define CLAW_MEMORY_SESSION_ROUND_VERSION 1
+#define CLAW_MEMORY_SESSION_ROUND_VERSION_LEGACY 1
+#define CLAW_MEMORY_SESSION_ROUND_VERSION 2
+/* Journal kinds. A tool round must keep its strict call/result shape after a
+ * crash; every other batch is adopted whenever the whole pending tail is
+ * present and re-validates, so a partially written text batch is never
+ * exposed. `NONE` selects the single-record fast path (no journal). */
+#define CLAW_MEMORY_SESSION_ROUND_KIND_NONE  0
+#define CLAW_MEMORY_SESSION_ROUND_KIND_TOOL  1
+#define CLAW_MEMORY_SESSION_ROUND_KIND_BATCH 2
 #define CLAW_MEMORY_SESSION_SIZE_WARNING \
     "Session history is still too large after compaction. Please create a new conversation by sending \
     the command `/session new [name]`, and delete the old session by `/session delete <name>` due to limited storage space."
@@ -169,8 +192,13 @@ _Static_assert(sizeof(claw_memory_session_index_header_t) == 8,
                "session history index header size must remain fixed");
 _Static_assert(sizeof(claw_memory_session_index_entry_t) == 10,
                "session history index entry must contain only offset, length, type, and backend format");
-_Static_assert(sizeof(claw_memory_session_round_journal_t) == 28,
+_Static_assert(sizeof(claw_memory_session_round_journal_header_t) == 24,
+               "legacy session history round journal must remain a fixed 24-byte header");
+_Static_assert(sizeof(claw_memory_session_round_journal_t) == 32,
                "session history round journal must remain a fixed small record");
+_Static_assert(offsetof(claw_memory_session_round_journal_t, kind) ==
+                   sizeof(claw_memory_session_round_journal_header_t),
+               "the journal kind must follow the legacy header bytes");
 
 static claw_memory_pending_summary_t *claw_memory_find_pending_summary(const char *session_id)
 {
@@ -828,15 +856,31 @@ static uint32_t session_history_round_journal_checksum(
         offsetof(claw_memory_session_round_journal_t, checksum));
 }
 
+/* Version 1 journals checksum only the legacy 24-byte header. */
+static uint32_t session_history_round_journal_legacy_checksum(
+    const claw_memory_session_round_journal_header_t *header)
+{
+    return session_history_checksum_update(
+        CLAW_MEMORY_SESSION_CHECKSUM_SEED,
+        header,
+        sizeof(*header));
+}
+
 /* Only a complete, checksummed marker is trusted. A missing file is simply an
- * absent transaction; any unreadable or inconsistent marker fails closed. */
+ * absent transaction; any unreadable or inconsistent marker fails closed. A
+ * version 1 marker is read as a tool round because that was its only kind. */
 static esp_err_t session_history_round_journal_read(
     const char *path,
     claw_memory_session_round_journal_t *out_journal,
     bool *out_exists)
 {
     FILE *file = NULL;
+    claw_memory_session_round_journal_header_t header = {0};
     claw_memory_session_round_journal_t journal = {0};
+    uint32_t legacy_checksum = 0;
+    uint32_t checksum = 0;
+    uint16_t kind = 0;
+    uint16_t reserved = 0;
     bool complete = true;
 
     if (!path || !out_journal || !out_exists) {
@@ -849,8 +893,29 @@ static esp_err_t session_history_round_journal_read(
     if (!file) {
         return errno == ENOENT ? ESP_OK : ESP_FAIL;
     }
-    if (fread(&journal, 1, sizeof(journal), file) != sizeof(journal) ||
-            fgetc(file) != EOF) {
+    if (fread(&header, 1, sizeof(header), file) != sizeof(header) ||
+            header.magic != CLAW_MEMORY_SESSION_ROUND_MAGIC) {
+        complete = false;
+    } else if (header.version == CLAW_MEMORY_SESSION_ROUND_VERSION_LEGACY) {
+        /* The legacy marker was the 24-byte header plus its checksum. */
+        if (header.header_size != sizeof(header) + sizeof(legacy_checksum) ||
+                fread(&legacy_checksum, 1, sizeof(legacy_checksum), file) !=
+                    sizeof(legacy_checksum) ||
+                legacy_checksum != session_history_round_journal_legacy_checksum(&header)) {
+            complete = false;
+        }
+        kind = CLAW_MEMORY_SESSION_ROUND_KIND_TOOL;
+    } else if (header.version == CLAW_MEMORY_SESSION_ROUND_VERSION) {
+        if (header.header_size != sizeof(journal) ||
+                fread(&kind, 1, sizeof(kind), file) != sizeof(kind) ||
+                fread(&reserved, 1, sizeof(reserved), file) != sizeof(reserved) ||
+                fread(&checksum, 1, sizeof(checksum), file) != sizeof(checksum)) {
+            complete = false;
+        }
+    } else {
+        complete = false;
+    }
+    if (complete && fgetc(file) != EOF) {
         complete = false;
     }
     if (session_history_close_file(file) != ESP_OK) {
@@ -860,11 +925,25 @@ static esp_err_t session_history_round_journal_read(
         ESP_LOGW(TAG, "session history round journal %s is incomplete", path);
         return ESP_ERR_INVALID_STATE;
     }
-    if (journal.magic != CLAW_MEMORY_SESSION_ROUND_MAGIC ||
-            journal.version != CLAW_MEMORY_SESSION_ROUND_VERSION ||
-            journal.header_size != sizeof(journal) ||
+
+    journal.magic = header.magic;
+    journal.version = header.version;
+    journal.header_size = header.header_size;
+    journal.committed_entry_count = header.committed_entry_count;
+    journal.committed_data_size = header.committed_data_size;
+    journal.pending_entry_count = header.pending_entry_count;
+    journal.pending_data_size = header.pending_data_size;
+    journal.kind = kind;
+    journal.reserved = reserved;
+    journal.checksum = checksum;
+    if (journal.version == CLAW_MEMORY_SESSION_ROUND_VERSION &&
             journal.checksum != session_history_round_journal_checksum(&journal)) {
         ESP_LOGW(TAG, "session history round journal %s is invalid", path);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (journal.kind != CLAW_MEMORY_SESSION_ROUND_KIND_TOOL &&
+            journal.kind != CLAW_MEMORY_SESSION_ROUND_KIND_BATCH) {
+        ESP_LOGW(TAG, "session history round journal %s has an unknown kind", path);
         return ESP_ERR_INVALID_STATE;
     }
     if (journal.pending_entry_count <= journal.committed_entry_count ||
@@ -882,6 +961,7 @@ static esp_err_t session_history_round_journal_read(
 
 static esp_err_t session_history_round_journal_write(
     const char *path,
+    uint16_t kind,
     uint32_t committed_entry_count,
     uint32_t committed_data_size,
     uint32_t pending_entry_count,
@@ -896,6 +976,10 @@ static esp_err_t session_history_round_journal_write(
     if (!path || !path[0]) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (kind != CLAW_MEMORY_SESSION_ROUND_KIND_TOOL &&
+            kind != CLAW_MEMORY_SESSION_ROUND_KIND_BATCH) {
+        return ESP_ERR_INVALID_ARG;
+    }
     tmp_path = session_history_round_journal_tmp_path_dup(path);
     if (!tmp_path) {
         return ESP_ERR_NO_MEM;
@@ -908,6 +992,8 @@ static esp_err_t session_history_round_journal_write(
     journal.committed_data_size = committed_data_size;
     journal.pending_entry_count = pending_entry_count;
     journal.pending_data_size = pending_data_size;
+    journal.kind = kind;
+    journal.reserved = 0;
     journal.checksum = session_history_round_journal_checksum(&journal);
 
     /* Stage and sync the marker first. A torn staging file is never visible
@@ -1333,11 +1419,38 @@ static esp_err_t session_history_stream_size(FILE *file, size_t *out_size)
     return ESP_OK;
 }
 
-/* A durable journal is only adopted when every trailing entry is one complete
- * assistant-tool/tool-result pair whose record bounds are inside the data file.
- * The caller then re-parses the whole pair before removing the journal. */
+/* One trailing index entry is adoptable only when its record bounds are inside
+ * the data file. A tool round additionally keeps its strict call/result shape,
+ * because a partially written round must be rolled back rather than adopted. */
+static bool session_history_round_tail_entry_valid(
+    uint16_t kind,
+    uint32_t position,
+    const claw_memory_session_index_entry_t *entry,
+    size_t data_size)
+{
+    if (!entry || entry->length == 0 ||
+            entry->offset > data_size ||
+            entry->length > data_size - entry->offset ||
+            !session_history_record_type_valid(entry->record_type) ||
+            !session_history_backend_format_valid(entry->backend_format)) {
+        return false;
+    }
+    if (kind == CLAW_MEMORY_SESSION_ROUND_KIND_TOOL) {
+        claw_core_context_record_type_t expected =
+            (position % 2) == 0 ? CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL
+                                : CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT;
+
+        return (claw_core_context_record_type_t)entry->record_type == expected;
+    }
+    return kind == CLAW_MEMORY_SESSION_ROUND_KIND_BATCH;
+}
+
+/* A durable journal is only adopted when every trailing entry of its pending
+ * tail is complete and inside the data file. The caller then re-parses the
+ * whole pair before removing the journal. */
 static bool session_history_round_tail_complete(
     FILE *idx_file,
+    uint16_t kind,
     uint32_t committed_entry_count,
     uint32_t pending_entry_count,
     size_t data_size)
@@ -1349,8 +1462,12 @@ static bool session_history_round_tail_complete(
     if (!idx_file || pending_entry_count <= committed_entry_count) {
         return false;
     }
+    if (kind != CLAW_MEMORY_SESSION_ROUND_KIND_TOOL &&
+            kind != CLAW_MEMORY_SESSION_ROUND_KIND_BATCH) {
+        return false;
+    }
     count = pending_entry_count - committed_entry_count;
-    if ((count % 2) != 0) {
+    if (kind == CLAW_MEMORY_SESSION_ROUND_KIND_TOOL && (count % 2) != 0) {
         return false;
     }
     if (fseek(idx_file,
@@ -1361,27 +1478,19 @@ static bool session_history_round_tail_complete(
         return false;
     }
     for (i = 0; i < count; i++) {
-        claw_core_context_record_type_t expected =
-            (i % 2) == 0 ? CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL
-                         : CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT;
-
         if (fread(&entry, 1, sizeof(entry), idx_file) != sizeof(entry)) {
             return false;
         }
-        if ((claw_core_context_record_type_t)entry.record_type != expected ||
-                entry.length == 0 ||
-                entry.offset > data_size ||
-                entry.length > data_size - entry.offset ||
-                !session_history_backend_format_valid(entry.backend_format)) {
+        if (!session_history_round_tail_entry_valid(kind, i, &entry, data_size)) {
             return false;
         }
     }
     return true;
 }
 
-/* Reconcile a journal left by an interrupted tool-round append. The journal is
- * the only authority for the rollback point; without it no truncation is ever
- * attempted here. */
+/* Reconcile a journal left by an interrupted append of any multi-record batch.
+ * The journal is the only authority for the rollback point; without it no
+ * truncation is ever attempted here. */
 static esp_err_t session_history_round_recover(FILE *data_file,
                                                FILE *idx_file,
                                                const char *data_path,
@@ -1450,6 +1559,7 @@ static esp_err_t session_history_round_recover(FILE *data_file,
     if (entry_count == journal.pending_entry_count &&
             data_size == journal.pending_data_size &&
             session_history_round_tail_complete(idx_file,
+                                                journal.kind,
                                                 journal.committed_entry_count,
                                                 journal.pending_entry_count,
                                                 data_size)) {
@@ -1462,12 +1572,12 @@ static esp_err_t session_history_round_recover(FILE *data_file,
             err = session_history_round_journal_remove(journal_path);
             if (err == ESP_OK) {
                 ESP_LOGW(TAG,
-                         "adopted completed tool round after interrupted append: %s",
+                         "adopted completed append after interrupted write: %s",
                          journal_path);
             }
             goto cleanup;
         }
-        ESP_LOGW(TAG, "completed tool round did not re-validate; rolling it back");
+        ESP_LOGW(TAG, "completed append did not re-validate; rolling it back");
     }
 
     /* Remove the index tail first: if data truncation fails afterwards the
@@ -1490,12 +1600,88 @@ static esp_err_t session_history_round_recover(FILE *data_file,
     if (err != ESP_OK) {
         goto cleanup;
     }
-    ESP_LOGW(TAG, "rolled back interrupted tool round: %s", journal_path);
+    ESP_LOGW(TAG, "rolled back interrupted append: %s", journal_path);
     err = ESP_OK;
 
 cleanup:
     session_history_index_free(&index);
     return err;
+}
+
+/* A durable journal also governs visibility: before the next writer reconciles
+ * it, a reader must never expose a partially appended batch. A journal that is
+ * absent, is not a readable record (invalid or incomplete content) or does not
+ * describe the current pair is not authoritative, so every complete index
+ * entry is exposed as before. Allocation and I/O failures are propagated
+ * because the pair state is then unknown. */
+static esp_err_t session_history_round_visible_count(
+    const char *data_path,
+    const claw_memory_session_index_t *index,
+    size_t *out_count)
+{
+    char *journal_path = NULL;
+    claw_memory_session_round_journal_t journal = {0};
+    bool exists = false;
+    bool data_exists = false;
+    size_t data_size = 0;
+    size_t tail_count;
+    size_t i;
+    bool tail_complete;
+    esp_err_t err;
+
+    if (!data_path || !index || !out_count) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_count = index->count;
+
+    journal_path = session_history_round_journal_path_dup(data_path);
+    if (!journal_path) {
+        return ESP_ERR_NO_MEM;
+    }
+    err = session_history_round_journal_read(journal_path, &journal, &exists);
+    free(journal_path);
+    if (err == ESP_ERR_INVALID_STATE) {
+        return ESP_OK;
+    }
+    if (err != ESP_OK || !exists) {
+        return err;
+    }
+    err = session_history_file_info(data_path, &data_exists, &data_size);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (!data_exists) {
+        return ESP_OK;
+    }
+    if (index->count < journal.committed_entry_count ||
+            index->count > journal.pending_entry_count ||
+            data_size < journal.committed_data_size ||
+            data_size > journal.pending_data_size) {
+        return ESP_OK;
+    }
+
+    /* Expose the whole tail only when it is fully durable, exactly as the next
+     * writer would adopt it. Any intermediate state exposes the committed
+     * prefix only, so a partially written batch is never visible. */
+    tail_count = index->count - journal.committed_entry_count;
+    tail_complete = tail_count > 0;
+    if (tail_complete && journal.kind == CLAW_MEMORY_SESSION_ROUND_KIND_TOOL) {
+        tail_complete = (tail_count % 2) == 0;
+    }
+    for (i = 0; tail_complete && i < tail_count; i++) {
+        tail_complete = session_history_round_tail_entry_valid(
+            journal.kind,
+            (uint32_t)i,
+            &index->entries[journal.committed_entry_count + i],
+            data_size);
+    }
+    if (index->count == journal.pending_entry_count &&
+            data_size == journal.pending_data_size &&
+            tail_complete) {
+        return ESP_OK;
+    }
+    *out_count = journal.committed_entry_count;
+    return ESP_OK;
 }
 
 static esp_err_t session_history_read_record_into(FILE *file,
@@ -2121,6 +2307,8 @@ static esp_err_t session_load_json_unlocked(const char *session_id, char **out_j
     claw_memory_session_pair_t pair = {0};
     FILE *file = NULL;
     claw_memory_session_index_t index = {0};
+    claw_memory_session_index_t view = {0};
+    size_t visible_count = 0;
     char *json = NULL;
     esp_err_t err;
 
@@ -2146,7 +2334,11 @@ static esp_err_t session_load_json_unlocked(const char *session_id, char **out_j
     if (err != ESP_OK) {
         goto cleanup;
     }
-    if (index.count == 0) {
+    err = session_history_round_visible_count(pair.data_path, &index, &visible_count);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
+    if (visible_count == 0) {
         err = ESP_ERR_NOT_FOUND;
         goto cleanup;
     }
@@ -2158,7 +2350,9 @@ static esp_err_t session_load_json_unlocked(const char *session_id, char **out_j
         goto cleanup;
     }
 
-    err = session_history_load_indexed_json(file, &index, &json);
+    view.entries = index.entries;
+    view.count = visible_count;
+    err = session_history_load_indexed_json(file, &view, &json);
 
 cleanup:
     if (file && session_history_close_file(file) != ESP_OK && err == ESP_OK) {
@@ -2412,16 +2606,43 @@ static esp_err_t session_history_append_rollback(FILE *data_file,
     return ESP_OK;
 }
 
+/* Classify one batch for the journal. Only the canonical assistant-tool/result
+ * alternation needs the strict tool-round tail rule; every other batch with
+ * more than one record is journaled as a generic batch. A single record needs
+ * no journal: its one index entry either commits completely or stays an
+ * unreachable/tolerated tail. */
+static uint16_t session_history_append_journal_kind(
+    const claw_memory_session_append_record_t *records,
+    size_t record_count)
+{
+    size_t i;
+
+    if (!records || record_count < 2) {
+        return CLAW_MEMORY_SESSION_ROUND_KIND_NONE;
+    }
+    for (i = 0; i < record_count; i++) {
+        claw_core_context_record_type_t expected =
+            (i % 2) == 0 ? CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL
+                         : CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT;
+
+        if (records[i].type != expected) {
+            return CLAW_MEMORY_SESSION_ROUND_KIND_BATCH;
+        }
+    }
+    return CLAW_MEMORY_SESSION_ROUND_KIND_TOOL;
+}
+
 /* Append a bounded batch as one recoverable unit.
  *
- * With a journal (tool rounds): the marker is durable before the first data
- * byte and is removed only after both files are flushed and synced. A failure
- * rolls both files back; if even the rollback fails, the journal is retained so
- * the next writer reconciles the pair instead of appending on top of it.
+ * With a journal (any batch of two or more records): the marker is durable
+ * before the first data byte and is removed only after both files are flushed
+ * and synced. A failure rolls both files back; if even the rollback fails, the
+ * journal is retained so the next writer reconciles the pair instead of
+ * appending on top of it.
  *
- * Without a journal (user/final records): the same all-data-then-all-index
- * ordering and rollback apply. A crash can leave unindexed tail bytes or a
- * torn index entry, both of which readers tolerate as unreachable tail. */
+ * A single record keeps the fast path without a journal: the same
+ * all-data-then-index ordering and rollback apply, and a crash can only leave
+ * unindexed tail bytes or a torn index entry, both of which readers tolerate. */
 static esp_err_t session_history_append_records(
     FILE *data_file,
     FILE *idx_file,
@@ -2435,15 +2656,20 @@ static esp_err_t session_history_append_records(
     size_t pending_data_size = 0;
     uint32_t committed_entry_count;
     uint32_t pending_entry_count;
+    uint16_t journal_kind;
     long data_end;
     long idx_end;
-    bool journaled = journal_path && journal_path[0];
+    bool journaled;
     size_t i;
     esp_err_t err = ESP_OK;
 
     if (!data_file || !idx_file || !records ||
             record_count == 0 ||
             record_count > CLAW_MEMORY_SESSION_APPEND_BATCH_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* A multi-record batch must be recoverable, so it needs a journal path. */
+    if (record_count > 1 && (!journal_path || !journal_path[0])) {
         return ESP_ERR_INVALID_ARG;
     }
     for (i = 0; i < record_count; i++) {
@@ -2460,6 +2686,9 @@ static esp_err_t session_history_append_records(
         }
         pending_data_size += length;
     }
+    journal_kind = session_history_append_journal_kind(records, record_count);
+    journaled = journal_path && journal_path[0] &&
+                journal_kind != CLAW_MEMORY_SESSION_ROUND_KIND_NONE;
     if (fseek(data_file, 0, SEEK_END) != 0 ||
             fseek(idx_file, 0, SEEK_END) != 0) {
         ESP_LOGE(TAG, "seek session history EOF failed");
@@ -2491,6 +2720,7 @@ static esp_err_t session_history_append_records(
     if (journaled &&
             session_history_round_journal_write(
                 journal_path,
+                journal_kind,
                 committed_entry_count,
                 (uint32_t)committed_data_size,
                 pending_entry_count,
@@ -2551,7 +2781,7 @@ rollback:
                                         committed_idx_size,
                                         journaled ? journal_path : NULL) != ESP_OK) {
         /* Ambiguous persistent state: never claim success, never expose a
-         * dangling round. The journal (when present) keeps prior history
+         * partial batch. The journal (when present) keeps prior history
          * recoverable and blocks further appends until reconciliation. */
         ESP_LOGE(TAG,
                  "session history append rollback failed; state requires recovery");
@@ -3317,20 +3547,6 @@ fail:
     return err;
 }
 
-static bool session_history_batch_has_tool_records(
-    const claw_core_context_persist_batch_t *batch)
-{
-    size_t i;
-
-    for (i = 0; i < batch->record_count; i++) {
-        if (batch->records[i].type == CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL ||
-                batch->records[i].type == CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static esp_err_t persist_context_unlocked(const claw_core_context_persist_batch_t *batch,
                                                void *user_ctx)
 {
@@ -3340,7 +3556,6 @@ static esp_err_t persist_context_unlocked(const claw_core_context_persist_batch_
     char *journal_path = NULL;
     FILE *data_file = NULL;
     FILE *idx_file = NULL;
-    bool journaled;
     esp_err_t err = ESP_OK;
 
     (void)user_ctx;
@@ -3359,7 +3574,6 @@ static esp_err_t persist_context_unlocked(const claw_core_context_persist_batch_
     if (err != ESP_OK) {
         return err;
     }
-    journaled = session_history_batch_has_tool_records(batch);
 
     data_path = claw_memory_session_path_dup(batch->session_id);
     if (!data_path) {
@@ -3386,9 +3600,11 @@ static esp_err_t persist_context_unlocked(const claw_core_context_persist_batch_
         goto cleanup;
     }
 
+    /* The append path journals every batch with two or more records and keeps
+     * the single-record fast path. */
     err = session_history_append_records(data_file,
                                          idx_file,
-                                         journaled ? journal_path : NULL,
+                                         journal_path,
                                          prepared,
                                          batch->record_count);
 
@@ -3583,6 +3799,7 @@ static esp_err_t claw_memory_history_recent_json(const char *session_id,
         context_bytes = (size_t)s_memory.context_target_tokens * 2U;
     }
     char *json = NULL;
+    size_t visible_count = 0;
     esp_err_t err;
 
     if (!session_id || !out_json) return ESP_ERR_INVALID_ARG;
@@ -3599,6 +3816,10 @@ static esp_err_t claw_memory_history_recent_json(const char *session_id,
         err = err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
         goto cleanup;
     }
+    err = session_history_round_visible_count(pair.data_path, &index, &visible_count);
+    if (err != ESP_OK) goto cleanup;
+    if (visible_count == 0) { err = ESP_ERR_NOT_FOUND; goto cleanup; }
+    index.count = visible_count;
     /* Only a revisioned, hash-verified checkpoint can replace raw context. */
     if (claw_memory_get_compaction(session_id, &skip, summary, sizeof(summary)) != ESP_OK ||
             skip >= index.count || !summary[0] ||
