@@ -394,10 +394,10 @@ static void move_response_item(claw_core_response_t *dst, claw_core_response_ite
     memset(src, 0, sizeof(*src));
 }
 
-esp_err_t claw_core_response_receive_for(claw_core_state_t *core,
-                                         uint32_t request_id,
-                                         claw_core_response_t *response,
-                                         uint32_t timeout_ms)
+static esp_err_t response_receive_for_impl(claw_core_state_t *core,
+                                           uint32_t request_id,
+                                           claw_core_response_t *response,
+                                           uint32_t timeout_ms)
 {
     claw_core_response_item_t item = {0};
     TickType_t start_ticks;
@@ -421,6 +421,9 @@ esp_err_t claw_core_response_receive_for(claw_core_state_t *core,
     match_any = (request_id == 0);
 
     while (true) {
+        if (!core->started || core->stop_requested) {
+            return ESP_ERR_INVALID_STATE;
+        }
         TickType_t elapsed = xTaskGetTickCount() - start_ticks;
         bool expired = !infinite && elapsed >= timeout_ticks;
         TickType_t wait_ticks = expired ? 0 :
@@ -469,6 +472,20 @@ esp_err_t claw_core_response_receive_for(claw_core_state_t *core,
                                   CLAW_CORE_RESPONSE_READY_BIT,
                                   pdTRUE, pdFALSE, wait_ticks);
     }
+}
+
+esp_err_t claw_core_response_receive_for(claw_core_state_t *core,
+                                         uint32_t request_id,
+                                         claw_core_response_t *response,
+                                         uint32_t timeout_ms)
+{
+    if (!core || !core->started || !response) {
+        return (core && core->started) ? ESP_ERR_INVALID_ARG : ESP_ERR_INVALID_STATE;
+    }
+    (void)__atomic_add_fetch(&core->response_waiters, 1, __ATOMIC_ACQ_REL);
+    esp_err_t err = response_receive_for_impl(core, request_id, response, timeout_ms);
+    (void)__atomic_sub_fetch(&core->response_waiters, 1, __ATOMIC_ACQ_REL);
+    return err;
 }
 
 void claw_core_response_free(claw_core_response_t *response)

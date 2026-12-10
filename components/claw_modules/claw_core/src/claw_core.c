@@ -71,10 +71,28 @@ static void claw_core_free_response_store(claw_core_state_t *core)
     }
 }
 
-static void claw_core_free_runtime(claw_core_state_t *core)
+static esp_err_t claw_core_free_runtime(claw_core_state_t *core)
 {
     if (!core) {
-        return;
+        return ESP_OK;
+    }
+
+    /* Wake any receiver and require it to leave before deleting its event
+     * group/lock. Never free state still reachable by a waiter. */
+    core->stop_requested = true;
+    if (core->response_ready) {
+        xEventGroupSetBits(core->response_ready, CLAW_CORE_RESPONSE_READY_BIT);
+    }
+    if (core->response_space) {
+        (void)xSemaphoreGive(core->response_space);
+    }
+    for (int i = 0; i < 100 &&
+            __atomic_load_n(&core->response_waiters, __ATOMIC_ACQUIRE) != 0; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (__atomic_load_n(&core->response_waiters, __ATOMIC_ACQUIRE) != 0) {
+        ESP_LOGE(core->log_tag, "Destroy deferred: response receiver still active");
+        return ESP_ERR_TIMEOUT;
     }
 
     free_context_provider_storage(core);
@@ -103,6 +121,7 @@ static void claw_core_free_runtime(claw_core_state_t *core)
     }
     memset(core, 0, sizeof(*core));
     free(core);
+    return ESP_OK;
 }
 
 /* Copy the non-secret parts of the active LLM configuration into the state
@@ -151,7 +170,7 @@ esp_err_t claw_core_create(const claw_core_config_t *config, claw_core_handle_t 
     snprintf(core->log_tag, sizeof(core->log_tag), "claw_core_agent_%" PRIu32, core->instance_id);
     core->system_prompt = claw_utils_string_dup(config->system_prompt);
     if (!core->system_prompt) {
-        claw_core_free_runtime(core);
+        (void)claw_core_free_runtime(core);
         return ESP_ERR_NO_MEM;
     }
     core->persist_context = config->persist_context;
@@ -184,7 +203,7 @@ esp_err_t claw_core_create(const claw_core_config_t *config, claw_core_handle_t 
     }
 
     if ((size_t)response_queue_len > SIZE_MAX / sizeof(claw_core_response_item_t)) {
-        claw_core_free_runtime(core);
+        (void)claw_core_free_runtime(core);
         return ESP_ERR_NO_MEM;
     }
     core->response_capacity = response_queue_len;
@@ -200,7 +219,7 @@ esp_err_t claw_core_create(const claw_core_config_t *config, claw_core_handle_t 
     if (!core->request_queue || !core->response_items ||
             !core->response_lock || !core->response_ready ||
             !core->response_space || !core->inflight_lock || !core->llm_lock) {
-        claw_core_free_runtime(core);
+        (void)claw_core_free_runtime(core);
         return ESP_ERR_NO_MEM;
     }
 
@@ -223,7 +242,7 @@ esp_err_t claw_core_create(const claw_core_config_t *config, claw_core_handle_t 
         claw_core_cache_llm_identity(core);
     }
     if (err != ESP_OK) {
-        claw_core_free_runtime(core);
+        (void)claw_core_free_runtime(core);
         return err;
     }
 
@@ -365,8 +384,7 @@ esp_err_t claw_core_destroy(claw_core_handle_t core)
         }
     }
 
-    claw_core_free_runtime(core);
-    return ESP_OK;
+    return claw_core_free_runtime(core);
 }
 
 esp_err_t claw_core_add_context_provider(claw_core_handle_t core,

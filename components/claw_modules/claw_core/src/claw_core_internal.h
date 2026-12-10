@@ -145,6 +145,7 @@ struct claw_core_state {
     claw_core_response_item_t *response_items;
     size_t response_capacity;
     size_t response_count;
+    volatile uint32_t response_waiters;
     SemaphoreHandle_t inflight_lock;
     uint32_t inflight_request_id;
     char inflight_session_id[CLAW_CORE_INFLIGHT_SESSION_ID_SIZE];
