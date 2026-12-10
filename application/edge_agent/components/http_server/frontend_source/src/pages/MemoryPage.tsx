@@ -10,6 +10,7 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { SavePanel } from '../components/ui/SavePanel';
 import { t } from '../i18n';
 import { createConfigTab } from '../state/configTab';
+import { parseBoolean } from '../utils/bool';
 import { requestConfirm } from '../state/confirm';
 import { markDirty } from '../state/dirty';
 import { pushToast } from '../state/toast';
@@ -56,7 +57,7 @@ export const MemoryPage: Component = () => {
       memory_mode: config.memory_mode || 'smart',
       recent_messages: config.recent_messages || '12',
       context_target_tokens: config.context_target_tokens || '16384',
-      auto_compaction: config.auto_compaction === 'false' ? 'false' : 'true',
+      auto_compaction: parseBoolean(config.auto_compaction, true) ? 'true' : 'false',
       summary_budget: config.summary_budget || '1024',
       session_retention_days: config.session_retention_days || '0',
     }),
