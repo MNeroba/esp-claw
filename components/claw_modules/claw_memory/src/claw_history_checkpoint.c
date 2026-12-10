@@ -125,14 +125,24 @@ size_t claw_checkpoint_select(const claw_memory_session_index_entry_t *entries,
     return cut;
 }
 
+/* Per-slot outcome. A slot-local failure concerns only this checkpoint file;
+ * a shared failure means the raw history prefix could not be read, so no
+ * checkpoint can be trusted for this load. */
+enum {
+    SLOT_NONE = 0,
+    SLOT_VERIFIED = 1,
+    SLOT_LOCAL_FAILURE = -1,
+    SLOT_SHARED_FAILURE = -2,
+};
+
 static int read_slot(const char *path, int slot, FILE *data,
                      const claw_memory_session_index_entry_t *entries, size_t count,
                      claw_history_checkpoint_t *out)
 {
     FILE *f = fopen(path, "rb");
-    if (!f) return errno == ENOENT ? 0 : -1;
+    if (!f) return errno == ENOENT ? SLOT_NONE : SLOT_LOCAL_FAILURE;
     unsigned char h[HEADER_SIZE], stored[32], actual[32];
-    int result = 0;
+    int result = SLOT_NONE;
     if (fread(h, 1, sizeof(h), f) != sizeof(h)) goto done;
     uint32_t revision = get32(h + 4), covered = get32(h + 8), len = get32(h + 12);
     if (memcmp(h, "CSM2", 4) || !revision || !covered || covered >= count ||
@@ -143,14 +153,19 @@ static int read_slot(const char *path, int slot, FILE *data,
     out->text[len] = 0;
     if (!claw_checkpoint_text_valid(out->text) || !digest_parts(h, sizeof(h), out->text, len, actual) ||
         memcmp(stored, actual, sizeof(stored))) goto done;
-    if (!claw_checkpoint_hash(data, entries, covered, actual)) { result = -1; goto done; }
+    if (!claw_checkpoint_hash(data, entries, covered, actual)) {
+        result = SLOT_SHARED_FAILURE;
+        goto done;
+    }
     if (memcmp(h + 16, actual, sizeof(actual))) goto done;
     out->revision = revision; out->covered = covered; out->slot = slot;
     memcpy(out->hash, actual, sizeof(actual));
-    result = 1;
+    result = SLOT_VERIFIED;
 done:
-    if (ferror(f)) result = -1;
-    if (fclose(f) != 0) result = -1;
+    /* The shared-history failure dominates an I/O error on the slot file so
+     * that an unreadable prefix always fails closed. */
+    if (result != SLOT_SHARED_FAILURE && ferror(f)) result = SLOT_LOCAL_FAILURE;
+    if (fclose(f) != 0 && result != SLOT_SHARED_FAILURE) result = SLOT_LOCAL_FAILURE;
     return result;
 }
 
@@ -162,19 +177,27 @@ int claw_checkpoint_load(const char *data_path, FILE *data,
     memset(out, 0, sizeof(*out)); out->slot = -1;
     claw_history_checkpoint_t *candidate = calloc(1, sizeof(*candidate));
     if (!candidate) return -1;
-    int result = 0;
-    for (int slot = 0; slot < 2; ++slot) {
+    bool verified = false, slot_failure = false, fail_closed = false;
+    for (int slot = 0; slot < 2 && !fail_closed; ++slot) {
         char path[PATH_SIZE];
-        if (!slot_path(data_path, slot, path)) { result = -1; break; }
+        if (!slot_path(data_path, slot, path)) { fail_closed = true; break; }
         int rc = read_slot(path, slot, data, entries, count, candidate);
-        if (rc < 0) { result = -1; break; }
-        if (rc == 1 && (result == 0 || candidate->revision > out->revision)) {
+        if (rc == SLOT_SHARED_FAILURE) {
+            /* The raw-history snapshot itself is not readable: never return a
+             * checkpoint, not even one verified before this failure. */
+            fail_closed = true;
+        } else if (rc == SLOT_LOCAL_FAILURE) {
+            slot_failure = true;
+        } else if (rc == SLOT_VERIFIED && (!verified || candidate->revision > out->revision)) {
             *out = *candidate;
-            result = 1;
+            verified = true;
         }
     }
     free(candidate);
-    if (result <= 0) { memset(out, 0, sizeof(*out)); out->slot = -1; }
+    int result = 0;
+    if (fail_closed || (slot_failure && !verified)) result = -1;
+    else if (verified) result = 1;
+    if (result != 1) { memset(out, 0, sizeof(*out)); out->slot = -1; }
     return result;
 }
 

@@ -14,8 +14,12 @@ typedef struct {
     int slot;
 } claw_history_checkpoint_t;
 
-/* Caller serializes history access. Return 1 for verified, 0 for absent or
- * stale, -1 for I/O/allocation failure. Never interpret a legacy skip marker. */
+/* Caller serializes history access. Return 1 for a verified checkpoint (the
+ * highest revision among usable slots), 0 for absent or stale, -1 when no
+ * checkpoint can be trusted (shared-history read failure, allocation/path
+ * failure, or a slot-local I/O failure with no verified slot). A slot-local
+ * open/read/close error never discards a checkpoint verified in the other
+ * slot. Output is cleared on 0/-1. Never interpret a legacy skip marker. */
 int claw_checkpoint_load(const char *data_path, FILE *data,
                          const claw_memory_session_index_entry_t *entries, size_t count,
                          claw_history_checkpoint_t *out);
