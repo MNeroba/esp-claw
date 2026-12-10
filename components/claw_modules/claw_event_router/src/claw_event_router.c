@@ -15,7 +15,6 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
-#include <unistd.h>
 
 #include "cJSON.h"
 #include "claw_agent_mgr.h"
@@ -23,6 +22,7 @@
 #include "claw_event_publisher.h"
 #include "claw_session_mgr.h"
 #include "claw_task.h"
+#include "claw_utils_file.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/idf_additions.h"
@@ -47,6 +47,8 @@ static const char *TAG = "claw_event_router";
 #define CLAW_EVENT_ROUTER_BINDING_SIZE             16
 #define CLAW_EVENT_ROUTER_PENDING_TABLE_SIZE        6
 #define CLAW_EVENT_ROUTER_PATH_SIZE                192
+/* Transaction-directory suffix documented by the public claw_utils file API. */
+#define CLAW_EVENT_ROUTER_TXN_DIR_SUFFIX      ".claw-txn"
 _Static_assert(CLAW_EVENT_ROUTER_PENDING_TABLE_SIZE >= CLAW_EVENT_ROUTER_DEFAULT_QUEUE_LEN,
                "pending table must cover the default event queue length");
 
@@ -1091,10 +1093,7 @@ static esp_err_t claw_event_router_load_rules_from_file(const char *path,
 
 static esp_err_t claw_event_router_write_rules_json_file(const char *path, const char *json)
 {
-    char temp_path[224];
-    FILE *file = NULL;
-    char *verified_json = NULL;
-    size_t json_len = 0;
+    esp_err_t err;
 
     if (!path || !path[0] || !json) {
         return ESP_ERR_INVALID_ARG;
@@ -1103,55 +1102,23 @@ static esp_err_t claw_event_router_write_rules_json_file(const char *path, const
         return ESP_FAIL;
     }
 
-    snprintf(temp_path, sizeof(temp_path), "%s.tmp", path);
-    file = fopen(temp_path, "wb");
-    if (!file) {
-        ESP_LOGE(TAG, "Failed to open temp rules file %s errno=%d", temp_path, errno);
-        return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    /* Stage, sync and verify publication through the shared file transaction
+     * contract. It keeps an existing rules file as a recoverable backup and
+     * never unlinks the live destination; an uncertain outcome is reported as
+     * an error with the transaction directory retained for explicit recovery. */
+    err = claw_utils_file_write_atomic(path, json, strlen(json));
+    if (err == ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG,
+                 "Router rules publication blocked or unconfirmed for %s; inspect %s.claw-txn before retrying",
+                 path,
+                 path);
+    } else if (err != ESP_OK) {
+        ESP_LOGE(TAG,
+                 "Failed to publish router rules %s: %s; the previous rules were retained",
+                 path,
+                 esp_err_to_name(err));
     }
-
-    json_len = strlen(json);
-    bool io_failed = (json_len > 0 && fwrite(json, 1, json_len, file) != json_len) ||
-                     fflush(file) != 0 || fsync(fileno(file)) != 0;
-    int io_errno = errno;
-    if (fclose(file) != 0) {
-        io_failed = true;
-        io_errno = errno;
-    }
-    file = NULL;
-    if (io_failed) {
-        remove(temp_path);
-        ESP_LOGE(TAG, "Failed to sync temp rules file %s errno=%d", temp_path,
-                 io_errno);
-        return ESP_FAIL;
-    }
-
-    if (claw_event_router_read_file(temp_path, &verified_json) != ESP_OK ||
-        strcmp(verified_json, json) != 0) {
-        free(verified_json);
-        remove(temp_path);
-        ESP_LOGE(TAG, "Temp rules verification failed: %s", temp_path);
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    free(verified_json);
-
-    /* LittleFS atomically replaces an existing file. Retain a compatibility
-     * fallback for FAT backends whose rename implementation reports EEXIST. */
-    if (rename(temp_path, path) != 0) {
-        int rename_errno = errno;
-        if (rename_errno == EEXIST || rename_errno == ENOTEMPTY) {
-            if ((remove(path) == 0 || errno == ENOENT) &&
-                rename(temp_path, path) == 0) {
-                return ESP_OK;
-            }
-            rename_errno = errno;
-        }
-        remove(temp_path);
-        ESP_LOGE(TAG, "Failed to rename %s to %s errno=%d", temp_path, path,
-                 rename_errno);
-        return ESP_FAIL;
-    }
-    return ESP_OK;
+    return err;
 }
 
 static esp_err_t claw_event_router_recover_rules(claw_event_router_rule_t **out_rules,
@@ -2718,6 +2685,22 @@ esp_err_t claw_event_router_stop(void)
     return s_runtime->task_handle ? ESP_ERR_TIMEOUT : ESP_OK;
 }
 
+static void claw_event_router_warn_unresolved_rules_transaction(void)
+{
+    char txn_dir[CLAW_EVENT_ROUTER_PATH_SIZE + sizeof(CLAW_EVENT_ROUTER_TXN_DIR_SUFFIX)];
+    struct stat st;
+    const int written = snprintf(txn_dir, sizeof(txn_dir), "%s%s",
+                                 s_runtime->rules_path, CLAW_EVENT_ROUTER_TXN_DIR_SUFFIX);
+
+    if (written <= 0 || (size_t)written >= sizeof(txn_dir) ||
+        stat(txn_dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        return;
+    }
+    ESP_LOGW(TAG,
+             "Unresolved router rules transaction at %s; live rules may not reflect the last update; inspect it before editing rules",
+             txn_dir);
+}
+
 esp_err_t claw_event_router_reload(void)
 {
     claw_event_router_rule_t *new_rules = NULL;
@@ -2728,6 +2711,7 @@ esp_err_t claw_event_router_reload(void)
     if (!s_runtime || !s_runtime->initialized) {
         return ESP_ERR_INVALID_STATE;
     }
+    claw_event_router_warn_unresolved_rules_transaction();
 
     err = claw_event_router_load_rules_from_file(s_runtime->rules_path,
                                                  &new_rules,

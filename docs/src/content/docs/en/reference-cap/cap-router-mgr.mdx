@@ -72,6 +72,12 @@ Common errors:
 - Reaching the rule count limit returns `ESP_ERR_INVALID_SIZE`
 - Invalid parameter format returns `ESP_ERR_INVALID_ARG`
 
+## Rule file publication
+
+Rule changes are written through the shared recoverable file-publication contract. The new JSON is staged in a `<router_rules.json>.claw-txn` directory, synced, size-verified and committed with a rename. An existing rules file is moved to the transaction backup rather than unlinked, and the on-disk rule format is unchanged.
+
+A failed or uncertain publication returns an explicit error; it never falls back to deleting the live rules and retrying the rename. The previous rules are restored when that can be proven, or retained with the transaction metadata for explicit recovery. A subsequent write for the same target is refused while an unresolved transaction directory exists, so do not delete `.claw-txn` directories merely to make a retry pass: inspect the journal, target and backup first. Factory recovery rules under SYSTEM remain the fallback when the live file cannot be read or parsed; they are not substituted for a successful publication.
+
 ## Group information
 
 | Property | Value |

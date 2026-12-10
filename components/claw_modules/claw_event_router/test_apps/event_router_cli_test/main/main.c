@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include "cap_router_mgr.h"
 #include "cmd_cap_router_mgr.h"
@@ -135,6 +136,54 @@ static bool file_equals(const char *path, const char *expected)
     return at_eof && strcmp(buffer, expected) == 0;
 }
 
+static esp_err_t read_text_file(const char *path, char **out_text)
+{
+    FILE *file = NULL;
+    long size = 0;
+    char *text = NULL;
+
+    if (!path || !out_text) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_text = NULL;
+
+    file = fopen(path, "rb");
+    if (!file) {
+        return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    }
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return ESP_FAIL;
+    }
+    size = ftell(file);
+    if (size < 0 || size > 4096) {
+        fclose(file);
+        return size < 0 ? ESP_FAIL : ESP_ERR_INVALID_SIZE;
+    }
+    if (fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return ESP_FAIL;
+    }
+
+    text = calloc(1, (size_t)size + 1);
+    if (!text) {
+        fclose(file);
+        return ESP_ERR_NO_MEM;
+    }
+    if (size > 0 && fread(text, 1, (size_t)size, file) != (size_t)size) {
+        free(text);
+        fclose(file);
+        return ESP_FAIL;
+    }
+    if (fclose(file) != 0) {
+        free(text);
+        return ESP_FAIL;
+    }
+
+    *out_text = text;
+    return ESP_OK;
+}
+
 static esp_err_t init_console(void)
 {
     esp_console_config_t console_config = {
@@ -166,6 +215,11 @@ static esp_err_t init_event_router(void)
     ESP_RETURN_ON_ERROR(claw_event_router_init(&config), TAG, "Failed to init event router");
     ESP_RETURN_ON_FALSE(file_equals(TEST_RULES_PATH, s_seed_rules_json),
                         ESP_FAIL, TAG, "Recovery rules were not installed");
+    struct stat st = {0};
+    ESP_RETURN_ON_FALSE(stat(TEST_RULES_PATH ".claw-txn", &st) != 0 && errno == ENOENT,
+                        ESP_FAIL, TAG, "Recovery left an unresolved rules transaction");
+    ESP_RETURN_ON_FALSE(stat(TEST_RULES_PATH ".tmp", &st) != 0 && errno == ENOENT,
+                        ESP_FAIL, TAG, "Recovery left the legacy rules temp file");
     return claw_event_router_start();
 }
 
@@ -316,6 +370,71 @@ static bool run_agent_without_submit_check(void)
     return passed;
 }
 
+static bool run_publication_failure_check(void)
+{
+    static const char *guard_rule_json =
+        "{\"id\":\"publication_guard\",\"enabled\":true,"
+        "\"match\":{\"event_type\":\"message\",\"text\":\"guard\"},"
+        "\"actions\":[{\"type\":\"drop\"}]}";
+    static const char *blocked_rule_json =
+        "{\"id\":\"publication_blocked\",\"enabled\":true,"
+        "\"match\":{\"event_type\":\"message\",\"text\":\"blocked\"},"
+        "\"actions\":[{\"type\":\"drop\"}]}";
+    char *before = NULL;
+    char *after = NULL;
+    esp_err_t err;
+    bool passed = true;
+    bool txn_created = false;
+
+    ESP_LOGI(TAG, "[RUN] publication_failure_preserves_rules");
+    err = claw_event_router_add_rule_json(guard_rule_json);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to add publication guard rule: %s", esp_err_to_name(err));
+        return false;
+    }
+    if (read_text_file(TEST_RULES_PATH, &before) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to snapshot rules before publication check");
+        passed = false;
+        goto cleanup;
+    }
+
+    if (mkdir(TEST_RULES_PATH ".claw-txn", 0775) != 0 && errno != EEXIST) {
+        ESP_LOGE(TAG, "Failed to create blocking transaction dir: errno=%d", errno);
+        passed = false;
+        goto cleanup;
+    }
+    txn_created = true;
+
+    err = claw_event_router_add_rule_json(blocked_rule_json);
+    if (err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "Write with an existing transaction dir returned %s", esp_err_to_name(err));
+        passed = false;
+    }
+    if (read_text_file(TEST_RULES_PATH, &after) != ESP_OK ||
+        strcmp(before, after) != 0) {
+        ESP_LOGE(TAG, "Rules file changed despite an unresolved transaction");
+        passed = false;
+    }
+    if (claw_event_router_reload() != ESP_OK) {
+        ESP_LOGE(TAG, "Reload failed while an unresolved transaction was present");
+        passed = false;
+    }
+
+cleanup:
+    if (txn_created && rmdir(TEST_RULES_PATH ".claw-txn") != 0) {
+        ESP_LOGE(TAG, "Failed to remove blocking transaction dir: errno=%d", errno);
+        passed = false;
+    }
+    if (claw_event_router_delete_rule("publication_guard") != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to remove publication guard rule");
+        passed = false;
+    }
+    free(before);
+    free(after);
+    ESP_LOGI(TAG, "[%s] publication_failure_preserves_rules", passed ? "PASS" : "FAIL");
+    return passed;
+}
+
 static bool run_smoke_suite(void)
 {
     bool ok = true;
@@ -428,6 +547,7 @@ void app_main(void)
     ESP_ERROR_CHECK(init_event_router());
 
     passed = run_smoke_suite();
+    passed = run_publication_failure_check() && passed;
     if (!passed) {
         ESP_LOGE(TAG, "CLI smoke test failed");
         abort();

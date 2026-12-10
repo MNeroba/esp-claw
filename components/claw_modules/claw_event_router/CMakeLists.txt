@@ -8,6 +8,7 @@ idf_component_register(
         claw_cap
         claw_core
         claw_manager
+        claw_utils
         freertos
         console
 )
