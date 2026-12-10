@@ -43,7 +43,11 @@ local strip = nil
 -- 5. Cleanup
 local function cleanup()
   if strip then
-    pcall(strip.close, strip)
+    local ok, err = pcall(strip.close, strip)
+    if not ok then
+      -- The module keeps ownership and retries at GC/next open; report the failure.
+      print("[light_switch] WARN: led_strip close failed: " .. tostring(err))
+    end
     strip = nil
   end
 end

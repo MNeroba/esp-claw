@@ -13,6 +13,14 @@ When a request mentions `ws2812`, use this `led_strip` module by default.
 
 Pixel indexes are 0-based. `set_pixel`, `set_pixel_hsv`, `refresh`, `clear`, and `close` return no values on success and raise a Lua error on failure.
 
+`close` releases the driver and the GPIO lease. If either step fails, the
+handle keeps the remaining ownership and `close` raises an error; call it
+again to retry. A failed finalizer is not silently discarded: the module
+retains the driver/lease in bounded internal storage, reports the failure and
+retries on the next `led_strip.new` or Lua script exit. While that ownership
+is retained, another owner receives the normal GPIO conflict. Prefer explicit
+`close` over relying on the finalizer.
+
 `set_pixel_hsv` uses:
 - `h`: `0-359`
 - `s`: `0-255`

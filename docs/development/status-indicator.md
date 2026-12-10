@@ -48,6 +48,19 @@ reported without resetting the device. Only successfully changed RGB
 values trigger writes. OFF clears an owned LED before deleting the driver
 and releasing the lease; failures retain ownership until a later retry.
 
+After three consecutive `set_pixel`/`refresh` failures the controller stops
+writing to the suspect driver and makes a bounded attempt to delete it. A
+successful deletion clears the handle but keeps the lease. On a later sample
+the controller recreates the driver and only acknowledges OFF after a
+successful black refresh followed by deletion and release. A deleted driver
+with unproven output is reported as `pending`, never as `off`. Delete and
+recreate attempts are bounded; a failed (or repeatedly failing) deletion
+reports `error`, stops touching the uncertain handle and retains the
+driver/lease rather than releasing a live driver. Lua cleanup failures use
+the same conservative rule: the LED module retains an unreleased handle/lease
+for bounded retry at the next `led_strip.new` or script exit and reports the
+conflict until cleanup succeeds.
+
 The single additive NVS key led_indicator has the versioned format
 1,mode,brightness,manual,boot,offline,idle,context,llm,tool,error
 where colours are six hexadecimal digits, and brightness is 0–100.
@@ -88,6 +101,12 @@ The local host regression compiled the actual C parser and controller with
 truncated settings, colour scaling, lease conflict, retry delay, unchanged
 sample suppression, manual/off transitions, driver create/refresh/delete
 errors, release failure, missing config, and a module-disabled profile.
+Additional RGB-01 recovery scenarios cover persistent set_pixel and refresh
+failures, bounded deletion, OFF pending until black is proven, OFF/recreate
+with lease release, transient set_pixel failure, the delete-retry bound and
+the delete/recreate-cycle bound. The Lua LED lifecycle regression
+(`tools/tests/led_strip_lifecycle/`) covers explicit close, finalizer and
+script-exit retention and recovery.
 A second host regression compiled the production config loader and parser
 against a fake settings store; it covered a missing key, empty value,
 invalid text, wrong NVS type, oversized value and read error, verified that

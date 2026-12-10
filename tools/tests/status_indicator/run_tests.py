@@ -73,12 +73,15 @@ def main():
         compiler = os.environ.get('CC', 'cc')
         sources = [str(APP / 'components/app_config/app_indicator.c'),
                    str(APP / 'main/app_status_indicator.c')]
-        binary = work / 'indicator-test'
-        subprocess.run([compiler, *flags, *sources, str(HERE / 'test_indicator.c'),
-                        '-o', str(binary)], check=True)
         env = dict(os.environ)
         env.setdefault('ASAN_OPTIONS', 'detect_leaks=0')
-        subprocess.run([str(binary)], env=env, check=True)
+        env.setdefault('UBSAN_OPTIONS', 'halt_on_error=1')
+        for test in ('test_indicator.c', 'test_recovery.c',
+                     'test_delete_failure.c', 'test_budget.c'):
+            binary = work / (Path(test).stem)
+            subprocess.run([compiler, *flags, *sources, str(HERE / test),
+                            '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], env=env, check=True)
 
         # A profile with the module disabled must not reference the LED SDK.
         (work / 'sdkconfig.h').write_text('#define CONFIG_APP_CLAW_LUA_MODULE_LED_STRIP 0\n', encoding='utf-8')
