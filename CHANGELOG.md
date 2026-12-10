@@ -2,6 +2,25 @@
 
 ## 2026-12-10
 
+### Implementation progress — cancellation, outcomes, ownership and build
+
+* Stop dispatching later capabilities after cancellation; retain truthful
+  dispatched/uncertain/persisted outcome fields so retries cannot treat an
+  uncertain side effect as not executed.
+* Drain response payloads and pending nodes during core teardown; preserve the
+  owned core handle when manager close/delete times out and block replacement
+  until an explicit successful retry.
+* Reject incomplete/tool-bearing media results consistently on all three LLM
+  backends; fix automation update use-after-free in both capability and HTTP
+  response paths.
+* Require complete JSON request documents; fail file listings on directory
+  enumeration errors; derive and verify the partition table from the selected
+  board flash size instead of a hardcoded 8MB filename.
+* Host coverage: CORE-03 53 allocation positions, LLM media guards, AUTO-04
+  ASan reproduction, PERF-01 25 CMake fixtures, storage recovery. Firmware and
+  frontend builds pass. STO-02/CORE-02/CORE-04/SEC-02/03 and remaining gates
+  stay open; no device DATA or NVS was changed.
+
 ### Incremental session summaries
 
 * Add bounded, semantic incremental summaries through the existing Smart memory

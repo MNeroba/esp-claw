@@ -2,7 +2,7 @@
 
 Актуализация: 10.12.2026, по результатам A1–A4. Цель: стабильная и безопасная прошивка ESP32-S3 N16R8, а не расширение функциональности до устранения рисков.
 
-**Текущее решение: NO-GO для нового стабильного релиза.** 41 ID (2 P0 / 22 P1 / 17 P2), из них 40 конкретных дефектов/ограничений контрактов и 1 отдельный integration gate (MCP-04). Все находки открыты; ни одна не считается исправленной в рамках документационного аудита. H/host-reproduced не означает PASS исправления.
+**Текущее решение: NO-GO для нового стабильного релиза.** 41 ID (2 P0 / 22 P1 / 17 P2), из них 40 конкретных дефектов/ограничений контрактов и 1 отдельный integration gate (MCP-04). Аудит завершён; часть находок исправлена в последующих коммитах и отмечена PARTIAL до независимой интеграционной/аппаратной проверки. Остальные открыты. PARTIAL не означает PASS исправления.
 
 - [Полный аудит, source references и критерии приёмки](docs/development/repository-audit-2026-12-10.md)
 - [Единая validation matrix](docs/development/repository-audit-2026-12-10.md#unified-finding-and-validation-matrix)
@@ -37,14 +37,14 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | STO-01 | PARTIAL | P0 | Восстанавливаемая публикация файлов без потери прежней версии | Пакеты STO-01.1–01.5: staged writer, HTTP upload/save_path, capability write/copy/move, Lua storage.write_file, attachment buffer/download, boot seed recovery; host ASan/UBSan PASS. Boot recovery публикует только отсутствующие seed-файлы. Остаются прямые writers и explicit recovery; FATFS power-loss validation. | [STO-01.1](docs/development/repository-audit-2026-12-10.md#sto-011--staged-publication-and-http-upload), [STO-01.2](docs/development/repository-audit-2026-12-10.md#sto-012--file-capability-write-copy-and-move), [STO-01.3](docs/development/repository-audit-2026-12-10.md#sto-013--lua-storage-and-http-save_path), [STO-01.4](docs/development/repository-audit-2026-12-10.md#sto-014--attachment-storage-and-downloads), [STO-01.5](docs/development/repository-audit-2026-12-10.md#sto-015--boot-seed-publication); STO-03; реальный FATFS | H+I+D |
 | STO-02 | TODO | P0 | Согласованные поколения history/index при physical compaction | Сбой в каждой точке публикации: согласованная пара, исходная история сохранена; OOM не начинает разрушительную запись. | STO-01; MEM-01/02 | H+I+D |
-| CORE-01 | TODO | P1 | Отмена запрещает последующий dispatch инструментов | Отмена между LLM и tool 1 и во время tool 1: tool 2 не вызывается, уже совершённый эффект не теряется. | CORE-03/02 | H+I |
+| CORE-01 | PARTIAL | P1 | Отмена запрещает последующий dispatch инструментов | Отмена между LLM и tool 1 и во время tool 1: tool 2 не вызывается, уже совершённый эффект не теряется. | CORE-03/02 | H+I |
 | CORE-02 | TODO | P1 | Повтор только при доказанно безопасном исходе | Mock failure после эффекта и до dispatch; не повторять выполненное/unknown; подтвердить bounded deadline и идемпотентность. | CORE-01/03; AUTO-01/05 | H+I |
-| CORE-03 | TODO | P1 | Корректный outcome и persistence после side effects | Инъекции cJSON/OOM/ошибок записи после dispatch; нет ложного completion/persisted и повторного действия. | STO-01/02; CORE-01/02 | H+I |
-| CORE-06 | TODO | P1 | Сохранение владения core при timeout остановки | Close/delete/start/retry с mock timeout: handle сохраняется, второй core не создаётся до подтверждённой остановки. | CORE-04/07; CORE-01 | H+I+D |
+| CORE-03 | PARTIAL | P1 | Корректный outcome и persistence после side effects | Инъекции cJSON/OOM/ошибок записи после dispatch; нет ложного completion/persisted и повторного действия. | STO-01/02; CORE-01/02 | H+I |
+| CORE-06 | PARTIAL | P1 | Сохранение владения core при timeout остановки | Close/delete/start/retry с mock timeout: handle сохраняется, второй core не создаётся до подтверждённой остановки. | CORE-04/07; CORE-01 | H+I+D |
 | AUTO-03 | TODO | P1 | Единая deny-by-default политика полномочий и подтверждений | Матрица зарегистрированных capabilities, разрешённых действий, прямого/делегированного вызова и legacy admin; запрет при отсутствии policy/identity. | SEC-01/02; AUTO-06; CORE-02 | H+I |
-| AUTO-04 | TODO | P1 | Безопасный lifetime ID в ответе update | Регрессия реального execute_update с ASan/UBSan, валидные success/error JSON и максимальный ID; нет UAF. | Независимая малая правка | H |
+| AUTO-04 | PARTIAL | P1 | Безопасный lifetime ID в ответе update | Регрессия реального execute_update с ASan/UBSan, валидные success/error JSON и максимальный ID; нет UAF. | Независимая малая правка | H |
 | SEC-03 | TODO | P1 | Восстанавливаемая согласованная публикация конфигурации | Ошибка на каждом NVS key/commit и restart: прежняя/новая целостная конфигурация либо явный recovery state; секреты сохранены. | SEC-02; UI-04; без reset NVS | H+I+D |
-| PERF-01 | TODO | P1 | Детерминированный профиль и partition selection | Fresh/reused sdkconfig, stale 8MB filename, LF/CRLF, generated sdkconfig.h и partition binary согласованы с N16R8; mismatch блокирует упаковку. | VAL-02; до release-quality build | H+B |
+| PERF-01 | PARTIAL | P1 | Детерминированный профиль и partition selection | Fresh/reused sdkconfig, stale 8MB filename, LF/CRLF, generated sdkconfig.h и partition binary согласованы с N16R8; mismatch блокирует упаковку. | VAL-02; до release-quality build | H+B |
 | UI-01 | TODO | P1 | Актуальный штатный embedded bundle | После остальных UI-изменений: typecheck/build, декодированный gzip совпадает с результатом сборки и фактически включён в firmware; browser regression. | UI-02…05; UI-03/BKP-01; VAL-02 | B+I+D |
 
 ## 2. Reliability & Security
@@ -53,9 +53,9 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | CORE-04 | TODO | P2 | Ограниченный response deadline и корректная доставка по ID | Параллельные receivers, отсутствующий ID, full queue, OOM, zero poll; чужой ответ не потерян, ожидание укладывается в deadline. | CORE-06/07 | H+I |
 | CORE-05 | TODO | P2 | Различение complete и partial ответа для автоматизаций | Incomplete text/tool fixtures: полезный partial явно отмечен, автоматизация не объявлена success, baseline не обновлён. | CORE-03; LLM-01; AUTO-01 | H+I |
-| CORE-07 | TODO | P2 | Полное освобождение очередей и pending list при destroy | Mock owned request/response items, drain OOM, partial init, повторный close/create; всё освобождено ровно один раз после quiescence. | CORE-04/06 | H+I+D |
-| LLM-01 | TODO | P2 | Единый контракт завершённого Vision-результата | Для всех трёх backends final/partial/empty/tool-bearing/cancelled fixtures; неполный ответ не возвращается как успешное наблюдение. | CORE-05; PERF-02 | H+I |
-| SEC-01 | TODO | P2 | Строгий bounded JSON до мутации | Проверить весь документ, root/type, trailing bytes, duplicate keys; невалидный запрос не вызывает запись/queued action. | SEC-02; MCP-03; CORE input | H+I |
+| CORE-07 | PARTIAL | P2 | Полное освобождение очередей и pending list при destroy | Mock owned request/response items, drain OOM, partial init, повторный close/create; всё освобождено ровно один раз после quiescence. | CORE-04/06 | H+I+D |
+| LLM-01 | PARTIAL | P2 | Единый контракт завершённого Vision-результата | Для всех трёх backends final/partial/empty/tool-bearing/cancelled fixtures; неполный ответ не возвращается как успешное наблюдение. | CORE-05; PERF-02 | H+I |
+| SEC-01 | PARTIAL | P2 | Строгий bounded JSON до мутации | Проверить весь документ, root/type, trailing bytes, duplicate keys; невалидный запрос не вызывает запись/queued action. | SEC-02; MCP-03; CORE input | H+I |
 | SEC-02 | TODO | P1 | Единая field validation API и runtime | Тип/размер/домен, UTF-8 границы, Admin ID, mixed valid/invalid; атомарный отказ без сохранения некорректных значений. | SEC-01/03; UI-05 | H+I+D |
 | SEC-04 | TODO | P2 | Fail-closed представление секретов | Синтетические короткие/длинные/пустые значения, error/capacity paths; нет раскрытия в UI/диагностике/логах/metadata; clear и keep различимы. | SEC-02; сохранить credentials | H+I |
 | SEC-05 | TODO | P2 | WebSocket lease привязан к действительной авторизации | Logout/expiry, queued notifications, reconnect и FD reuse; отзыв сессии прекращает доступ/подписку. | SEC-01; SDK WebSocket | H+I |
@@ -67,7 +67,7 @@
 | STO-03 | TODO | P1 | Durable ownership и защищённая идентичность вложений | Queued/active/history/retry и same-path replacement: исходные байты либо явный конфликт. Preview/save/TTL только positively owned временных файлов; unknown не удалять. | STO-01; writer inventory; LEG-047 | H+I+D |
 | STO-04 | TODO | P1 | Recoverable Router rule publication | Fault injection при rename/close/reboot; старые или новые проверенные правила и корректный reload без потери пользовательских правил. | STO-01 | H+I+D |
 | BKP-01 | TODO | P1 | Полный или явно ошибочный Web TAR export | 51+ файлов, глубина >3, empty dirs, Unicode/long names, collisions, pagination, short/failed download; нет ложного success. | BKP-02; UI-03 | H+B+I |
-| BKP-02 | TODO | P1 | Отличать readdir error от EOF | Внедрить ошибки перечисления и stat; экспорт не объявляет неполный inventory полным, корректно сообщает invalid entries. | STO-01; реальные FATFS/VFS | H+I+D |
+| BKP-02 | PARTIAL | P1 | Отличать readdir error от EOF | Внедрить ошибки перечисления и stat; экспорт не объявляет неполный inventory полным, корректно сообщает invalid entries. | STO-01; реальные FATFS/VFS | H+I+D |
 
 Дополнительные задачи и gates (не входят в 41 ID находок):
 
