@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "cJSON.h"
+#include "claw_automation_retry.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 
@@ -142,6 +143,11 @@ typedef struct {
     bool changed;
     bool notified;
     bool usage_estimated;
+    /* Explicit Agent Core outcome accounting. For non-Agent paths (reminder,
+     * direct capability) `outcome` stays UNKNOWN and `core_outcome` stays
+     * zeroed; their legacy behavior is unchanged. */
+    claw_automation_core_outcome_t core_outcome;
+    claw_automation_attempt_outcome_t outcome;
     char delivery[16];
     char summary[512];
     char error[192];

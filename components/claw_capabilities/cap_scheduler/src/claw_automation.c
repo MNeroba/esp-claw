@@ -656,6 +656,37 @@ static void run_capability(const claw_automation_def_t *def,
     *out_result = output;
 }
 
+/* Merge one confirmed Agent Core response into the attempt accounting. Only a
+ * confirmed response proves whether a capability was dispatched, so a missing
+ * response leaves `response_received` false and the retry/outcome policy fails
+ * closed. A request normally has one response; the merge stays truthful if a
+ * drain ever yields more than one. */
+static void record_core_outcome(claw_automation_execution_t *exec,
+                                const claw_core_response_t *response)
+{
+    if (!response) {
+        return;
+    }
+    if (!exec->core_outcome.response_received) {
+        exec->core_outcome.response_received = true;
+        exec->core_outcome.tool_calls_dispatched = response->tool_calls_dispatched;
+        exec->core_outcome.tool_effects_uncertain = response->tool_effects_uncertain;
+        exec->core_outcome.context_persisted = response->context_persisted;
+    } else {
+        if (UINT32_MAX - exec->core_outcome.tool_calls_dispatched <
+                response->tool_calls_dispatched) {
+            exec->core_outcome.tool_calls_dispatched = UINT32_MAX;
+        } else {
+            exec->core_outcome.tool_calls_dispatched += response->tool_calls_dispatched;
+        }
+        exec->core_outcome.tool_effects_uncertain =
+            exec->core_outcome.tool_effects_uncertain || response->tool_effects_uncertain;
+        exec->core_outcome.context_persisted =
+            exec->core_outcome.context_persisted && response->context_persisted;
+    }
+    exec->outcome = claw_automation_attempt_outcome_classify(&exec->core_outcome);
+}
+
 static void run_agent(const claw_automation_def_t *def,
                       const char *instruction,
                       claw_automation_execution_t *exec,
@@ -666,6 +697,11 @@ static void run_agent(const claw_automation_def_t *def,
                       uint32_t max_tool_calls)
 {
     char session_id[CLAW_SESSION_MGR_ID_SIZE];
+
+    /* Every attempt starts with unknown core accounting. A submit/receive
+     * failure must never inherit the previous attempt's clean outcome. */
+    memset(&exec->core_outcome, 0, sizeof(exec->core_outcome));
+    exec->outcome = CLAW_AUTOMATION_ATTEMPT_UNKNOWN;
 
     snprintf(session_id, sizeof(session_id), "auto_%s", def->id);
     claw_agent_mgr_root_input_t input = {0};
@@ -768,6 +804,9 @@ static void run_agent(const claw_automation_def_t *def,
 
             drain_err = claw_agent_mgr_receive_root_for(receipt.run_id, &drained, 2000);
             if (drain_err == ESP_OK) {
+                /* The drained response is the only proof of what the attempt
+                 * dispatched before the timeout. */
+                record_core_outcome(exec, &drained);
                 exec->iterations += drained.iterations;
                 exec->tool_calls += drained.tool_calls;
                 exec->prompt_tokens += drained.prompt_tokens;
@@ -802,6 +841,7 @@ static void run_agent(const claw_automation_def_t *def,
         }
         goto done;
     }
+    record_core_outcome(exec, &response);
     exec->iterations += response.iterations;
     exec->tool_calls += response.tool_calls;
     exec->prompt_tokens += response.prompt_tokens;
@@ -810,7 +850,32 @@ static void run_agent(const claw_automation_def_t *def,
     if (response.status == CLAW_CORE_RESPONSE_STATUS_OK && response.text) {
         *out_result = response.text;
         response.text = NULL;
-        exec->state = CLAW_AUTOMATION_STATE_SUCCESS;
+        if (claw_automation_attempt_outcome_may_succeed(exec->outcome)) {
+            exec->state = CLAW_AUTOMATION_STATE_SUCCESS;
+        } else {
+            /* The final text exists, but replaying this run or the next run in
+             * this session could repeat an external effect: do not store a
+             * clean success. Keep the result and accounting explicit. */
+            exec->state = CLAW_AUTOMATION_STATE_FAILED;
+            if (exec->outcome == CLAW_AUTOMATION_ATTEMPT_EFFECTS_UNCERTAIN) {
+                snprintf(exec->error, sizeof(exec->error),
+                         "agent completed with uncertain tool effects "
+                         "(%" PRIu32 " dispatched capability call(s)); "
+                         "not replayed automatically",
+                         exec->core_outcome.tool_calls_dispatched);
+            } else if (exec->outcome == CLAW_AUTOMATION_ATTEMPT_EFFECTS_UNSAVED) {
+                snprintf(exec->error, sizeof(exec->error),
+                         "agent completed after %" PRIu32 " dispatched capability "
+                         "call(s) but its context was not fully persisted",
+                         exec->core_outcome.tool_calls_dispatched);
+            } else {
+                strlcpy(exec->error,
+                        "agent completed without confirmed side-effect accounting",
+                        sizeof(exec->error));
+            }
+            ESP_LOGW(TAG, "execution %s is not a clean success: %s",
+                     exec->id, exec->error);
+        }
     } else {
         exec->state = CLAW_AUTOMATION_STATE_FAILED;
         strlcpy(exec->error, response.error_message ? response.error_message :
@@ -1131,9 +1196,36 @@ static void execute_item(const automation_queue_item_t *item)
         bool transient = exec.state == CLAW_AUTOMATION_STATE_TIMEOUT ||
                          strstr(exec.error, "timeout") != NULL ||
                          strstr(exec.error, "transport") != NULL;
+        /* CORE-02: a retry replays the whole Agent run, so it is allowed only
+         * when the previous attempt is proven pre-dispatch. Retry count,
+         * transient classification and cancellation stay in the predicate;
+         * deadline/token budget are checked at the top of the next iteration.
+         * Because a retry requires zero dispatch, the last attempt's accounting
+         * is also the whole execution's accounting. */
+        claw_automation_retry_state_t retry_state = {
+            .agent_task = def.type == CLAW_AUTOMATION_TYPE_AGENT_TASK,
+            .transient = transient,
+            .cancelled = exec.state == CLAW_AUTOMATION_STATE_CANCELLED,
+            .attempts_done = attempt,
+            .max_retries = def.retries,
+            .core = exec.core_outcome,
+        };
+        claw_automation_retry_decision_t retry_decision =
+            claw_automation_retry_decide(&retry_state);
 
-        if (def.type != CLAW_AUTOMATION_TYPE_AGENT_TASK || !transient ||
-                attempt >= def.retries || exec.state == CLAW_AUTOMATION_STATE_CANCELLED) {
+        if (retry_decision != CLAW_AUTOMATION_RETRY_ALLOWED) {
+            if (retry_decision == CLAW_AUTOMATION_RETRY_DENIED_DISPATCHED ||
+                    retry_decision == CLAW_AUTOMATION_RETRY_DENIED_EFFECTS_UNCERTAIN ||
+                    retry_decision == CLAW_AUTOMATION_RETRY_DENIED_OUTCOME_UNKNOWN) {
+                ESP_LOGW(TAG,
+                         "not retrying automation %s: %s "
+                         "(dispatched=%" PRIu32 ", effects_uncertain=%d, "
+                         "response_received=%d)",
+                         def.id, claw_automation_retry_decision_name(retry_decision),
+                         exec.core_outcome.tool_calls_dispatched,
+                         (int)exec.core_outcome.tool_effects_uncertain,
+                         (int)exec.core_outcome.response_received);
+            }
             break;
         }
         attempt++;

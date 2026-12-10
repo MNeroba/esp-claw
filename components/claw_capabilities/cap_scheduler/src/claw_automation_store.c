@@ -961,6 +961,16 @@ static cJSON *execution_compact_json(const claw_automation_execution_t *exec)
     cJSON_AddNumberToObject(root, "completion_tokens", exec->completion_tokens);
     cJSON_AddBoolToObject(root, "changed", exec->changed);
     cJSON_AddBoolToObject(root, "usage_estimated", exec->usage_estimated);
+    cJSON_AddStringToObject(root, "outcome",
+                            claw_automation_attempt_outcome_name(exec->outcome));
+    cJSON_AddBoolToObject(root, "response_received",
+                          exec->core_outcome.response_received);
+    cJSON_AddNumberToObject(root, "tool_calls_dispatched",
+                            exec->core_outcome.tool_calls_dispatched);
+    cJSON_AddBoolToObject(root, "tool_effects_uncertain",
+                          exec->core_outcome.tool_effects_uncertain);
+    cJSON_AddBoolToObject(root, "context_persisted",
+                          exec->core_outcome.context_persisted);
     cJSON_AddStringToObject(root, "summary", exec->summary);
     cJSON_AddStringToObject(root, "error", exec->error);
     return root;
@@ -1071,6 +1081,18 @@ static cJSON *execution_to_json(const claw_automation_execution_t *exec, const c
     cJSON_AddBoolToObject(root, "changed", exec->changed);
     cJSON_AddBoolToObject(root, "notified", exec->notified);
     cJSON_AddBoolToObject(root, "usage_estimated", exec->usage_estimated);
+    /* Explicit side-effect accounting. `outcome` is never omitted so a
+     * downgraded success cannot be mistaken for a clean one. */
+    cJSON_AddStringToObject(root, "outcome",
+                            claw_automation_attempt_outcome_name(exec->outcome));
+    cJSON_AddBoolToObject(root, "response_received",
+                          exec->core_outcome.response_received);
+    cJSON_AddNumberToObject(root, "tool_calls_dispatched",
+                            exec->core_outcome.tool_calls_dispatched);
+    cJSON_AddBoolToObject(root, "tool_effects_uncertain",
+                          exec->core_outcome.tool_effects_uncertain);
+    cJSON_AddBoolToObject(root, "context_persisted",
+                          exec->core_outcome.context_persisted);
     cJSON_AddStringToObject(root, "delivery", exec->delivery);
     cJSON_AddStringToObject(root, "summary", exec->summary);
     cJSON_AddStringToObject(root, "error", exec->error);
