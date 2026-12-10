@@ -19,6 +19,7 @@ entry valid.
   `memory_index.json be5d3f18…a06a`.
 - Config preserved after both OTA boots (`led_indicator=1,off…`, `memory_mode=smart`,
   `auto_compaction=true`, `context_target_tokens=16384`, `recent_messages=12`).
+- GPIO38/RMT indicator: setting `1,manual,10,ff0000,…` made status `supported=true, owned=true, result=ok, rgb=0x1A0000` (10% brightness), proving the driver acquired GPIO38 and refreshed; restoring `1,off,…` returned `owned=false, result=off` and released the driver.
 - OTA switching: booted `ota_1` (`v0.1.0-425-g398d3625`) after switching otadata, then switched back to `ota_0`; both boots reported clean same version and DATA hashes stayed unchanged.
 - Authenticated routes `/api/status`, `/api/config`, `/api/automations`,
   `/api/webim/sessions`, `/api/files`, `/api/skills`, `/api/lua-modules`,
