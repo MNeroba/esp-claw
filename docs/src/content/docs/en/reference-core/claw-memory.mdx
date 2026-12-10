@@ -15,8 +15,8 @@ Common fields in `claw_memory_config_t`:
 
 | Field | Meaning | `edge_agent` default |
 |------|------|------|
-| `session_root_dir` | Root for session history files | `/fatfs/sessions` |
-| `memory_root_dir` | Long-term memory directory (`claw_memory` manages `MEMORY.md` and all structured memory files under this directory) | `/fatfs/memory` |
+| `session_root_dir` | Root for session history files | `DATA/sessions` (flash builds use `/fatfs/sessions`) |
+| `memory_root_dir` | Long-term memory directory (`claw_memory` manages `MEMORY.md` and all structured memory files under this directory) | `DATA/memory` (flash builds use `/fatfs/memory`) |
 | `max_message_chars` | Max characters per message | `4096` |
 | `max_tool_iterations` | Maximum tool-call iterations, kept consistent with `claw_core` | `32` |
 | `enable_async_extract_stage_note` | Enable async extract-stage notes for structured memory | `true` in full mode |
@@ -27,15 +27,55 @@ history JSON ceiling. The full-session API remains available for export and
 manual compaction; physical compaction removes old tool details only when the
 data file exceeds the session size limit after a finalized assistant turn.
 
-Existing history is preserved when allocation, reading, parsing or index validation
-fails. A missing member of the data/index pair is also an error; it does not cause
-the remaining file to be cleared. A new empty pair is created only when both
-files are absent. Overlapping or out-of-order index entries are rejected.
+The history window is also bounded by the configured context target. With a
+valid target of at least 4096 tokens, the byte window is at most
+`min(48 KiB, 2 × context_target_tokens)`; disabling the target keeps the 48 KiB
+ceiling. The selector keeps whole turns and inserts an explicit omission note
+when older history does not fit.
+
+Existing history is preserved when allocation, reading, parsing or index
+validation fails. A missing member of the data/index pair is also an error; it
+does not cause the remaining file to be cleared. A new empty pair is created only
+when both files are absent. Overlapping or out-of-order index entries are
+rejected.
 
 Before physical compaction changes either file, it reserves one reusable record
 buffer and checks the records that will move. Compaction retains its existing
 in-place format: this does not provide transactional recovery from power loss or
 an I/O failure after writing has started.
+
+## Incremental session summaries
+
+Smart memory can summarize older complete turns with the configured model and
+the existing auxiliary worker. No extra model, key or permanent worker is used.
+The automatic path requires Smart mode and **Automatic session summaries**
+(the stored `auto_compaction` setting). It starts after a successfully persisted
+interactive turn, near 75% of the bounded history window, with a minimum
+60-second interval between automatic LLM attempts. An interactive request
+requests best-effort cancellation of auxiliary work.
+
+Each attempt processes up to 24 KiB of new complete raw turns (serialized delta
+at most 28 KiB), including the previous verified summary. The summary response
+budget is configurable from 128 to 1024 tokens. The returned summary must be
+nonempty, valid UTF-8, no more than 2048 bytes, complete and free of tool calls.
+Summary quality is model-dependent and is not guaranteed.
+
+Two checkpoint files per session (`.log.sum0` and `.log.sum1`, current layout
+CSM3) hold the verified raw-history coverage and the cumulative summary. A
+truncated or corrupt latest checkpoint falls back to the older valid slot; when
+neither is valid, context uses raw history. Legacy unverified `.compact.json`
+markers are not trusted. One verification re-reads at most **512 KiB** of raw
+history; long histories are rebased forward at a complete-turn boundary while
+the cumulative summary and all raw records are preserved. A single complete turn
+larger than one summary request is reported as an explicit bounded status and
+left in raw history.
+
+Settings are under **Agent → Memory → Context Management** in both UI languages
+and apply after restart. In Smart mode, enabling summaries may consume additional
+provider quota. Read/clear summary actions never delete raw history, and session
+deletion removes the checkpoint slots. See
+[the development notes](https://github.com/MNeroba/esp-claw/blob/main/docs/development/session-summary.md)
+for the full contract and residual limits.
 
 ## Wiring into claw_core
 
@@ -66,10 +106,11 @@ runs outside that guard; only validation and application of its result are locke
 
 ## Long-term memory file layout
 
-`edge_agent` uses `claw_memory_init` to create required memory files under `/fatfs/memory/`:
+`edge_agent` uses `claw_memory_init` to create the required memory files under
+the DATA root's `memory/` directory (flash builds use `/fatfs/memory/`):
 
 <FileTree>
-- fatfs/
+- DATA/
   - memory/
     - memory_records.jsonl Structured memory records
     - memory_index.json Summary-tag and keyword index

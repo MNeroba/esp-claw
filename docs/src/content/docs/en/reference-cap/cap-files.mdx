@@ -29,6 +29,8 @@ The descriptors have the `CLAW_CAP_FLAG_CALLABLE_BY_LLM` flag. Actual access als
 
 Use absolute paths under the current configured roots. Relative paths, escaping roots, paths containing `..` or backslashes, invalid UTF-8 and control characters are rejected by path validation. Writes, deletes and move endpoints must be under writable DATA. Reading SYSTEM and copying a SYSTEM file into DATA are allowed; moving a SYSTEM file is not.
 
+While an accepted Web Chat attachment is queued or active, its path is protected by a transient in-RAM pin that records size and SHA-256. Mutations that would replace or remove those exact bytes return an explicit error: `write_file` and `delete_file` on the pinned path, `copy_file` into it, and either endpoint of `move_file`. Pins do not survive reboot, and only cooperating HTTP/capability writers are covered.
+
 ## Tool behavior
 
 ### `read_file`: size cap

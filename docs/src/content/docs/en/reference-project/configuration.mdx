@@ -26,6 +26,12 @@ For detailed explanations of these fields, see the Web configuration documentati
 
 <LinkCard href="@lang/tutorial/web-config" title="Web Configuration" description="Learn how to modify settings from Web configuration" />
 
+## Saving configuration
+
+The Web configuration API validates field types, sizes and value domains before writing. Related values are committed to NVS as one batch; if the commit or its readback fails, the previous complete snapshot is restored and the request reports an error instead of silently keeping a partial update. Some services load settings only at startup and are marked **Restart required** until the device restarts.
+
+Secret fields are write-only from the UI's perspective: the API returns a masked placeholder rather than the stored value, and an unchanged placeholder keeps the saved secret. Do not include real credentials in reports, screenshots or exported configuration.
+
 ## Compile-time Kconfig options
 
 In addition to the runtime-editable NVS settings above, some behaviors are controlled by compile-time **Kconfig** (`menuconfig`) options. They are not editable at runtime and require rebuilding firmware after changes:

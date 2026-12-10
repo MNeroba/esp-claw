@@ -4,6 +4,7 @@ description: Repo layering, runtime dataflow, and documentation navigation for E
 ---
 
 import { FileTree } from '@astrojs/starlight/components';
+import { Aside } from '@astrojs/starlight/components';
 import ClawRunDiagram from "@/assets/images/claw_run.svg?url";
 import LinkToSource from '@/components/LinkToSource.astro';
 
@@ -17,6 +18,15 @@ Today the code falls into four areas:
 - **Capabilities:** <LinkToSource relativePath="components/claw_capabilities/" /> — outward-facing capabilities such as IM, MCP client/server, Lua runtime, scheduling, files, time, web search, and more.
 - **Runtime core:** <LinkToSource relativePath="components/claw_modules/" /> — Agent infrastructure: core context, capability registration, event routing, memory, and skills.
 - **Device & script extensions:** <LinkToSource relativePath="components/lua_modules/" /> — exposes displays, cameras, audio, buttons, GPIO, PWM, storage, and other peripherals to Lua and the Agent.
+
+<Aside type="note" title="N16R8 profile">
+  The tree below describes the upstream component inventory. This fork's maintained
+  `esp32_s3_n16r8` profile enables only `ble`, `board_manager`, `button`,
+  `capability`, `delay`, `display`, `event_publisher`, `http_server`, `image`,
+  `json`, `led_strip`, `mqtt`, `storage`, `system` and `thread`. Other board
+  profiles keep their own module selection; a saved Lua module ID does not enable
+  a module that was compiled out.
+</Aside>
 
 ## Project directory layout
 
@@ -106,7 +116,7 @@ Writable runtime data lives under the DATA root. DATA is `/fatfs` with flash sto
 
 <FileTree>
 - DATA/
-  - sessions/ Session history (one file per session id)
+  - sessions/ Session history (data + `.idx`; optional `.log.sum0`/`.log.sum1` summary checkpoints)
   - memory/
     - MEMORY.md Human-readable memory view (read-only)
     - memory_records.jsonl Structured memory records
@@ -125,14 +135,19 @@ Writable runtime data lives under the DATA root. DATA is `/fatfs` with flash sto
       - scripts/ App scripts
       - assets/ App assets (optional)
   - scripts/
-    - builtin/ Built-in Lua test scripts and libraries
-    - docs/ Built-in Lua module docs
     - *.lua Custom Lua scripts
   - router_rules/
     - router_rules.json Automation rules
   - scheduler/
     - schedules.json Scheduler jobs
     - schedules.json.state Scheduler runtime state (generated)
+  - automations/
+    - defs/&lt;id&gt;.json Automation definition
+    - instructions/&lt;id&gt;.txt Agent instruction
+    - state/&lt;id&gt;.json Baseline and last execution
+    - history/&lt;id&gt;/&lt;exec&gt;.json Execution records
+    - drafts/&lt;id&gt;.json Drafts awaiting confirmation
+    - txn/&lt;id&gt;.json Definition/scheduler transaction journal
   - static/
     - ESP-Claw.png Example static asset (factory preset)
   - inbox/
@@ -141,5 +156,8 @@ Writable runtime data lives under the DATA root. DATA is `/fatfs` with flash sto
 
 ## Backup and reset
 
-- **Backup**: copy the DATA-root subfolders (`sessions/`, `memory/`, `skills/`, `apps/`, `scripts/`, `router_rules/`, `scheduler/`, `static/`, `inbox/`) to external storage.
+Firmware-baked Lua libraries, built-in module docs and tests live under the
+read-only `/system/scripts/` tree, not in writable DATA.
+
+- **Backup**: copy the DATA-root subfolders (`sessions/`, `memory/`, `skills/`, `apps/`, `scripts/`, `router_rules/`, `scheduler/`, `automations/`, `static/`, `inbox/`) to external storage. Use the verified [DATA backup tool](https://github.com/MNeroba/esp-claw/blob/main/docs/development/data-backup.md) where possible; a manual copy cannot prove a consistent snapshot.
 - **Reset**: re-flash the `storage` partition or re-flash the full firmware.

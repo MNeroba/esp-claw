@@ -26,14 +26,14 @@ Descriptors are grouped into **capability groups** (`claw_cap_group_t`)—the sm
 | Family | Components | Notes |
 |--------|------------|-------|
 | **IM ingress** | `cap_im_platform` | Telegram Bot API ingress and outbound messages; Telegram processing requires the configured administrator User ID |
-| **Filesystem** | `cap_files` | Managed FATFS read/write, edit, copy, move, delete, and listing |
+| **Filesystem** | `cap_files` | Managed DATA filesystem read/write, edit, copy, move, delete, and listing |
 | **Lua** | `cap_lua` | Author, sync/async run, and track Lua jobs |
 | **Skill admin** | `cap_skill` | Register/unregister and activate Skills, exposing core features as tools and returning the full document on activation |
 | **LLM inspect** | `cap_llm_inspect` | Nested multimodal calls over local images |
 | **HTTP request** | `cap_http_request` | Allowlisted direct HTTP and HTTPS requests |
 | **Web search** | `cap_web_search` | External search APIs |
 | **System** | `cap_system` | System/device inspection with optional runtime sections, current local time queries, and restart controls |
-| **Scheduler** | `cap_scheduler` | Cron-like scheduling |
+| **Scheduler** | `cap_scheduler` | Cron-like scheduling plus the Automation Manager (limits, drafts, history, delivery) |
 | **Router admin** | `cap_router_mgr` | Dynamic Event Router rule maintenance |
 | **MCP** | `cap_mcp_*` | Model Context Protocol client/server |
 | **CLI** | `cap_cli` | Surface caps through terminal helpers |

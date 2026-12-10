@@ -2,6 +2,14 @@
 
 Baseline: `f20116c7`. This is a targeted P0 increment, not a full rewrite.
 
+> **Historical record.** The sections below describe the 2.0–2.2 increments at
+> their stated revisions. Later packages added automatic incremental summaries,
+> verified checkpoint slots, bounded checkpoint windows and adaptive history
+> selection; see [session-summary.md](session-summary.md) and
+> [context-budget.md](context-budget.md). Statements that summarization or the
+> context target were "not implemented" apply only to the historical increment
+> and are not current behavior.
+
 ## P0 compatibility fixes
 
 ### Memory extraction
@@ -55,7 +63,7 @@ No migration or bulk extraction of old history is performed.
   worker.
 - Test session was deleted after the check.
 
-## Not implemented in this increment
+## Not implemented in this historical increment
 
 The following requested 2.0 items remain open and are **not** claimed as done:
 
@@ -223,7 +231,7 @@ lock remains follow-up work.
   and the summary budget retain their NVS values and have no editing controls.
 - Existing memory data, profile, skills and automations were not changed.
 
-## Not implemented
+## Not implemented in this historical revision
 
 This increment does **not** claim the full 2.2 feature set:
 
@@ -266,7 +274,7 @@ Firmware 3 340 704 B; frontend 215 433 B gzip.
   identity, and soul editors use the existing file API. Long-term memory is
   read-only in this view. A file write does not require a restart.
 
-Still not implemented: the true Context Budget Manager, automatic/incremental
+Still not implemented at that revision: the true Context Budget Manager, automatic/incremental
 LLM summarization (`session_summary:<session>`), and summary diagnostics. These
 are not claimed as complete.
 

@@ -28,12 +28,20 @@ Session history keeps **turn-to-turn coherence** within one conversation. Withou
 ESP-Claw scopes history by **Session ID**. Turns under the same Session ID form one thread; **changing Session ID switches to another isolated thread**—ideal for parallel chats from different IM users or channels.
 
 Normal history context keeps the full post-summary range while it fits a 48 KiB
-JSON limit. Otherwise it selects a bounded suffix of complete turns, guided by
-the recent-message setting, and adds an explicit omission note. Assistant tool
-calls and their results stay together. If the newest turn alone exceeds the
-limit, context collection returns an error instead of sending a partial turn.
-This selection does not delete the stored conversation. Automatic incremental
-summarization is not implemented.
+JSON limit (further bounded by the configured context target). Otherwise it
+selects a bounded suffix of complete turns, guided by the recent-message
+setting, and adds an explicit omission note. Assistant tool calls and their
+results stay together. If the newest turn alone exceeds the limit, context
+collection returns an error instead of sending a partial turn. This selection
+does not delete the stored conversation.
+
+Smart mode can also create **incremental session summaries** of older complete
+turns. Enable **Automatic session summaries** and set a summary response budget
+under **Agent → Memory → Context Management**. Summaries use the configured
+model, so they may consume additional provider quota; raw history is retained.
+Verified SHA-256 checkpoints in two alternating slots let context reuse a
+summary after restart, and an invalid or stale checkpoint falls back to raw
+history. See [Memory Manager](@lang/reference-core/claw-memory#incremental-session-summaries).
 
 ## Long-term memory: durable knowledge across sessions
 

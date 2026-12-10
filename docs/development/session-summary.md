@@ -125,6 +125,7 @@ bounded outcome for an oversized turn, CSM2 compatibility, torn/corrupt slot
 fallback, changed raw history/index, clear, slot-local fault isolation,
 shared-history fail-closed, and a generation-style data path. The runner
 prints the measured read bytes. See `tools/tests/history_checkpoint/README.md`.
-The complete worker, SDK integration, timing on hardware, live summary quality
-and frontend build have not been verified. Standard pnpm typecheck/build and
-ESP-IDF build are required before flashing. The embedded gzip is unchanged.
+The complete worker, SDK integration, timing on hardware and live summary
+quality have not been verified. Standard pnpm typecheck/build and ESP-IDF build
+are required before flashing. The embedded gzip was unchanged by the checkpoint
+code package; the later UI bundle regeneration includes the Memory settings.

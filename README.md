@@ -34,10 +34,10 @@ inference uses your configured external API. This community fork of
 | Area | Available today |
 | --- | --- |
 | **Conversations** | Web Chat and Telegram, named sessions, history, text and supported image input. |
-| **Memory** | User profile, identity and soul, structured long-term memory and bounded conversation context. |
+| **Memory** | User profile, identity and soul, structured long-term memory, bounded conversation context and optional incremental session summaries. |
 | **Automations** | Reminders, scheduled agent tasks, monitoring and capability tasks with run history and execution limits. |
 | **Skills & tools** | Manage agent skills, select capability groups, run Lua and work with files. |
-| **Internet** | Configured HTTP access, Brave Search or Tavily, and network integrations through Lua. |
+| **Internet** | Configured HTTP access, Brave Search or Tavily, MCP server allowlists, and network integrations through Lua. |
 | **Diagnostics** | Device/heap/storage status, LLM connection/tool/vision tests, request profiling and redacted reports. |
 
 Choose **OpenCode Go**, **OpenRouter**, or an **OpenAI-compatible API** connection.
@@ -64,10 +64,14 @@ survive navigation within the signed-in console. **Saved**, **Unsaved changes**
 and **Restart required** reflect different states.
 
 Network separates Wi-Fi Station from Access Point. AI Models groups provider,
-generation, images, advanced options and diagnostics. System owns timezone and
-restart. Developer contains **Capability Groups** and **Lua Modules**; user-facing
-Skills have their own Agent page. Existing hash routes and browser preferences
-remain compatible. [Web Console guide](docs/src/content/docs/en/tutorial/web-config.mdx).
+generation, images, advanced options and diagnostics. System owns timezone,
+restart and the optional status indicator. Internet & Search owns search
+credentials, the HTTP allowlist and MCP server permissions. Developer contains
+**Capability Groups** and **Lua Modules**; user-facing Skills have their own
+Agent page. Storage & Files can browse, edit, upload, download and export folders
+as complete-or-error TAR archives; write actions require **Dev Mode**. Existing
+hash routes and browser preferences remain compatible.
+[Web Console guide](docs/src/content/docs/en/tutorial/web-config.mdx).
 
 ## Telegram
 
@@ -99,13 +103,18 @@ successfully processed ordinary photos.
 | Flash | 16 MiB; two 5 MiB application slots |
 | PSRAM | 8 MiB Octal, 80 MHz; instruction and rodata XIP enabled |
 | Connectivity | 2.4 GHz Wi-Fi and BLE |
-| On-board LED | WS2812 on GPIO38, as defined by this board profile |
+| On-board LED | WS2812 on GPIO38, as defined by this board profile; optional status indicator, Off by default |
 | External hardware | No display, camera, microphone, external sensors or peripheral buses required |
 
 The profile excludes raw peripheral Lua drivers and external-device bindings.
 Native drivers needed by the board remain. **Incoming Telegram/Web Chat image
-analysis and Image/JPEG are preserved.** Physical PSRAM capacity is not the same
-as free heap; see [PSRAM accounting](docs/development/ram-psram-accounting.md).
+analysis and Image/JPEG are preserved.** The optional status indicator in
+**Settings → System** uses the onboard WS2812: Off releases GPIO38 to Lua, while
+Automatic and Manual claim it through the same resource registry as `led_strip`
+and apply changes on the next status sample without a restart. See
+[status indicator](docs/development/status-indicator.md). Physical PSRAM
+capacity is not the same as free heap; see
+[PSRAM accounting](docs/development/ram-psram-accounting.md).
 
 <details>
 <summary><strong>The 15 available Lua modules</strong></summary>
@@ -248,8 +257,9 @@ Host tests use real production functions and cJSON,
 with allocation/I/O fault injection and ASan/UBSan.
 
 Before using this build for everyday work, test boot and reconnection, preserved
-settings/files, RU/EN navigation and drafts, plain/image chat, Telegram session
-switches and Retry/Continue/Stop/Resend. Use a disposable session for errors and
+settings/files, RU/EN navigation and drafts, plain/image chat, status-indicator
+modes and GPIO38 handoff, Telegram session switches and
+Retry/Continue/Stop/Resend. Use a disposable session for errors and
 track minimum heap, largest free block and task stack watermarks. The detailed
 [test sequence](docs/development/2026-12-09-preflash-review.md#device-test-sequence)
 keeps this reproducible.

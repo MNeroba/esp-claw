@@ -177,8 +177,8 @@ pagination path.
 
 Screenshots:
 
-- [collapsed state](../screenshots/fatfs-audit/files-invalid-collapsed-1440-ru.png)
-- [expanded damaged entries](../screenshots/fatfs-audit/files-invalid-expanded-1440-ru.png)
+- [collapsed state](screenshots/fatfs-audit/files-invalid-collapsed-1440-ru.png)
+- [expanded damaged entries](screenshots/fatfs-audit/files-invalid-expanded-1440-ru.png)
 
 ## 6. Panic relationship
 

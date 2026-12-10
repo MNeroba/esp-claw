@@ -1,4 +1,7 @@
-# Attachment lifecycle (source-only candidate)
+# Attachment lifecycle
+
+Status: partial. Transient Web Chat pins and staged publication are implemented;
+durable ownership, TTL and cross-module cleanup remain deferred.
 
 ## Web Chat Vision
 
@@ -14,8 +17,8 @@ inspect_image and the rebuilt frontend displays previews.
 Limits: up to four files; each is subject to the model's limit (never above
 512 KiB), with a conservative **512 KiB combined raw-file cap**. The runtime
 checks the existing memory budget before preparing images. Unsupported
-backends or remote-only image configurations are rejected. This candidate
-targets the configured OpenCode Go OpenAI-compatible path.
+backends or remote-only image configurations are rejected. The path uses the
+configured OpenAI-compatible backend; OpenCode Go is the reference provider.
 
 ## Telegram
 
@@ -84,7 +87,11 @@ Semantics:
     recursive directory that contains a pinned file;
   - `cap_files` `write_file`/`delete_file`/`copy_file` (destination) and
     `move_file` (source or destination) return an explicit error and leave the
-    bytes untouched.
+    bytes untouched;
+  - Lua `storage.write_file`, `storage.remove`, `storage.remove_tree` and
+    `storage.rename` refuse an absolute DATA path that is pinned (or contains a
+    pinned descendant for tree/rename operations). Relative Lua paths are not
+    resolved by the pin check and remain outside this guard.
 - **Ownership transfer.** A successful post transfers pin ownership to the
   queued Agent Core request. That request releases the pins only at its
   terminal boundary (worker completion, cancel, shutdown/destroy); a failed
@@ -96,9 +103,10 @@ Semantics:
 
 ### Remaining gates (not covered by this slice)
 
-- **Lua storage.** `storage.write_file`, `storage.remove`, `storage.remove_tree`
-  and `storage.rename` do not consult the pin registry and can still replace or
-  remove a pinned path. They must be routed through the same mutation guard.
+- **Relative Lua storage paths.** Absolute DATA paths are checked against the
+  pin registry by `storage.write_file`, `storage.remove`, `storage.remove_tree`
+  and `storage.rename`, but relative paths are not resolved and can still reach
+  a pinned file. They must be routed through the same canonical resolver.
 - **Telegram attachments.** The Telegram download/journal/photo-cleanup path
   does not pin its own files and does not consume Web Chat `image_input`. It is
   unchanged; the existing narrow cleanup safeguard must be preserved when

@@ -66,7 +66,7 @@ Select “New conversation” to start a Web conversation, created on the first 
 When continuing an IM conversation, the Agent uses its original context and sends answers to the IM destination shown beside the composer. Web displays saved messages. Web input itself is not additionally forwarded to IM.
 You can switch while the Agent works. Viewing an older conversation does not change the current IM conversation. Deletion clears Agent history on the device, not messages on the IM platform. Conversations with pending requests cannot be deleted.
 
-Images can be uploaded and sent with messages; history retains file links in message text. Chat submits directly to the Agent through the session API. Use the interface to create and switch conversations instead of relying on `/new` message routing rules.
+Images can be uploaded and sent with messages; history retains file links in message text. Chat submits directly to the Agent through the session API. Use the interface to create and switch conversations instead of relying on `/new` message routing rules. An image accepted into a queued or active request is pinned to its size and SHA-256; uploading, deleting, moving or overwriting that exact path is refused until the request reaches a terminal state.
 
 <Aside type="tip" title="Web Chat unavailable?">
   Check device connectivity, Agent configuration, and the corresponding IM channel. If channel delivery fails, saved answers remain available in Web history.
@@ -82,6 +82,8 @@ Images can be uploaded and sent with messages; history retains file links in mes
 ### System
 
 Set the device timezone using a POSIX TZ string. Riga uses `EET-2EEST,M3.5.0/3,M10.5.0/4`, which includes the last-Sunday daylight-saving transitions in March and October. The device reads the timezone on startup. This affects local time and scheduled work.
+
+**Status indicator** controls the optional onboard WS2812 on GPIO38 when the board reports support. Modes are **Off** (default; releases the LED to Lua), **Automatic** (colour follows the sampled boot/Wi-Fi/agent state) and **Manual** (fixed colour and brightness). Changes apply on the next status sample, normally within five seconds, without a restart. The indicator shares GPIO38 with the Lua `led_strip`/`light_switch` path: disable it before giving the LED to Lua. Short agent phases can be missed by the five-second sampler. Invalid or unreadable indicator settings fall back to Off without blocking boot.
 
 ### AI Models
 
@@ -136,6 +138,8 @@ This fork connects to Brave Search or Tavily for online resources; it can also i
 
 **HTTP Requests**: configure HTTP allowlist. Wildcard `*` is supported; standalone `*` allows all domains/IPs.
 
+**MCP servers and permissions**: one line per approved origin, endpoint and exact tool set, for example `http://server.local:18791|mcp|read_status,search`; use a final `-` for list-only access. An empty field denies all remote MCP calls, and discovery does not grant permission. The policy accepts an origin, endpoint segments and exact tool names; no credentials, query strings or wildcards. Enable the MCP Client group under **Developer** if needed, then save and restart. See [MCP](@lang/reference-cap/cap-mcp) and the repository's `docs/development/mcp-management.md` for transport and validation limits.
+
 ## Agent → Memory
 
 User Profile edits the existing user file. Identity & Soul groups the existing identity and soul editors.
@@ -145,7 +149,7 @@ User Profile edits the existing user file. Identity & Soul groups the existing i
 
 After chatting with ESP-Claw, click “Refresh” or “Refresh All” to refresh memory files and view the latest memory content.
 
-**Long-term Memory** also controls the memory mode. **Context Management** sets the recent-message window used by the firmware. Automatic summarization settings are reserved for future implementation.
+**Long-term Memory** also selects the memory mode: **Off**, **Manual** or **Smart**. Smart enables automatic extraction; manual memory commands remain available in all modes. **Context Management** sets the recent-message window, the estimated context/response budget, **Automatic session summaries** and the summary response budget. Summaries use the configured model when Smart mode is active and history approaches its bounded window, so they may consume additional provider quota. The estimator is not exact provider tokenization. These settings apply after restart. See [Memory](@lang/reference-project/memory).
 **Session Management** sets the retention period for eligible inactive sessions. The default is never. The Telegram gateway runs the daily cleanup check when it is active and the device clock is valid. Pinned sessions and sessions without a reliable last-active time are protected.
 
 <LinkCard href="@lang/reference-project/memory" title="Memory Reference" description="Learn details about long-term memory, Soul, Identity, and User Info" />
@@ -169,14 +173,15 @@ Lua Modules Management controls whether Lua modules **translated from IDF low-le
 The Web configuration page provides simple file management, so you can browse and read/write filesystem files directly without going through LLM.
 For ESP-Claw runtime filesystem structure, see [Filesystem layout](@lang/reference-project/boot-and-runtime#filesystem-layout).
 
-By default, File Management is read-only. Write actions are enabled only after turning on “Admin Mode” (Dev Mode).
-After enabling “Admin Mode”, you can manually add Skills, edit automation rules, modify Lua scripts, and more.
+By default, File Management is read-only. Write actions are enabled only after turning on **Dev Mode**. After enabling Dev Mode, you can upload or create folders and files, edit files, download files or complete folders, and delete entries. Folder download produces a TAR archive; it either contains the complete listed tree or reports an explicit error instead of claiming success for a truncated inventory. Long names, Unicode names and empty directories are preserved where the archive and FATFS allow them.
+
+An accepted Web Chat image is pinned while its request is queued or active. Uploading to, deleting, moving or overwriting that exact path returns a conflict until the request finishes. Invalid or unreadable filesystem entries are shown as damaged entries with their actions disabled, because their original path cannot be identified safely.
 
 <Aside type="danger" title="Warning">
-  After enabling “Admin Mode”, operate carefully. Deleting important files or invalid JSON may cause system failures, even reboot loops.
+  After enabling Dev Mode, operate carefully. Deleting important files or invalid JSON may cause system failures, even reboot loops.
 </Aside>
 
 <Aside type="note">
   - Online file read/write has size limits, depending on `CONFIG_HTTP_MAX_UPLOAD_SIZE` when firmware is built.
-  - After changing automation rules, remember to run `auto reload` in Console (see [Console usage](@lang/reference-project/console-usage)) or restart.
+  - After editing `router_rules.json`, run `router --reload` in Console (see [Console usage](@lang/reference-project/console-usage)) or restart. A failed rule write keeps the previous rules; inspect retained `.claw-txn` files instead of deleting them to force a retry.
 </Aside>

@@ -448,9 +448,9 @@ Device (ESP32-S3 N16R8, `ota_1`), previous build; not a current release sign-off
 
 ## Limitations
 
-* Per-request output caps, per-task exclusive tool lists and bounded transient retry mechanisms exist; complete/partial outcome, uncertain replay and full Lua delegated-context authorization coverage are not yet release-validated (CORE-02/05, AUTO-03). The deny-by-default autonomous policy and fail-closed definition validation are implemented and host-tested.
+* Per-request output caps, per-task exclusive tool lists and bounded transient retry mechanisms exist; complete/partial outcome, uncertain replay and full Lua delegated-context authorization coverage are not yet release-validated (CORE-02/05, AUTO-03). The deny-by-default autonomous policy and fail-closed definition validation are implemented and host-tested. AUTO-06 draft preview and exact-draft confirmation are implemented and host-validated; device validation remains pending.
 * `misfire: run_once` recovery exists but is experimental; the historical catch-up device test did not succeed (AUTO-01/02).
-* Durable acceptance, definition/scheduler reconciliation, notification delivery uncertainty, capability-update lifetime and full confirmation preview remain open (AUTO-01…06).
+* Durable occurrence acceptance and definition/scheduler reconciliation remain open (AUTO-01/02). The capability-update lifetime (AUTO-04) and explicit delivery journal (AUTO-05) have scoped implementations but still need their acceptance regressions; the delivery journal is not proof of real transport acceptance.
 * Actual current full build, runtime regression and board validation remain pending. See the audit and TODO rather than treating historical tests as current guarantees.
 * History list is capped by the 512 KiB budget; execution detail keeps a 2 KiB
   result.

@@ -14,6 +14,13 @@ Telegram is the messaging channel in this fork. Configure the bot token and the 
 - No reply? [➡️FAQ](@lang/tutorial/faq#messages-sent-via-im-get-no-response)
 - Prefer serial Console? [➡️Console usage](@lang/reference-project/console-usage)
 
+<Aside type="note">
+  Examples below that mention sensors, displays, cameras or external GPIO describe
+  the generic ESP-Claw workflows. They require a board profile that enables those
+  Lua modules; the fork's maintained ESP32-S3 N16R8 profile has no external
+  peripherals and exposes only its onboard WS2812 on GPIO38.
+</Aside>
+
 {/* demo-selfintro.webm Placeholder */}
 
 ## Chat and Q&A
@@ -92,16 +99,16 @@ ESP-Claw supports multiple sessions.
 View sessions:
 
 ```text
-/session
+/sessions
 ```
 
 Create a new session:
 
 ```text
-/session new
+/new
 ```
 
-Use this to isolate different projects, devices, or scenarios.
+Use this to isolate different projects, devices, or scenarios. `/switch` resumes a session through the session manager, and `/rename` changes only the display title.
 
 ## Scheduled Tasks
 

@@ -14,6 +14,8 @@ Source: <LinkToSource relativePath="components/claw_capabilities/cap_scheduler/s
 
 This "separation of scheduling and execution" design allows scheduled tasks to reuse all action capabilities of the Event Router (`run_agent`, `call_cap`, `run_script`, etc.).
 
+On top of this time trigger, this fork's **Automation Manager** owns user-facing automations: definitions, drafts and confirmation, execution limits, per-task tool policy, history and delivery status. It receives `automation_run` events through the `automation_dispatch` rule. See [Automation Manager](@lang/reference-project/dataflow-and-automation#automation-manager) for the user-facing contract; `schedules.json` remains the lower-level scheduler format described below.
+
 ## Core Concepts
 
 ### Schedule Item

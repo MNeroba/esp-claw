@@ -75,6 +75,8 @@ The **order** of rules in `router_rules.json` is evaluation order. Each rule typ
 
 Matched text templates include `{{match.text}}`, `{{match.rule}}`, and `{{match.remainder}}`.
 
+The example uses the flash-storage DATA path. On an SD-card build, use the same relative `skills/...` path under the board's DATA mount instead of assuming `/fatfs`.
+
 `edge_agent` ships a starter `router_rules.json` for basic IM flows. See <LinkToSource relativePath="application/edge_agent/fatfs_image/router_rules/router_rules.json" />.
 
 Full syntax is captured in the JSON Schema.
@@ -85,10 +87,11 @@ Full syntax is captured in the JSON Schema.
 </details>
 
 <Aside type="tip" title="Editing router_rules.json by hand">
-    In `edge_agent`, the file lives at `/fatfs/router_rules/router_rules.json`.
-    Prefer Console commands to edit rules, but you can also edit via the Web file manager.
+    In `edge_agent`, the writable rules file is `router_rules.json` under the DATA root: `/fatfs/router_rules/router_rules.json` on flash builds, or under the mounted DATA root on SD-card builds. Prefer Console commands to edit rules, but you can also edit via the Web file manager.
 
     **Run `router --reload` after changes.**
+
+    Rule changes are published through the shared recoverable file transaction. A failed or uncertain write keeps the previous readable rules and returns an error; do not delete a retained `.claw-txn` directory to force a retry. Inspect the target, backup and journal first.
 </Aside>
 
 ## Event Router workflow
@@ -217,17 +220,37 @@ The scheduler is **only responsible for publishing Events on time**; the specifi
 
 Typical matching: the schedule item sets `event_type: "schedule"` + `event_key`, and the routing rule hits it using `match.event_type` + `match.event_key`.
 
+### Automation Manager
+
+The user-facing **Automations** page and Telegram `/tasks`, `/schedule`, `/task_run` and `/task_edit` commands sit on an Automation Manager in `cap_scheduler`. The manager turns the scheduler into a small autonomous-task system without replacing the scheduler or router:
+
+```
+Scheduler (time) -> automation_run event -> router rule
+  -> automation_dispatch -> Automation Manager queue
+  -> Agent Core / capability / reminder -> persisted result and delivery status
+```
+
+It supports `reminder`, `agent_task`, `monitoring` and `capability_task` definitions with `once`, `daily`/`weekly`, `interval` and five-field `cron` schedules plus start/end windows and `max_runs`. Execution is bounded by a queue of 8, one worker, one run per automation, per-request timeout, token/output caps, tool-call/iteration limits and optional retries. History is bounded to 20 records and 512 KiB per automation; instructions are limited to 16 KiB.
+
+Autonomous Agent runs are **deny-by-default**. A task may name an explicit read-only tool list; unknown, malformed or effectful tool IDs reject the definition. Scheduler administration, memory/file mutation, automation control and confirmation, and message-sending capabilities are not available as autonomous tool calls; the manager's own result-delivery path is separate. `misfire: run_once` remains experimental.
+
+Natural-language drafts are stored before activation and require explicit confirmation bound to the exact draft, owner and approval digest. The confirmation card shows destination, schedule, effective limits and tool permissions. Execution and delivery are separate statuses (`pending`, `sending`, `delivered`, `stored`, `skipped`, `not_sent`, `failed`, `unknown`); the manager never automatically resends an ambiguous send.
+
+See [cap_scheduler](@lang/reference-cap/cap-scheduler) and [cap_router_mgr](@lang/reference-cap/cap-router-mgr), or the repository's `docs/development/automations.md` for the full lifecycle and current validation limits.
+
 ### Scheduler Console Commands
 
 ```sh
 scheduler --list                     # list all schedule items
 scheduler --reload                   # reload from disk
 scheduler --add --json '<json>'      # add a new schedule item
-scheduler --enable <id>              # enable
-scheduler --disable <id>             # disable
-scheduler --pause <id>               # pause
-scheduler --resume <id>              # resume
-scheduler --trigger <id>             # trigger once immediately
+scheduler --update --json '<json>'   # update a schedule item by id
+scheduler --remove --id <id>         # remove a schedule item
+scheduler --enable --id <id>         # enable
+scheduler --disable --id <id>        # disable
+scheduler --pause --id <id>          # pause
+scheduler --resume --id <id>         # resume
+scheduler --trigger --id <id>        # trigger once immediately
 ```
 
 ### Scheduler LLM Tools

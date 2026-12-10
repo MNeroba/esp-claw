@@ -18,12 +18,12 @@ import LinkToSource from '@/components/LinkToSource.astro';
 <Steps>
 1. **Prepare the ESP-IDF environment**
 
-   {/* Link targets v6.0 docs on purpose: the v6.0 install guide is more detailed than v5.x; steps are backward compatible; the IDF version installed is v5.5.4 */}
-   Follow the [ESP-IDF get-started guide](https://docs.espressif.com/projects/esp-idf/en/v6.0/esp32s3/get-started/index.html#get-started-set-up-tools), install ESP-IDF v5.5.4, and export the ESP-IDF environment.
+   {/* Link targets v6.0 docs on purpose: the v6.0 install guide is more detailed than v5.x; steps are backward compatible; this fork is validated with v5.5.3 */}
+   Follow the [ESP-IDF get-started guide](https://docs.espressif.com/projects/esp-idf/en/v6.0/esp32s3/get-started/index.html#get-started-set-up-tools), install ESP-IDF v5.5.3, and export the ESP-IDF environment.
 
    After activating the IDF environment, install the ESP Board Manager package:
    ```bash
-   pip install esp-bmgr-assist
+   python -m pip install "esp-bmgr-assist==0.8.4"
    ```
 
    <Aside title="Need to adapt a new development board?" type="tip">
@@ -38,16 +38,18 @@ import LinkToSource from '@/components/LinkToSource.astro';
 2. **Get the ESP-Claw source**
 
    ```bash
-   git clone https://github.com/espressif/esp-claw.git
+   git clone --recursive https://github.com/MNeroba/esp-claw.git
    cd esp-claw/application/edge_agent
    ```
 
 3. **Select a development board**
 
    ```bash
-   idf.py bmgr -c ./boards -b <board_name>
-   # e.g.: idf.py bmgr -c ./boards -b esp32_S3_DevKitC_1
+   idf.py bmgr -c ./boards -b esp32_s3_n16r8
+   # e.g. idf.py bmgr -c ./boards -b esp32_s3_n16r8
    ```
+
+   The maintained profile for this fork is **ESP32-S3 N16R8**. Other board definitions are inherited from upstream and are not part of the current release validation; select one only if you have reviewed its pinout, partition table and enabled Lua modules.
 
    <Aside type="tip" title="Supported boards">
       You can list supported boards with:

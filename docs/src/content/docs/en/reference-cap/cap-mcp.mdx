@@ -32,6 +32,24 @@ development guide `docs/development/mcp-management.md` for current limits,
 transport validation and security constraints. Never include credentials in
 server URLs or the policy.
 
+### Result status and strict discovery
+
+`mcp_list_tools` and `mcp_call_tool` validate the MCP result envelope before
+formatting it. A missing, mistyped or incomplete `result` is reported as an
+error instead of a successful tool call. The formatted output ends with a
+bounded `[mcp-status: complete|partial|truncated|unsupported; ...]` line; list
+results can include `nextCursor`, and call results can report unsupported
+content blocks. Text is never cut in the middle of a UTF-8 sequence or a list
+line, and the status line is reserved so a usable cursor is not clipped.
+
+`mcp_discover` accepts only the documented `timeout_ms` (integer, 100–5000 ms)
+and `include_self` (boolean) fields, rejects trailing JSON and unknown or
+mistyped fields, and defaults to a bounded timeout. If its output buffer fills,
+it keeps the last complete device block and appends an explicit truncated status
+instead of ending with a partial endpoint. Discovery output does not grant
+access: a discovered origin/endpoint/tool still needs an exact policy entry
+before `mcp_list_tools` or `mcp_call_tool` can use it.
+
 
 ### Tool description
 

@@ -116,8 +116,9 @@ restores the previous snapshot.
 The production TypeScript codec passed strict compilation and the contract
 test (including 15 mode/brightness round trips). No full ESP-IDF or SolidJS
 build, browser run or physical LED test was performed in this environment.
-The tracked gzip remains the previous canonical Vite output. Rebuild it
-normally before compiling/flashing the firmware; do not patch it by hand.
+The tracked gzip was later regenerated from current frontend sources after the
+indicator and mutation-readback changes. If you change frontend sources, rebuild
+it normally before compiling/flashing the firmware; do not patch it by hand.
 
 On the board verify persistence across restart, boot/idle/disconnection,
 a long request, manual colours, black/zero brightness, OFF releasing Lua,

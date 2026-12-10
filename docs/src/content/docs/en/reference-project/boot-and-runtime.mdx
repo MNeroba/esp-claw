@@ -55,33 +55,33 @@ This walkthrough uses sample app `application/edge_agent`, covering entry <LinkT
 1. **Init Session Manager and Event Router**
 
     Call `cap_session_mgr_set_session_root_dir` to set the session manager root, then
-    `claw_event_router_init` loads the automation file (demo: `/fatfs/router_rules/router_rules.json`),
+    `claw_event_router_init` loads the automation file (DATA root: `/fatfs/router_rules/router_rules.json` on flash builds),
     sets timeouts talking to `claw_core`, and `default_route_messages_to_agent` (`true` when LLM settings are complete).
     The `run_agent` action uses asynchronous submission; Agent responses are published back to the Event Router as `out_message` events.
 
 2. **Init scheduler**
 
-    `cap_scheduler_init` sets the schedule file path (`/fatfs/scheduler/schedules.json`), check interval (`tick_ms`), max items, task stack size and priority, and binds publishing (`claw_event_router_publish`). The scheduler initializes here but does not start yet.
+    `cap_scheduler_init` sets the schedule file path (`DATA/scheduler/schedules.json`), check interval (`tick_ms`), max items, task stack size and priority, and binds publishing (`claw_event_router_publish`). The scheduler initializes here but does not start yet.
 
 3. **Init Memory**
 
-    `claw_memory_init` sets session history root (`/fatfs/sessions/`), long-term memory directory (`/fatfs/memory`), and per-message limits (`edge_agent` defaults to 4096 chars per message).
+    `claw_memory_init` sets the session history root (`DATA/sessions/`), long-term memory directory (`DATA/memory`), and per-message limits (`edge_agent` defaults to 4096 chars per message).
     If required structured-memory files are missing, they are created automatically.
 
 4. **Init Skills**
 
-    `claw_skill_init` sets the Skills root (`/fatfs/skills/`) and session state root for `activate_skill` and related flows.
+    `claw_skill_init` sets the Skills root (`DATA/skills/`) and session state root for `activate_skill` and related flows.
 
 5. **Init capabilities**
 
     `claw_cap_init`, then each cap module registers into groups:
 
-    - **cap_files**: file root `/fatfs`.
-    - **cap_lua**: Lua root `/fatfs/scripts/`.
-    - **cap_im_platform**: when both the Telegram bot token and administrator User ID are configured, start the Telegram gateway and configure the shared inbox path (`/fatfs/inbox/`) plus max attachment size. Inbound updates are accepted only from that user in a private chat.
+    - **cap_files**: DATA root (flash builds: `/fatfs`).
+    - **cap_lua**: Lua root (`DATA/scripts/`).
+    - **cap_im_platform**: when both the Telegram bot token and administrator User ID are configured, start the Telegram gateway and configure the shared inbox path (`DATA/inbox/`) plus max attachment size. Inbound updates are accepted only from that user in a private chat.
     - **cap_http_request**: store the configured `search_http_allowlist` for guarded outbound HTTP requests.
     - **cap_web_search**: set the selected Tavily or Brave provider and its API key.
-    - **cap_router_mgr**: register Event Router console commands (`event_router`).
+    - **cap_router_mgr**: register the Event Router `router` console command.
     - **cap_system**: register the system information capability group (time, memory, CPU, Wi-Fi, IP, and restart action).
     - **cap_mcp_client / cap_mcp_server / cap_skill / cap_llm_inspect / cap_session_mgr**, etc.: each `*_register_group` (Skill management sources live under `cap_skill_mgr`; the group id remains `cap_skill`).
     - In full structured-memory mode, the `claw_memory` capability group is also registered; in lightweight mode it is not.
@@ -113,7 +113,7 @@ This walkthrough uses sample app `application/edge_agent`, covering entry <LinkT
 <FileTree>
 - DATA
   - sessions
-    - ... session history
+    - ... session history (data + `.idx`; optional `.log.sum0`/`.log.sum1` checkpoints)
   - memory
     - MEMORY.md human-readable memory view (read-only)
     - memory_records.jsonl structured memory records
@@ -137,6 +137,13 @@ This walkthrough uses sample app `application/edge_agent`, covering entry <LinkT
   - scheduler
     - schedules.json scheduler config
     - schedules.json.state scheduler runtime state
+  - automations
+    - defs/&lt;id&gt;.json automation definition
+    - instructions/&lt;id&gt;.txt agent instruction
+    - state/&lt;id&gt;.json baseline and last execution
+    - history/&lt;id&gt;/&lt;exec&gt;.json execution records
+    - drafts/&lt;id&gt;.json drafts awaiting confirmation
+    - txn/&lt;id&gt;.json definition/scheduler transaction journal
   - inbox
     - ... IM attachments
 </FileTree>

@@ -21,7 +21,7 @@ Header: <LinkToSource relativePath="components/claw_modules/claw_skill/include/c
 
 Main fields of `claw_skill_config_t`:
 
-- `skills_root_dir`: root for the Skills tree (demo: `/fatfs/skills`).
+- `skills_root_dir`: root for the writable Skills tree (`DATA/skills`; `/fatfs/skills` on flash builds). Firmware-baked Skills are read from `/system/skills` and merged into the catalog, with DATA Skills taking priority on an id conflict.
 - `session_state_root_dir`: where per-session activation state files live (demo shares the same root as session history).
 - `max_file_bytes`: maximum bytes read from a single Skill document file (guards against huge files filling the context).
 
@@ -47,7 +47,7 @@ Activation is **isolated per session**:
 
 ## Where runtime Skills come from
 
-The `/fatfs/skills` tree read at runtime is assembled in the build staging image under `build/fatfs_image/skills`:
+At runtime the registry scans two roots: read-only firmware Skills under `/system/skills` and runtime-manageable Skills under `DATA/skills` (`/fatfs/skills` on flash builds). The build staging image under `build/fatfs_image/skills` is what becomes the SYSTEM image:
 
 1. <LinkToSource relativePath="application/edge_agent/fatfs_image/skills/" />: app-bundled factory Skills laid out as `skills/<skill_id>/SKILL.md`, copied into the build staging image.
 2. **Component Skills**: each `cap_*` / `lua_module_*` / `lua_driver_*` component may ship `skills/<skill_id>/SKILL.md`; <LinkToSource relativePath="components/common/skill_builder/" /> syncs them into `build/fatfs_image/skills/` before packaging.

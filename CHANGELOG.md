@@ -2,6 +2,18 @@
 
 ## 2026-12-10
 
+### User-facing documentation audit (DOC-01)
+
+* Reconcile the EN docs site and both READMEs with current automations, attachment
+  pins, status indicator, Memory 2.2 summaries/checkpoints, batched configuration
+  saves, MCP policy/status, recoverable router publication and Dev Mode file/TAR
+  export.
+* Correct scheduler/router console examples, N16R8 build/board guidance, stale
+  `/fatfs` absolutes and the Web Chat session commands.
+* The EN docs site remains English-only and the build contains no removed locale
+  routes. Docs build, Astro check, doc-line and local link checks pass. This
+  documentation pass did not change production behavior, DATA or NVS.
+
 ### Autonomous capability policy, indicator recovery and mutation readback
 
 * Enforce a deny-by-default exact-ID capability policy for autonomous runs;

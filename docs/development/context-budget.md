@@ -18,9 +18,9 @@ this guard. The separate heap/PSRAM safety checks remain in force.
 A rejected long request may still be recorded by the existing conversation
 pipeline. Start a new conversation or adjust the target if necessary. The
 setting is exposed in Memory / Context Management in both UI languages.
-The guard does not implement automatic summarization, model-specific tokenization
-or adaptive removal of complete historical turns; those remain separate work.
-The legacy summary path is unchanged.
+This guard does not itself summarize history or adaptively remove complete
+turns; automatic incremental summaries are a separate feature documented in
+[session-summary.md](session-summary.md).
 
 ## Host regression
 
