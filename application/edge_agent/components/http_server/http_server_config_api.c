@@ -431,7 +431,22 @@ static esp_err_t config_post_handler(httpd_req_t *req)
     for (size_t i = 0; i < CONFIG_FIELD_COUNT; i++) {
         const config_field_def_t *field = &CONFIG_FIELDS[i];
         cJSON *item = cJSON_GetObjectItemCaseSensitive(root, field->name);
-        if (item && strcmp(field->name, "search_provider") == 0 &&
+        if (!item) {
+            continue;
+        }
+        if (!cJSON_IsString(item)) {
+            cJSON_Delete(root);
+            free(config);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                       "Configuration values must be strings");
+        }
+        if (strlen(item->valuestring) >= field->size) {
+            cJSON_Delete(root);
+            free(config);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                       "Configuration value is too long");
+        }
+        if (strcmp(field->name, "search_provider") == 0 &&
                 (!cJSON_IsString(item) || (strcmp(item->valuestring, "tavily") != 0 &&
                  strcmp(item->valuestring, "brave") != 0))) {
             cJSON_Delete(root);
@@ -479,13 +494,27 @@ static esp_err_t config_post_handler(httpd_req_t *req)
                 return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid LED indicator settings");
             }
         }
-        if (!cJSON_IsString(item)) {
-            continue;
-        }
-        if (strcmp(field->group, "search") == 0 && strlen(item->valuestring) >= field->size) {
+        if (strcmp(field->name, "llm_timeout_ms") == 0 &&
+                !is_positive_decimal_string(item->valuestring)) {
             cJSON_Delete(root);
             free(config);
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Search setting is too long");
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                       "llm_timeout_ms must be a positive integer");
+        }
+        if (strcmp(field->name, "recent_messages") == 0) {
+            unsigned number = 0;
+            const char *p = item->valuestring;
+            if (!p[0] || strlen(p) > 3) number = 0;
+            for (; *p; ++p) {
+                if (*p < '0' || *p > '9') { number = 0; break; }
+                number = number * 10U + (unsigned)(*p - '0');
+            }
+            if (number < 1 || number > 50) {
+                cJSON_Delete(root);
+                free(config);
+                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                           "recent_messages must be 1-50");
+            }
         }
         if (strcmp(field->name, "llm_max_tokens") == 0 ||
                 strcmp(field->name, "llm_default_image_max_bytes") == 0) {
