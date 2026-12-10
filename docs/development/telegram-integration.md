@@ -289,6 +289,13 @@ All keyboards go through one small manager (`cap_im_tg_ui.c`):
   notice. No synthetic vision path exists for text-only models.
 * Documents are stored in the DATA inbox and their path is added to the agent
   context.
+* In STO-01.4, the shared attachment downloader stages data before publishing a
+  new final name, refuses existing files, and requires a complete nonempty HTTP
+  200. Only a known size-limit overflow permits the existing bounded smaller
+  PhotoSize fallback. Filesystem/transport failures do not publish an incomplete
+  attachment; an uncertain publication can leave recovery material and must not
+  be replayed blindly. The host checks do not certify physical FATFS power-loss
+  recovery. See [attachment lifecycle](attachment-lifecycle.md).
 * Voice messages require an STT backend. `cap_im_tg_set_stt_provider()` is the
   seam; with no provider installed the bot answers that recognition is not
   configured. There is no TTS component in this release.

@@ -29,8 +29,15 @@ Neither the Telegram bot token nor the download URL is written to the journal.
 Errors preserve the local photo. Replying to the original Telegram photo with
 text downloads its appropriate PhotoSize again through getFile.
 
-Partial downloads are removed and an existing destination file cannot be
-overwritten by the downloader. No directory-wide automatic deletion, migration
+As of STO-01.4, the downloader stages data in an exclusive adjacent transaction
+directory (target path plus `.claw-txn`); the final attachment name is published
+only after a complete nonempty HTTP 200 and checked file publication. Existing
+destinations are refused. A size-limit overflow aborts its owned stage and
+permits the existing smaller-PhotoSize fallback; transport or filesystem errors
+do not enable that fallback. Uncertain publication or cleanup can leave
+transaction files for explicit recovery. Never remove them automatically based
+on their name. This is not a verified FATFS power-loss guarantee or protection
+against all other DATA writers. No directory-wide automatic deletion, migration
 or format is performed. Existing images are untouched.
 
 ## Offline inventory

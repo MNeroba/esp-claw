@@ -49,11 +49,17 @@ esp_err_t cap_im_attachment_build_saved_paths(const char *root_dir,
                                               size_t saved_name_size,
                                               char *saved_path,
                                               size_t saved_path_size);
+/* Create-only attachment download. Publish a nonempty complete HTTP 200
+ * response; out_bytes is zero on failure. ESP_ERR_INVALID_SIZE is reserved
+ * for a response exceeding max_bytes (smaller-photo fallback). An uncertain
+ * publication retains the shared helper's recovery directory. */
 esp_err_t cap_im_attachment_download_url_to_file(const char *log_tag,
                                                  const char *url,
                                                  const char *dest_path,
                                                  size_t max_bytes,
                                                  size_t *out_bytes);
+/* Stage and publish binary contents (including empty files) with the shared
+ * replacement contract. Never truncate the previous file during staging. */
 esp_err_t cap_im_attachment_save_buffer_to_file(const char *log_tag,
                                                 const char *dest_path,
                                                 const unsigned char *buf,

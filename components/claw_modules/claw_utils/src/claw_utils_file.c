@@ -31,6 +31,7 @@ struct claw_utils_file_txn {
     size_t bytes;
     bool stage_owned;
     bool failed;
+    bool create_only;
     char paths[];
 };
 
@@ -113,13 +114,21 @@ static esp_err_t txn_acquire(const char *path, claw_utils_file_txn_t *out)
     return ESP_OK;
 }
 
-esp_err_t claw_utils_file_txn_begin(const char *path, claw_utils_file_txn_t *out)
+static esp_err_t txn_begin(const char *path, claw_utils_file_txn_t *out, bool create_only)
 {
     esp_err_t err = txn_acquire(path, out);
     if (err != ESP_OK) return err;
     claw_utils_file_txn_t txn = *out;
     *out = NULL;
-    int fd = open(txn->stage, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    txn->create_only = create_only;
+    if (create_only) {
+        struct stat st;
+        if (regular_file_info(txn->path, &st) != 0) {
+            claw_utils_file_txn_abort(txn);
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
+    int fd = open(txn->stage, O_WRONLY | O_CREAT | O_EXCL, create_only ? 0600 : 0666);
     if (fd < 0) {
         claw_utils_file_txn_abort(txn);
         return ESP_FAIL;
@@ -133,6 +142,16 @@ esp_err_t claw_utils_file_txn_begin(const char *path, claw_utils_file_txn_t *out
     }
     *out = txn;
     return ESP_OK;
+}
+
+esp_err_t claw_utils_file_txn_begin(const char *path, claw_utils_file_txn_t *out)
+{
+    return txn_begin(path, out, false);
+}
+
+esp_err_t claw_utils_file_txn_begin_new(const char *path, claw_utils_file_txn_t *out)
+{
+    return txn_begin(path, out, true);
 }
 
 esp_err_t claw_utils_file_txn_write(claw_utils_file_txn_t txn, const void *data, size_t size)
@@ -171,6 +190,12 @@ static esp_err_t txn_publish(claw_utils_file_txn_t txn, const char *source,
     struct stat original;
     const int exists = regular_file_info(txn->path, &original);
     if (exists < 0 || !file_size_matches(source, bytes)) goto failed;
+    if (txn->create_only && exists != 0) {
+        /* A competing creator appeared during staging. Never move or replace
+         * its file. The owned stage is still unpublished and can be aborted. */
+        claw_utils_file_txn_abort(txn);
+        return ESP_ERR_INVALID_STATE;
+    }
 
     if (exists == 1) {
         if (!name_absent(txn->backup) ||

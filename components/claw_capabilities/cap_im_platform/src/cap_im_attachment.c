@@ -7,8 +7,6 @@
 
 #include <ctype.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <unistd.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -18,6 +16,7 @@
 #include <sys/types.h>
 
 #include "cJSON.h"
+#include "claw_utils_file.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -25,7 +24,7 @@
 #define CAP_IM_ATTACHMENT_PATH_BUF_SIZE 256
 
 typedef struct {
-    FILE *file;
+    claw_utils_file_txn_t txn;
     size_t bytes_written;
     size_t max_bytes;
     bool limit_hit;
@@ -225,11 +224,11 @@ static esp_err_t cap_im_attachment_ensure_dir(const char *path)
         return S_ISDIR(st.st_mode) ? ESP_OK : ESP_FAIL;
     }
 
-    if (mkdir(path, 0755) != 0 && errno != EEXIST) {
-        return ESP_FAIL;
-    }
+    if (errno != ENOENT) return ESP_FAIL;
 
-    return ESP_OK;
+    if (mkdir(path, 0755) == 0) return ESP_OK;
+    if (errno == EEXIST && stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return ESP_OK;
+    return ESP_FAIL;
 }
 
 static esp_err_t cap_im_attachment_ensure_parent_dirs(const char *path)
@@ -244,16 +243,19 @@ static esp_err_t cap_im_attachment_ensure_parent_dirs(const char *path)
         return ESP_ERR_INVALID_ARG;
     }
 
-    strlcpy(dir, path, sizeof(dir));
+    if (strlcpy(dir, path, sizeof(dir)) >= sizeof(dir)) return ESP_ERR_INVALID_SIZE;
     slash = strrchr(dir, '/');
     if (!slash) {
         return ESP_OK;
     }
+    if (slash == dir) return ESP_ERR_INVALID_ARG;
     *slash = '\0';
 
     if (dir[0] != '/') {
         return ESP_ERR_INVALID_ARG;
     }
+    if (stat(dir, &st) == 0) return S_ISDIR(st.st_mode) ? ESP_OK : ESP_FAIL;
+    if (errno != ENOENT) return ESP_FAIL;
 
     for (cursor = dir + 1; *cursor; cursor++) {
         if (*cursor != '/') {
@@ -334,6 +336,7 @@ esp_err_t cap_im_attachment_build_saved_paths(const char *root_dir,
 
 static esp_err_t cap_im_attachment_download_event_handler(esp_http_client_event_t *event)
 {
+    if (!event) return ESP_OK;
     cap_im_attachment_download_t *dl = (cap_im_attachment_download_t *)event->user_data;
 
     if (!dl || event->event_id != HTTP_EVENT_ON_DATA || event->data_len <= 0) {
@@ -341,12 +344,14 @@ static esp_err_t cap_im_attachment_download_event_handler(esp_http_client_event_
     }
 
     if (dl->limit_hit || dl->write_failed) return ESP_FAIL;
+    /* Intermediate redirect/authentication bodies are not attachment bytes. */
+    if (esp_http_client_get_status_code(event->client) != 200) return ESP_OK;
     if ((size_t)event->data_len > dl->max_bytes - dl->bytes_written) {
         dl->limit_hit = true;
         return ESP_FAIL;
     }
 
-    if (fwrite(event->data, 1, (size_t)event->data_len, dl->file) != (size_t)event->data_len) {
+    if (claw_utils_file_txn_write(dl->txn, event->data, (size_t)event->data_len) != ESP_OK) {
         dl->write_failed = true;
         return ESP_FAIL;
     }
@@ -364,11 +369,11 @@ esp_err_t cap_im_attachment_download_url_to_file(const char *log_tag,
     esp_http_client_config_t config = {0};
     esp_http_client_handle_t client = NULL;
     cap_im_attachment_download_t dl = {0};
-    FILE *file = NULL;
     esp_err_t err;
     int status;
 
-    if (!url || !url[0] || !dest_path || !dest_path[0] || max_bytes == 0) {
+    if (out_bytes) *out_bytes = 0;
+    if (!log_tag || !url || !url[0] || !dest_path || !dest_path[0] || max_bytes == 0) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -377,19 +382,13 @@ esp_err_t cap_im_attachment_download_url_to_file(const char *log_tag,
         return ESP_FAIL;
     }
 
-    int fd = open(dest_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
-    if (fd < 0) {
-        ESP_LOGW(log_tag, "attachment create failed: path=%s errno=%d", dest_path, errno);
-        return ESP_FAIL;
+    /* Keep the downloader's existing create-only contract, but do not expose
+     * the final path until the entire download is checked and published. */
+    err = claw_utils_file_txn_begin_new(dest_path, &dl.txn);
+    if (err != ESP_OK) {
+        ESP_LOGW(log_tag, "attachment stage failed: path=%s err=%s", dest_path, esp_err_to_name(err));
+        return err == ESP_ERR_INVALID_SIZE ? ESP_FAIL : err;
     }
-    file = fdopen(fd, "wb");
-    if (!file) {
-        close(fd);
-        remove(dest_path);
-        return ESP_FAIL;
-    }
-
-    dl.file = file;
     dl.max_bytes = max_bytes;
 
     config.url = url;
@@ -402,35 +401,45 @@ esp_err_t cap_im_attachment_download_url_to_file(const char *log_tag,
 
     client = esp_http_client_init(&config);
     if (!client) {
-        fclose(file);
-        remove(dest_path);
+        claw_utils_file_txn_abort(dl.txn);
         return ESP_FAIL;
     }
 
     err = esp_http_client_perform(client);
     status = esp_http_client_get_status_code(client);
-    esp_http_client_cleanup(client);
-    if (fclose(file) != 0) dl.write_failed = true;
+    /* ESP-IDF may ignore ON_DATA callback errors. Check the sticky flags and
+     * final framing before cleanup invalidates the client. */
+    bool complete = false;
+    if (err == ESP_OK && status == 200 && !dl.limit_hit && !dl.write_failed) {
+        int64_t length = esp_http_client_get_content_length(client);
+        complete = esp_http_client_is_complete_data_received(client) &&
+                   (esp_http_client_is_chunked_response(client) ||
+                    (length >= 0 && (uint64_t)length == (uint64_t)dl.bytes_written));
+    }
+    esp_err_t cleanup_err = esp_http_client_cleanup(client);
+    if (err == ESP_OK && cleanup_err != ESP_OK) err = cleanup_err;
 
-    if (err != ESP_OK || status < 200 || status >= 300 || dl.limit_hit ||
-            dl.write_failed || dl.bytes_written == 0) {
+    if (err != ESP_OK || !complete || dl.bytes_written == 0) {
         ESP_LOGW(log_tag,
                  "attachment download failed: err=%s http=%d bytes=%u limit_hit=%d",
                  esp_err_to_name(err),
                  status,
                  (unsigned int)dl.bytes_written,
                  dl.limit_hit ? 1 : 0);
-        remove(dest_path);
-        if (dl.limit_hit) {
-            return ESP_ERR_INVALID_SIZE;
-        }
-        return err != ESP_OK ? err : ESP_FAIL;
+        claw_utils_file_txn_abort(dl.txn);
+        /* Only a known size-limit overflow enables Telegram's smaller-photo
+         * fallback. All other errors are terminal for this download attempt. */
+        if (dl.limit_hit) return ESP_ERR_INVALID_SIZE;
+        return err == ESP_OK || err == ESP_ERR_INVALID_SIZE ? ESP_FAIL : err;
     }
 
-    if (out_bytes) {
-        *out_bytes = dl.bytes_written;
+    err = claw_utils_file_txn_commit(dl.txn);
+    if (err != ESP_OK) {
+        ESP_LOGW(log_tag, "attachment publication not confirmed: path=%s err=%s",
+                 dest_path, esp_err_to_name(err));
+        return err == ESP_ERR_INVALID_SIZE ? ESP_FAIL : err;
     }
-
+    if (out_bytes) *out_bytes = dl.bytes_written;
     return ESP_OK;
 }
 
@@ -439,8 +448,6 @@ esp_err_t cap_im_attachment_save_buffer_to_file(const char *log_tag,
                                                 const unsigned char *buf,
                                                 size_t buf_len)
 {
-    FILE *file = NULL;
-
     if (!log_tag || !dest_path || !dest_path[0] || (!buf && buf_len > 0)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -450,21 +457,12 @@ esp_err_t cap_im_attachment_save_buffer_to_file(const char *log_tag,
         return ESP_FAIL;
     }
 
-    file = fopen(dest_path, "wb");
-    if (!file) {
-        ESP_LOGW(log_tag, "attachment fopen failed: path=%s errno=%d", dest_path, errno);
-        return ESP_FAIL;
+    esp_err_t err = claw_utils_file_write_atomic(dest_path, buf, buf_len);
+    if (err != ESP_OK) {
+        ESP_LOGW(log_tag, "attachment publication not confirmed: path=%s err=%s",
+                 dest_path, esp_err_to_name(err));
     }
-
-    if (buf_len > 0 && fwrite(buf, 1, buf_len, file) != buf_len) {
-        fclose(file);
-        remove(dest_path);
-        ESP_LOGW(log_tag, "attachment fwrite failed: path=%s errno=%d", dest_path, errno);
-        return ESP_FAIL;
-    }
-
-    fclose(file);
-    return ESP_OK;
+    return err;
 }
 
 char *cap_im_attachment_build_payload_json(

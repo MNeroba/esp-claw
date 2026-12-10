@@ -21,6 +21,12 @@ typedef struct claw_utils_file_txn *claw_utils_file_txn_t;
  * or deleted. The caller must enforce path authorization and coordinate other
  * writers. This is not a FATFS power-loss atomicity guarantee. */
 esp_err_t claw_utils_file_txn_begin(const char *path, claw_utils_file_txn_t *out);
+
+/* Create a new regular file, never replace an existing destination. Check
+ * absence after acquiring the transaction and again at publication. The last
+ * rename relies on non-replacing FATFS rename or cooperating writers; this
+ * is not a portable no-clobber primitive against arbitrary POSIX writers. */
+esp_err_t claw_utils_file_txn_begin_new(const char *path, claw_utils_file_txn_t *out);
 esp_err_t claw_utils_file_txn_write(claw_utils_file_txn_t txn, const void *data, size_t size);
 
 /* Commit and abort consume txn on every outcome. On an uncertain publication

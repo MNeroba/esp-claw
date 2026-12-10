@@ -39,6 +39,13 @@ session; it does not switch back to the quoted message's original session.
 Your new text takes priority within the existing history limit; the trailing
 quote may be omitted from saved history when that limit is reached.
 
+New Telegram attachments are staged and checked before publication to their
+final DATA path. An existing destination is not overwritten by the downloader.
+Incomplete responses, size-limit violations and write failures are rejected;
+only the size-limit failure permits the existing bounded smaller-photo fallback.
+An uncertain publication may retain transaction files. This is not a verified
+power-loss recovery guarantee; do not remove recovery files by suffix alone.
+
 ## Retry and delivery recovery
 
 | Action | Behaviour |
