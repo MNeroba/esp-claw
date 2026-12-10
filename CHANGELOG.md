@@ -2,6 +2,26 @@
 
 ## 2026-12-10
 
+### STO-01/STO-02 generation safety and transaction ownership
+
+* Add a fixed journal to every staged file transaction. Recovery acts only for a
+  journal-validated exact target; restore only a verified old file when target
+  and stage are absent; retain ambiguity/foreign material. Run a bounded scan
+  after DATA/SD mount before seed/runtime writers.
+* Stop rewriting live session history during physical compaction. Stage a
+  complete data/index generation, verify sizes/framing/checksum, publish an
+  alternating commit marker, then remove the superseded pair. Readers resolve
+  the marker and fail closed; unindexed tails and legacy pairs are preserved.
+* Session deletion cleans only bounded generation/marker artifacts. Add
+  corruption, allocation-failure, append/redirect and unindexed-tail tests.
+* CORE-02 retries only proven pre-dispatch agent failures using the new core
+  outcome fields; UI restart requires a new boot id, normalization handles
+  legacy booleans, and restart polling is bounded.
+* Host: journal 8 groups PASS; session memory 61 functions/145 allocation
+  positions/460 assertions PASS; retry policy 16+7 cases PASS; context merge
+  37 scenarios PASS. Firmware builds. Actual FATFS power-loss, append
+  transactionality and device validation remain open; no DATA/NVS was touched.
+
 ### Implementation progress — cancellation, outcomes, ownership and build
 
 * Stop dispatching later capabilities after cancellation; retain truthful

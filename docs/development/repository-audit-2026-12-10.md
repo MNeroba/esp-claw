@@ -1165,3 +1165,9 @@ Status: P0/P1 fixes are landing in small commits; the release remains NO-GO unti
 - STO-01.5: upstream seed recovery was integrated; the additional boot scan for staged transaction directories is not yet in main and requires a durable ownership journal before automatic restore/discard is safe.
 
 No device, DATA, NVS, SYSTEM, Scheduler, profile or automation content was modified by these source changes.
+
+### STO-01.6 / STO-02 implementation slice
+
+Status: PARTIAL. `claw_utils` transactions now carry an exclusive journal (magic/version/phase/target name/sizes/CRC). Boot reconciliation scans bounded DATA candidates only when the journal decodes, the target basename matches and directory entries are limited to journal/new/old; it restores a verified old file only when target and stage are absent, finalizes provable committed/aborted states, and retains ambiguity/foreign material. Lazy acquisition no longer performs recovery. Host `txn_journal` covers all states, invalid journals, foreign entries, bounded scan and move leases.
+
+Session compaction now stages a complete data/index generation, checks framing and a streaming checksum, publishes a small alternating marker, and removes the superseded pair only after readback verification. Legacy pairs remain readable, marked-generation appends redirect correctly, unindexed tails are preserved, and corrupt/truncated markers fail closed. Host `session_memory_safety` covers 145 allocation-failure positions and 460 byte-identity assertions. Remaining gates: append is still data-then-index, no FATFS power-loss guarantee, marker loss after old-file deletion has no automatic repair, and no device/space/wear validation.

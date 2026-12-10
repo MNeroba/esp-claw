@@ -36,9 +36,9 @@
 | ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
 | --- | --- | --- | --- | --- | --- | --- |
 | STO-01 | PARTIAL | P0 | Восстанавливаемая публикация файлов без потери прежней версии | Пакеты STO-01.1–01.5: staged writer, HTTP upload/save_path, capability write/copy/move, Lua storage.write_file, attachment buffer/download, boot seed recovery; host ASan/UBSan PASS. Boot recovery публикует только отсутствующие seed-файлы. Остаются прямые writers и explicit recovery; FATFS power-loss validation. | [STO-01.1](docs/development/repository-audit-2026-12-10.md#sto-011--staged-publication-and-http-upload), [STO-01.2](docs/development/repository-audit-2026-12-10.md#sto-012--file-capability-write-copy-and-move), [STO-01.3](docs/development/repository-audit-2026-12-10.md#sto-013--lua-storage-and-http-save_path), [STO-01.4](docs/development/repository-audit-2026-12-10.md#sto-014--attachment-storage-and-downloads), [STO-01.5](docs/development/repository-audit-2026-12-10.md#sto-015--boot-seed-publication); STO-03; реальный FATFS | H+I+D |
-| STO-02 | TODO | P0 | Согласованные поколения history/index при physical compaction | Сбой в каждой точке публикации: согласованная пара, исходная история сохранена; OOM не начинает разрушительную запись. | STO-01; MEM-01/02 | H+I+D |
+| STO-02 | PARTIAL | P0 | Согласованные поколения history/index при physical compaction | Сбой в каждой точке публикации: согласованная пара, исходная история сохранена; OOM не начинает разрушительную запись. Реализованы staged generation, alternating marker и fail-closed resolve; append transactionality и FATFS power-loss остаются. | STO-01; MEM-01/02 | H+I+D |
 | CORE-01 | PARTIAL | P1 | Отмена запрещает последующий dispatch инструментов | Отмена между LLM и tool 1 и во время tool 1: tool 2 не вызывается, уже совершённый эффект не теряется. | CORE-03/02 | H+I |
-| CORE-02 | TODO | P1 | Повтор только при доказанно безопасном исходе | Mock failure после эффекта и до dispatch; не повторять выполненное/unknown; подтвердить bounded deadline и идемпотентность. | CORE-01/03; AUTO-01/05 | H+I |
+| CORE-02 | PARTIAL | P1 | Повтор только при доказанно безопасном исходе | Mock failure после эффекта и до dispatch; не повторять выполненное/unknown; подтвердить bounded deadline и идемпотентность. | CORE-01/03; AUTO-01/05 | H+I |
 | CORE-03 | PARTIAL | P1 | Корректный outcome и persistence после side effects | Инъекции cJSON/OOM/ошибок записи после dispatch; нет ложного completion/persisted и повторного действия. | STO-01/02; CORE-01/02 | H+I |
 | CORE-06 | PARTIAL | P1 | Сохранение владения core при timeout остановки | Close/delete/start/retry с mock timeout: handle сохраняется, второй core не создаётся до подтверждённой остановки. | CORE-04/07; CORE-01 | H+I+D |
 | AUTO-03 | TODO | P1 | Единая deny-by-default политика полномочий и подтверждений | Матрица зарегистрированных capabilities, разрешённых действий, прямого/делегированного вызова и legacy admin; запрет при отсутствии policy/identity. | SEC-01/02; AUTO-06; CORE-02 | H+I |
@@ -112,10 +112,10 @@
 
 | ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
 | --- | --- | --- | --- | --- | --- | --- |
-| UI-02 | TODO | P1 | Подтверждать новый boot lifetime перед restart success | Mock старый boot HTTP 200, late restart, timeout, auth expiry; success только после нового boot_id и свежего usable status. | SEC-03; UI-04 | H+B+I+D |
+| UI-02 | PARTIAL | P1 | Подтверждать новый boot lifetime перед restart success | Mock старый boot HTTP 200, late restart, timeout, auth expiry; success только после нового boot_id и свежего usable status. | SEC-03; UI-04 | H+B+I+D |
 | UI-03 | TODO | P1 | Идентичность URL и имени файла во всех файловых операциях | Пробелы, Unicode, percent/fragment, missing file и encoded length; read/edit/save и archive round trip совпадают. | STO-03; BKP-01 | H+B+I |
-| UI-04 | TODO | P2 | Bounded polling/mutations и unknown outcome | Delayed/hung requests, success без ack; busy flags освобождены, state перечитан, автоматического replay нет. | SEC-03; UI-02 | H+B+I |
-| UI-05 | TODO | P2 | Нормализация legacy boolean representations | true/false/1/0/missing; UI показывает effective value и unrelated save не включает extra LLM calls. | SEC-02; MEM-V01 | H+B+I |
+| UI-04 | PARTIAL | P2 | Bounded polling/mutations и unknown outcome | Delayed/hung requests, success без ack; busy flags освобождены, state перечитан, автоматического replay нет. | SEC-03; UI-02 | H+B+I |
+| UI-05 | PARTIAL | P2 | Нормализация legacy boolean representations | true/false/1/0/missing; UI показывает effective value и unrelated save не включает extra LLM calls. | SEC-02; MEM-V01 | H+B+I |
 
 Дополнительные задачи и gates (не входят в 41 ID находок):
 
