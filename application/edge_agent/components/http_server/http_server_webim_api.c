@@ -13,6 +13,7 @@
 #include "claw_core.h"
 #include "claw_event_router.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -23,23 +24,74 @@ typedef struct {
     httpd_handle_t server;
     int fd;
     uint32_t generation;
+    uint64_t lease_id;
 } webim_notice_t;
+
+static void clear_subscription(http_server_ws_subscription_t *subscription)
+{
+    *subscription = (http_server_ws_subscription_t){ .fd = -1 };
+}
+
+/* Only touch descriptors that are still an open WebSocket. The subscription
+ * record normally dies with close_fn, but this guard keeps an OS-reused
+ * descriptor from closing an unrelated HTTP connection. */
+static void close_websocket_if_any(httpd_handle_t server, int fd)
+{
+    if (server && httpd_ws_get_fd_info(server, fd) == HTTPD_WS_CLIENT_WEBSOCKET) {
+        (void)httpd_sess_trigger_close(server, fd);
+    }
+}
 
 static void notify_client(void *arg)
 {
     webim_notice_t *job = arg;
     http_server_ctx_t *ctx = http_server_ctx();
-    bool valid = false;
+    bool deliver = false;
+    int stale_fd = -1;
+    httpd_handle_t stale_server = NULL;
+
     xSemaphoreTake(ctx->webim_lock, portMAX_DELAY);
+    int64_t now = esp_timer_get_time();
     for (size_t i = 0; i < WEBIM_WS_CLIENTS; i++) {
-        if (ctx->webim_clients[i].fd == job->fd && ctx->webim_clients[i].generation == job->generation && ctx->webim_server == job->server) valid = true;
+        http_server_ws_subscription_t *subscription = &ctx->webim_clients[i];
+        if (subscription->fd != job->fd ||
+                subscription->generation != job->generation ||
+                ctx->webim_server != job->server) {
+            continue;
+        }
+        /* The login may have been logged out, rotated or expired after this
+         * event was queued. Revalidate the exact lease before every send. */
+        if (http_server_ws_subscription_can_receive(subscription,
+                                                    job->fd,
+                                                    job->generation,
+                                                    job->lease_id,
+                                                    &ctx->ws_leases,
+                                                    now)) {
+            deliver = true;
+        } else {
+            clear_subscription(subscription);
+            stale_fd = job->fd;
+            stale_server = job->server;
+        }
+        break;
     }
     if (ctx->webim_work_count) ctx->webim_work_count--;
     xSemaphoreGive(ctx->webim_lock);
-    if (valid && httpd_ws_get_fd_info(job->server, job->fd) == HTTPD_WS_CLIENT_WEBSOCKET) {
-        const char *json = "{\"type\":\"sessions.changed\"}";
-        httpd_ws_frame_t packet = {.type = HTTPD_WS_TYPE_TEXT, .payload = (uint8_t *)json, .len = strlen(json)};
-        if (httpd_ws_send_frame_async(job->server, job->fd, &packet) != ESP_OK) http_server_webim_ws_fd_remove(job->fd);
+
+    if (stale_fd >= 0) {
+        close_websocket_if_any(stale_server, stale_fd);
+    }
+    if (deliver) {
+        if (httpd_ws_get_fd_info(job->server, job->fd) == HTTPD_WS_CLIENT_WEBSOCKET) {
+            const char *json = "{\"type\":\"sessions.changed\"}";
+            httpd_ws_frame_t packet = {.type = HTTPD_WS_TYPE_TEXT, .payload = (uint8_t *)json, .len = strlen(json)};
+            if (httpd_ws_send_frame_async(job->server, job->fd, &packet) != ESP_OK) http_server_webim_ws_fd_remove(job->fd);
+        } else {
+            /* The descriptor no longer carries this subscription (closed or
+             * reused by a plain HTTP connection). Forget it instead of trying
+             * again on every catalog change. */
+            http_server_webim_ws_fd_remove(job->fd);
+        }
     }
     free(job);
 }
@@ -50,11 +102,18 @@ static void catalog_changed(void *arg)
     http_server_ctx_t *ctx = http_server_ctx();
     if (!ctx->webim_lock) return;
     xSemaphoreTake(ctx->webim_lock, portMAX_DELAY);
+    int64_t now = esp_timer_get_time();
     for (size_t i = 0; ctx->webim_server && i < WEBIM_WS_CLIENTS && ctx->webim_work_count < WEBIM_WS_WORK_MAX; i++) {
-        if (ctx->webim_clients[i].fd < 0) continue;
+        http_server_ws_subscription_t *subscription = &ctx->webim_clients[i];
+        if (subscription->fd < 0) continue;
+        /* Do not even queue an event for an expired login. This task only reads
+         * the per-connection deadline; send-time revalidation still consults
+         * the authoritative lease table. */
+        if (http_server_ws_subscription_expired(subscription, now)) continue;
         webim_notice_t *job = malloc(sizeof(*job));
         if (!job) { ESP_LOGW("http_webim", "No memory for notification"); break; }
-        *job = (webim_notice_t){ctx->webim_server, ctx->webim_clients[i].fd, ctx->webim_clients[i].generation};
+        *job = (webim_notice_t){ctx->webim_server, subscription->fd,
+                                subscription->generation, subscription->lease_id};
         if (httpd_queue_work(ctx->webim_server, notify_client, job) != ESP_OK) { free(job); break; }
         ctx->webim_work_count++;
     }
@@ -72,8 +131,33 @@ void http_server_webim_ws_fd_remove(int fd)
     http_server_ctx_t *ctx = http_server_ctx();
     if (!ctx->webim_lock) return;
     xSemaphoreTake(ctx->webim_lock, portMAX_DELAY);
-    for (size_t i = 0; i < WEBIM_WS_CLIENTS; i++) if (ctx->webim_clients[i].fd == fd) ctx->webim_clients[i].fd = -1;
+    for (size_t i = 0; i < WEBIM_WS_CLIENTS; i++) {
+        if (ctx->webim_clients[i].fd == fd) clear_subscription(&ctx->webim_clients[i]);
+    }
     xSemaphoreGive(ctx->webim_lock);
+}
+
+void http_server_webim_revoke_lease(uint64_t lease_id)
+{
+    if (!lease_id) return;
+    http_server_ctx_t *ctx = http_server_ctx();
+    if (!ctx->webim_lock) return;
+
+    int stale_fds[WEBIM_WS_CLIENTS];
+    size_t stale_count = 0;
+    xSemaphoreTake(ctx->webim_lock, portMAX_DELAY);
+    httpd_handle_t server = ctx->webim_server;
+    for (size_t i = 0; i < WEBIM_WS_CLIENTS; i++) {
+        if (ctx->webim_clients[i].fd >= 0 && ctx->webim_clients[i].lease_id == lease_id) {
+            stale_fds[stale_count++] = ctx->webim_clients[i].fd;
+            clear_subscription(&ctx->webim_clients[i]);
+        }
+    }
+    xSemaphoreGive(ctx->webim_lock);
+
+    for (size_t i = 0; i < stale_count; i++) {
+        close_websocket_if_any(server, stale_fds[i]);
+    }
 }
 
 void http_server_webim_stop(void)
@@ -83,7 +167,10 @@ void http_server_webim_stop(void)
     if (!ctx->webim_lock) return;
     xSemaphoreTake(ctx->webim_lock, portMAX_DELAY);
     ctx->webim_server = NULL;
-    for (size_t i = 0; i < WEBIM_WS_CLIENTS; i++) ctx->webim_clients[i].fd = -1;
+    /* Queued work belongs to the server being stopped; drop its accounting
+     * with it so a later start is not permanently throttled. */
+    ctx->webim_work_count = 0;
+    for (size_t i = 0; i < WEBIM_WS_CLIENTS; i++) clear_subscription(&ctx->webim_clients[i]);
     xSemaphoreGive(ctx->webim_lock);
 }
 
@@ -203,12 +290,27 @@ static esp_err_t cancel_handler(httpd_req_t *req)
 
 static esp_err_t ws_handler(httpd_req_t *req)
 {
-    if (!http_server_auth_require(req)) return ESP_OK;
-    if (req->method == HTTP_GET) return ESP_OK;
+    int fd = httpd_req_to_sockfd(req);
+    if (fd < 0) return ESP_ERR_INVALID_STATE;
+    if (!http_server_auth_require(req)) {
+        /* A socket whose login expired, was revoked or was never valid must not
+         * keep a subscription. WebSocket upgrades are completed by the HTTP
+         * server before the handler runs, so close the unauthenticated socket
+         * instead of letting it occupy a bounded server slot. */
+        http_server_webim_ws_fd_remove(fd);
+        (void)httpd_sess_trigger_close(req->handle, fd);
+        return ESP_OK;
+    }
+    if (req->method == HTTP_GET) {
+        /* A fresh upgrade on this descriptor cannot belong to an earlier
+         * connection. Drop any record left behind if close_fn was missed so an
+         * OS-reused fd can never inherit a subscription. */
+        http_server_webim_ws_fd_remove(fd);
+        return ESP_OK;
+    }
     httpd_ws_frame_t packet = {0};
     esp_err_t err = httpd_ws_recv_frame(req, &packet, 0);
     if (err != ESP_OK) return err;
-    int fd = httpd_req_to_sockfd(req);
     if (packet.type == HTTPD_WS_TYPE_CLOSE) { http_server_webim_ws_fd_remove(fd); return ESP_OK; }
     if (packet.len > 512) { httpd_sess_trigger_close(req->handle, fd); return ESP_ERR_INVALID_SIZE; }
     uint8_t *data = calloc(1, packet.len + 1);
@@ -222,25 +324,47 @@ static esp_err_t ws_handler(httpd_req_t *req)
     bool subscribe = type && scope && strcmp(type, "subscribe") == 0 && strcmp(scope, "webim") == 0;
     cJSON_Delete(json);
     if (!subscribe) return err;
+
+    /* Copy the lease of the authenticating session before taking webim_lock:
+     * lease acquisition may lazily expire sessions and close sockets, which
+     * also takes webim_lock. */
+    uint64_t lease_id = 0;
+    int64_t lease_expires_us = 0;
+    if (http_server_auth_ws_lease_get(req, &lease_id, &lease_expires_us) != ESP_OK) {
+        http_server_webim_ws_fd_remove(fd);
+        (void)httpd_sess_trigger_close(req->handle, fd);
+        return ESP_ERR_INVALID_STATE;
+    }
+
     http_server_ctx_t *ctx = http_server_ctx();
     bool registered = false;
     xSemaphoreTake(ctx->webim_lock, portMAX_DELAY);
     int available = -1;
     for (size_t i = 0; i < WEBIM_WS_CLIENTS; i++) {
-        if (ctx->webim_clients[i].fd == fd) { registered = true; break; }
+        if (ctx->webim_clients[i].fd == fd) { available = i; break; }
         if (ctx->webim_clients[i].fd < 0 && available < 0) available = i;
     }
-    if (!registered && available >= 0) {
-        ctx->webim_clients[available].fd = fd;
-        ctx->webim_clients[available].generation = ++ctx->webim_generation;
+    if (available >= 0) {
+        /* Refresh even when the fd is already present: an OS-reused descriptor
+         * must never inherit the previous connection's generation or lease. */
+        uint32_t generation = ++ctx->webim_generation;
+        if (generation == 0) generation = ++ctx->webim_generation;
+        ctx->webim_clients[available] = (http_server_ws_subscription_t){
+            .fd = fd,
+            .generation = generation,
+            .lease_id = lease_id,
+            .lease_expires_us = lease_expires_us,
+        };
         registered = true;
     }
     xSemaphoreGive(ctx->webim_lock);
-    if (!registered) { httpd_sess_trigger_close(req->handle, fd); return ESP_ERR_NO_MEM; }
+    if (!registered) { (void)httpd_sess_trigger_close(req->handle, fd); return ESP_ERR_NO_MEM; }
     char response[96];
     snprintf(response, sizeof(response), "{\"type\":\"subscribed\",\"boot_id\":\"%s\"}", ctx->boot_id);
     packet = (httpd_ws_frame_t){.type = HTTPD_WS_TYPE_TEXT, .payload = (uint8_t *)response, .len = strlen(response)};
-    return httpd_ws_send_frame(req, &packet);
+    err = httpd_ws_send_frame(req, &packet);
+    if (err != ESP_OK) http_server_webim_ws_fd_remove(fd);
+    return err;
 }
 
 esp_err_t http_server_register_webim_routes(httpd_handle_t server)
@@ -249,7 +373,7 @@ esp_err_t http_server_register_webim_routes(httpd_handle_t server)
     if (!ctx->webim_lock) ctx->webim_lock = xSemaphoreCreateMutex();
     if (!ctx->webim_lock) return ESP_ERR_NO_MEM;
     ctx->webim_server = server;
-    for (size_t i = 0; i < WEBIM_WS_CLIENTS; i++) ctx->webim_clients[i].fd = -1;
+    for (size_t i = 0; i < WEBIM_WS_CLIENTS; i++) clear_subscription(&ctx->webim_clients[i]);
     static const httpd_uri_t routes[] = {
         {.uri = "/api/webim/status", .method = HTTP_GET, .handler = status_handler},
         {.uri = "/api/webim/send", .method = HTTP_POST, .handler = http_server_webim_send_session},

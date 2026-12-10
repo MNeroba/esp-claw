@@ -31,6 +31,11 @@
 #define AUTH_CHALLENGE_TTL_US (60LL * 1000000LL)
 #define AUTH_PBKDF2_ITERATIONS 120000
 
+/* One lease slot is minted for each live session slot; keep the two bounded
+ * tables in sync so a login can never succeed without a lease. */
+_Static_assert(AUTH_SESSION_COUNT == HTTP_SERVER_WS_LEASE_MAX,
+               "auth session count must match the WebSocket lease capacity");
+
 static const char *TAG = "http_auth";
 
 typedef struct {
@@ -44,6 +49,9 @@ typedef struct {
     char token[65];
     char cookie[160];
     int64_t created_us;
+    /* Lease minted together with this token and revoked with it. WebSocket
+     * subscriptions reference this id, never the token itself. */
+    uint64_t ws_lease_id;
 } auth_session_t;
 
 typedef struct {
@@ -65,6 +73,20 @@ static void secure_zero(void *data, size_t size)
     while (size--) {
         *p++ = 0;
     }
+}
+
+/* Invalidate a session and everything derived from it. Order matters: the
+ * lease dies first so an in-flight notification job fails its send-time check,
+ * then the token is erased, then subscribed sockets are deauthorized/closed. */
+static void drop_auth_session(auth_session_t *session)
+{
+    if (!session || !session->active) {
+        return;
+    }
+    uint64_t lease_id = session->ws_lease_id;
+    (void)http_server_ws_lease_revoke(&http_server_ctx()->ws_leases, lease_id);
+    secure_zero(session, sizeof(*session));
+    http_server_webim_revoke_lease(lease_id);
 }
 
 static void send_error(httpd_req_t *req, const char *status, const char *message)
@@ -214,6 +236,7 @@ esp_err_t http_server_auth_init(void)
 {
     memset(s_sessions, 0, sizeof(s_sessions));
     memset(s_challenges, 0, sizeof(s_challenges));
+    http_server_ws_lease_table_init(&http_server_ctx()->ws_leases);
     s_failed_logins = 0;
     s_login_window_us = esp_timer_get_time();
     return load_credential();
@@ -289,7 +312,7 @@ static esp_err_t create_auth_session(httpd_req_t *req)
     int64_t now = esp_timer_get_time();
     auth_session_t *slot = NULL;
     for (size_t i = 0; i < AUTH_SESSION_COUNT; ++i) {
-        if (!s_sessions[i].active || now - s_sessions[i].created_us > AUTH_SESSION_TTL_US) {
+        if (!s_sessions[i].active || now - s_sessions[i].created_us >= AUTH_SESSION_TTL_US) {
             slot = &s_sessions[i];
             break;
         }
@@ -298,10 +321,19 @@ static esp_err_t create_auth_session(httpd_req_t *req)
         return ESP_ERR_NO_MEM;
     }
 
+    /* Reusing an expired slot must also invalidate its old lease and any
+     * WebSocket still subscribed through it. */
+    drop_auth_session(slot);
     memset(slot, 0, sizeof(*slot));
     make_token(slot->token);
     slot->active = true;
     slot->created_us = now;
+    slot->ws_lease_id = http_server_ws_lease_grant(&http_server_ctx()->ws_leases,
+                                                   now + AUTH_SESSION_TTL_US);
+    if (!slot->ws_lease_id) {
+        secure_zero(slot, sizeof(*slot));
+        return ESP_ERR_NO_MEM;
+    }
 
     char cookie[sizeof(slot->cookie)];
     int cookie_len = snprintf(cookie,
@@ -309,14 +341,14 @@ static esp_err_t create_auth_session(httpd_req_t *req)
              AUTH_COOKIE_NAME "=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200",
              slot->token);
     if (cookie_len < 0 || (size_t)cookie_len >= sizeof(slot->cookie)) {
-        secure_zero(slot, sizeof(*slot));
+        drop_auth_session(slot);
         return ESP_ERR_INVALID_SIZE;
     }
     memcpy(slot->cookie, cookie, (size_t)cookie_len + 1);
     secure_zero(cookie, sizeof(cookie));
     esp_err_t err = httpd_resp_set_hdr(req, "Set-Cookie", slot->cookie);
     if (err != ESP_OK) {
-        secure_zero(slot, sizeof(*slot));
+        drop_auth_session(slot);
         return err;
     }
     return ESP_OK;
@@ -360,8 +392,11 @@ static auth_session_t *find_session(httpd_req_t *req)
     auth_session_t *found = NULL;
     for (size_t i = 0; i < AUTH_SESSION_COUNT; ++i) {
         auth_session_t *session = &s_sessions[i];
-        if (session->active && now - session->created_us > AUTH_SESSION_TTL_US) {
-            secure_zero(session, sizeof(*session));
+        /* Same exclusive deadline as the WebSocket lease, so an authenticated
+         * request and its subscription never disagree about expiry. */
+        if (session->active && now - session->created_us >= AUTH_SESSION_TTL_US) {
+            /* Expiry is revocation: kill the lease and any subscribed socket. */
+            drop_auth_session(session);
             continue;
         }
         if (session->active && hash_equal((const uint8_t *)session->token,
@@ -377,6 +412,31 @@ static auth_session_t *find_session(httpd_req_t *req)
 bool http_server_auth_is_authenticated(httpd_req_t *req)
 {
     return s_configured && find_session(req) != NULL;
+}
+
+esp_err_t http_server_auth_ws_lease_get(httpd_req_t *req,
+                                        uint64_t *out_lease_id,
+                                        int64_t *out_expires_us)
+{
+    if (!out_lease_id || !out_expires_us) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_lease_id = 0;
+    *out_expires_us = 0;
+    auth_session_t *session = find_session(req);
+    if (!session || !session->ws_lease_id) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* A subscription may only exist while the token that authorized it is
+     * still live; a revoked or expired lease fails closed here. */
+    if (!http_server_ws_lease_is_live(&http_server_ctx()->ws_leases,
+                                      session->ws_lease_id,
+                                      esp_timer_get_time())) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    *out_lease_id = session->ws_lease_id;
+    *out_expires_us = session->created_us + AUTH_SESSION_TTL_US;
+    return ESP_OK;
 }
 
 bool http_server_auth_require(httpd_req_t *req)
@@ -624,7 +684,9 @@ static esp_err_t auth_logout_handler(httpd_req_t *req)
         return ESP_OK;
     }
     auth_session_t *session = find_session(req);
-    if (session) secure_zero(session, sizeof(*session));
+    /* Logout revokes the lease and closes subscribed WebSocket clients before
+     * the token is forgotten, so no queued notification can still be sent. */
+    drop_auth_session(session);
     httpd_resp_set_hdr(req, "Set-Cookie", AUTH_COOKIE_NAME "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
     cJSON *response = cJSON_CreateObject();
     if (!response) return httpd_resp_send_500(req);

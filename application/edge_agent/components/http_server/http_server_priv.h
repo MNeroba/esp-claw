@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "http_server.h"
+#include "http_server_ws_lease.h"
 
 #define HTTP_SERVER_CTRL_PORT         32769
 #define HTTP_SERVER_SCRATCH_SIZE      4096
@@ -35,9 +36,14 @@ typedef struct {
 typedef struct {
     SemaphoreHandle_t webim_lock;
     httpd_handle_t webim_server;
-    struct { int fd; uint32_t generation; } webim_clients[8];
+    /* Fixed-size subscription metadata. Each record is bound to the auth lease
+     * that was valid when the client subscribed; see http_server_ws_lease.h. */
+    http_server_ws_subscription_t webim_clients[8];
     uint32_t webim_generation;
     size_t webim_work_count;
+    /* Bounded registry of live session leases. Owned by http_server_auth.c;
+     * after startup it is mutated only by the single HTTP server task. */
+    http_server_ws_lease_table_t ws_leases;
     http_webim_receipt_t webim_receipts[HTTP_WEBIM_RECEIPTS];
     size_t webim_receipt_next;
     httpd_handle_t server;
@@ -51,6 +57,12 @@ http_server_ctx_t *http_server_ctx(void);
 esp_err_t http_server_auth_init(void);
 esp_err_t http_server_register_auth_routes(httpd_handle_t server);
 bool http_server_auth_require(httpd_req_t *req);
+/** @brief Copy the live lease of the session that authorized this request.
+ *  Returns ESP_ERR_INVALID_STATE when the caller is not tied to a live lease.
+ *  Call without holding webim_lock: expiry may deauthorize sockets. */
+esp_err_t http_server_auth_ws_lease_get(httpd_req_t *req,
+                                        uint64_t *out_lease_id,
+                                        int64_t *out_expires_us);
 
 char *http_server_alloc_scratch_buffer(void);
 bool http_server_path_is_safe(const char *path);
@@ -115,6 +127,10 @@ esp_err_t http_server_register_lua_app_routes(httpd_handle_t server);
 esp_err_t http_server_register_webim_routes(httpd_handle_t server);
 esp_err_t http_server_register_tg_routes(httpd_handle_t server);
 void http_server_webim_ws_fd_remove(int fd);
+/** @brief Deauthorize and close every WebSocket subscribed with this lease.
+ *  Called from the auth module on logout and on observed session expiry; safe
+ *  to call from an HTTP handler, but never while holding webim_lock. */
+void http_server_webim_revoke_lease(uint64_t lease_id);
 esp_err_t http_server_captive_404_handler(httpd_req_t *req, httpd_err_code_t error);
 
 esp_err_t http_server_register_webim_session_routes(httpd_handle_t server);
