@@ -7,6 +7,7 @@ import {
   deletePath,
   downloadFolderTar,
   fetchFileContent,
+  fileUrl,
   fetchFileList,
   fetchFileProblems,
   saveFileContent,
@@ -47,7 +48,7 @@ function isEditable(path: string): boolean {
 }
 
 function downloadHref(path: string): string {
-  return '/files' + path;
+  return fileUrl(path);
 }
 
 type EditorState = {

@@ -1013,8 +1013,15 @@ export async function fetchFileProblems(
   );
 }
 
+/** Build a /files URL without letting spaces, '#', '?' or Unicode change the
+ * requested path identity. Slashes remain path separators. */
+export function fileUrl(path: string): string {
+  const encoded = path.split('/').map((segment) => encodeURIComponent(segment)).join('/');
+  return '/files' + (encoded.startsWith('/') ? encoded : '/' + encoded);
+}
+
 export async function fetchFileContent(path: string, options: { allowMissing?: boolean } = {}) {
-  const response = await fetch('/files' + path, { cache: 'no-store' });
+  const response = await fetch(fileUrl(path), { cache: 'no-store' });
   if (!response.ok) {
     if (options.allowMissing && response.status === 404) {
       return { content: '', missing: true };
@@ -1141,7 +1148,7 @@ export async function downloadFolderTar(
 
   for (const [i, f] of files.entries()) {
     signal?.throwIfAborted();
-    const resp = await fetch('/files' + f.path, { cache: 'no-store', signal });
+    const resp = await fetch(fileUrl(f.path), { cache: 'no-store', signal });
     if (!resp.ok) throw new Error(`Failed to download ${f.path}`);
     const content: BlobBytes = new Uint8Array(await resp.arrayBuffer());
 
