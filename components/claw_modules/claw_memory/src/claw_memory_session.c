@@ -5,6 +5,7 @@
  */
 #include "claw_memory_internal.h"
 #include "claw_memory_history_window.h"
+#include "claw_memory_session_gen.h"
 #include "claw_history_checkpoint.h"
 #include "llm/claw_llm_reservation.h"
 #include "claw_task.h"
@@ -124,6 +125,8 @@ typedef struct {
 #define CLAW_MEMORY_SESSION_IDX_MAGIC 0x58444843u /* CHDX */
 #define CLAW_MEMORY_SESSION_IDX_VERSION 1
 #define CLAW_MEMORY_SESSION_COMPACT_TOOL_TURNS 1
+/* Bounded streaming copy for bytes that no index entry covers. */
+#define CLAW_MEMORY_SESSION_TAIL_COPY_CHUNK 512
 #define CLAW_MEMORY_SESSION_SIZE_WARNING \
     "Session history is still too large after compaction. Please create a new conversation by sending \
     the command `/session new [name]`, and delete the old session by `/session delete <name>` due to limited storage space."
@@ -1088,8 +1091,9 @@ static esp_err_t session_history_validate_pair(const char *data_path,
             session_history_index_free(&index);
             return ESP_ERR_INVALID_STATE;
         }
-        /* Gaps are allowed, but in-place compaction requires ordered,
-         * non-overlapping source records. Bounds above make the sum safe. */
+        /* Gaps are allowed, but compaction copies kept records in index order
+         * and requires ordered, non-overlapping source records. Bounds above
+         * make the sum safe. */
         if (entry->offset < previous_end) {
             ESP_LOGW(TAG, "Session history entries overlap or are out of order");
             session_history_index_free(&index);
@@ -1444,7 +1448,7 @@ static esp_err_t session_history_degrade_assistant_final(cJSON *record,
 static esp_err_t session_load_json_unlocked(const char *session_id, char **out_json)
 {
     char *data_path = NULL;
-    char *idx_path = NULL;
+    claw_memory_session_pair_t pair = {0};
     FILE *file = NULL;
     claw_memory_session_index_t index = {0};
     char *json = NULL;
@@ -1463,13 +1467,12 @@ static esp_err_t session_load_json_unlocked(const char *session_id, char **out_j
         ESP_LOGE(TAG, "allocate session history path failed");
         return ESP_ERR_NO_MEM;
     }
-    idx_path = session_history_idx_path_dup(data_path);
-    if (!idx_path) {
-        free(data_path);
-        return ESP_ERR_NO_MEM;
-    }
 
-    err = session_history_validate_pair(data_path, idx_path, &index);
+    err = claw_memory_session_pair_resolve(data_path, &pair);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
+    err = session_history_validate_pair(pair.data_path, pair.idx_path, &index);
     if (err != ESP_OK) {
         goto cleanup;
     }
@@ -1478,9 +1481,9 @@ static esp_err_t session_load_json_unlocked(const char *session_id, char **out_j
         goto cleanup;
     }
 
-    file = fopen(data_path, "rb");
+    file = fopen(pair.data_path, "rb");
     if (!file) {
-        ESP_LOGE(TAG, "open session history %s failed: errno=%d", data_path, errno);
+        ESP_LOGE(TAG, "open session history %s failed: errno=%d", pair.data_path, errno);
         err = ESP_FAIL;
         goto cleanup;
     }
@@ -1491,9 +1494,9 @@ cleanup:
     if (file && session_history_close_file(file) != ESP_OK && err == ESP_OK) {
         err = ESP_FAIL;
     }
+    claw_memory_session_pair_free(&pair);
     session_history_index_free(&index);
     free(data_path);
-    free(idx_path);
     if (err != ESP_OK) {
         free(json);
         return err;
@@ -1524,6 +1527,7 @@ static esp_err_t session_history_open_pair_for_append(const char *data_path,
 {
     FILE *data_file = NULL;
     FILE *idx_file = NULL;
+    claw_memory_session_pair_t pair = {0};
     claw_memory_session_index_t index = {0};
     esp_err_t err = ESP_OK;
 
@@ -1533,32 +1537,57 @@ static esp_err_t session_history_open_pair_for_append(const char *data_path,
     *out_data_file = NULL;
     *out_idx_file = NULL;
 
-    err = session_history_validate_pair(data_path, idx_path, &index);
+    err = claw_memory_session_pair_resolve(data_path, &pair);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = session_history_validate_pair(pair.data_path, pair.idx_path, &index);
     session_history_index_free(&index);
     if (err == ESP_ERR_NOT_FOUND) {
-        err = session_history_create_empty_pair(data_path, idx_path);
+        if (pair.generation != 0) {
+            /* A marker referenced files that are no longer present. Never
+             * recreate empty history over a marked session. */
+            err = ESP_ERR_INVALID_STATE;
+        } else if (claw_memory_session_gen_unmarked_artifacts_exist(data_path)) {
+            /* A generation artifact without a marker proves a previous
+             * publication is not safely enumerable; fail closed. */
+            err = ESP_ERR_INVALID_STATE;
+        } else {
+            err = session_history_create_empty_pair(data_path, idx_path);
+        }
     }
-    if (err != ESP_OK) return err;
+    if (err != ESP_OK) {
+        claw_memory_session_pair_free(&pair);
+        return err;
+    }
 
     /* r+b cannot silently recreate one side if an external writer removes it
      * after validation. The history mutex serializes all normal writers. */
-    data_file = fopen(data_path, "r+b");
+    data_file = fopen(pair.data_path, "r+b");
     if (!data_file) {
-        ESP_LOGE(TAG, "open session history %s for append failed: errno=%d", data_path, errno);
+        ESP_LOGE(TAG, "open session history %s for append failed: errno=%d",
+                 pair.data_path,
+                 errno);
+        claw_memory_session_pair_free(&pair);
         return ESP_FAIL;
     }
-    idx_file = fopen(idx_path, "r+b");
+    idx_file = fopen(pair.idx_path, "r+b");
     if (!idx_file) {
-        ESP_LOGE(TAG, "open session history idx %s for append failed: errno=%d", idx_path, errno);
+        ESP_LOGE(TAG, "open session history idx %s for append failed: errno=%d",
+                 pair.idx_path,
+                 errno);
         fclose(data_file);
+        claw_memory_session_pair_free(&pair);
         return ESP_FAIL;
     }
     if (fseek(data_file, 0, SEEK_END) != 0 || fseek(idx_file, 0, SEEK_END) != 0) {
         fclose(data_file);
         fclose(idx_file);
+        claw_memory_session_pair_free(&pair);
         return ESP_FAIL;
     }
 
+    claw_memory_session_pair_free(&pair);
     *out_data_file = data_file;
     *out_idx_file = idx_file;
     return ESP_OK;
@@ -1774,8 +1803,10 @@ static esp_err_t session_history_plan_compaction(const claw_memory_session_index
         if (SIZE_MAX - compacted_data_size < index->entries[i].length) {
             return ESP_ERR_INVALID_SIZE;
         }
-        if (index->entries[i].offset != compacted_data_size &&
-                index->entries[i].length > *out_scratch_size) {
+        /* Every kept record is copied into the staging generation, so the
+         * scratch buffer must cover the largest kept record, not only the
+         * records whose offsets happen to move. */
+        if (index->entries[i].length > *out_scratch_size) {
             *out_scratch_size = index->entries[i].length;
         }
         compacted_data_size += index->entries[i].length;
@@ -1809,28 +1840,68 @@ static void session_history_publish_size_warning(const claw_core_request_t *requ
     }
 }
 
+static uint32_t session_history_checksum_update(uint32_t hash, const void *data, size_t size)
+{
+    const unsigned char *bytes = data;
+
+    for (size_t i = 0; i < size; i++) {
+        hash ^= bytes[i];
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+/* Build a complete new immutable generation. The active pair is only read
+ * until the new pair has been flushed, synced, re-read and validated and its
+ * commit marker has been published and verified; only then is the superseded
+ * pair removed. An interrupted attempt leaves the active pair intact. */
 static esp_err_t session_history_rewrite_compacted(const char *session_id,
                                                    const claw_core_request_t *request,
-                                                   const char *data_path,
-                                                   const char *idx_path,
-                                                   const claw_memory_session_index_t *index)
+                                                   const char *base_data_path,
+                                                   const claw_memory_session_pair_t *active,
+                                                   const claw_memory_session_index_t *index,
+                                                   size_t active_data_size)
 {
     FILE *data_file = NULL;
     FILE *idx_file = NULL;
+    FILE *source_file = NULL;
+    FILE *verify_file = NULL;
     claw_memory_session_turn_t *turns = NULL;
+    claw_memory_session_index_t new_index = {0};
     char *record_buffer = NULL;
+    char *new_data_path = NULL;
+    char *new_idx_path = NULL;
     size_t scratch_size = 0;
     size_t compacted_data_size = 0;
     size_t compacted_entry_count = 0;
+    size_t tail_size;
+    size_t last_indexed_end;
     size_t turn_count = 0;
     size_t turn_index = 0;
+    size_t idx_size;
     uint32_t write_offset = 0;
+    uint32_t data_checksum = CLAW_MEMORY_SESSION_CHECKSUM_SEED;
+    uint32_t next_generation;
+    bool data_created = false;
+    bool idx_created = false;
+    bool retain_generation = false;
+    bool published = false;
     size_t i;
     esp_err_t err;
 
-    if (!session_id || !data_path || !idx_path || !index) {
+    if (!session_id || !base_data_path || !active || !index) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (active->generation == UINT32_MAX || index->count == 0) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    last_indexed_end = (size_t)index->entries[index->count - 1].offset +
+                       index->entries[index->count - 1].length;
+    if (last_indexed_end > active_data_size) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    tail_size = active_data_size - last_indexed_end;
+    next_generation = active->generation + 1;
 
     err = session_history_analyze_turns(index, &turns, &turn_count);
     if (err != ESP_OK) {
@@ -1847,8 +1918,12 @@ static esp_err_t session_history_rewrite_compacted(const char *session_id,
         goto cleanup;
     }
 
-    if (compacted_data_size > CLAW_MEMORY_SESSION_SIZE_LIMIT) {
-        esp_err_t block_err = session_history_mark_blocked(data_path);
+    /* Unindexed tail bytes are real history that the index does not describe.
+     * Keep them byte-for-byte and never fabricate index entries. If the tail
+     * cannot fit, block appends instead of discarding it. */
+    if (compacted_data_size > CLAW_MEMORY_SESSION_SIZE_LIMIT ||
+            tail_size > CLAW_MEMORY_SESSION_SIZE_LIMIT - compacted_data_size) {
+        esp_err_t block_err = session_history_mark_blocked(base_data_path);
 
         if (block_err != ESP_OK) {
             ESP_LOGW(TAG,
@@ -1857,44 +1932,87 @@ static esp_err_t session_history_rewrite_compacted(const char *session_id,
                      esp_err_to_name(block_err));
         }
         session_history_publish_size_warning(request, session_id);
+        err = ESP_OK;
+        goto cleanup;
+    }
+    compacted_data_size += tail_size;
+    if (compacted_entry_count >
+            (SIZE_MAX - sizeof(claw_memory_session_index_header_t)) /
+            sizeof(claw_memory_session_index_entry_t)) {
+        err = ESP_ERR_INVALID_SIZE;
+        goto cleanup;
+    }
+    idx_size = sizeof(claw_memory_session_index_header_t) +
+               compacted_entry_count * sizeof(claw_memory_session_index_entry_t);
+    if (compacted_data_size > UINT32_MAX || idx_size > UINT32_MAX) {
+        err = ESP_ERR_INVALID_SIZE;
         goto cleanup;
     }
 
-    /* Allocate the largest moved record once, before touching either file.
-     * A later per-record OOM must not interrupt an in-place compaction. */
-    if (scratch_size) {
-        record_buffer = malloc(scratch_size);
-        if (!record_buffer) {
-            err = ESP_ERR_NO_MEM;
-            goto cleanup;
-        }
+    /* Allocate once, before any persistent mutation. Every kept record and
+     * the tail copy use this bounded buffer. */
+    if (scratch_size < CLAW_MEMORY_SESSION_TAIL_COPY_CHUNK) {
+        scratch_size = CLAW_MEMORY_SESSION_TAIL_COPY_CHUNK;
+    }
+    record_buffer = malloc(scratch_size);
+    if (!record_buffer) {
+        err = ESP_ERR_NO_MEM;
+        goto cleanup;
     }
 
-    data_file = fopen(data_path, "r+b");
-    idx_file = fopen(idx_path, "r+b");
-    if (!data_file || !idx_file) {
-        ESP_LOGE(TAG, "open session history compaction files failed");
+    /* Remove artifacts that are provably not the active pair: superseded
+     * marked generations and an uncommitted target generation. */
+    err = claw_memory_session_gen_cleanup_stale(base_data_path, active, next_generation);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
+
+    /* Build the staging names before any persistent mutation. The unpublished
+     * generation is invisible to readers until its marker is published. */
+    err = claw_memory_session_gen_paths(base_data_path,
+                                        next_generation,
+                                        &new_data_path,
+                                        &new_idx_path);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
+
+    source_file = fopen(active->data_path, "rb");
+    if (!source_file) {
+        ESP_LOGE(TAG, "open active session history for compaction failed: errno=%d", errno);
         err = ESP_FAIL;
         goto cleanup;
     }
+    {
+        int data_fd = open(new_data_path, O_RDWR | O_CREAT | O_EXCL, 0666);
+        int idx_fd;
 
-    /* Preflight every moved record before writes. This catches existing read
-     * failures and invalid framing; I/O failures after writes start and power
-     * loss still require a future transactional storage design. */
-    for (i = 0; i < index->count; i++) {
-        claw_core_context_record_type_t type =
-            (claw_core_context_record_type_t)index->entries[i].record_type;
-        while (turn_index + 1 < turn_count && i >= turns[turn_index].end) turn_index++;
-        if (!session_history_compact_keep_record(turns, turn_count, turn_index, type)) continue;
-        if (index->entries[i].offset != write_offset) {
-            err = session_history_read_record_into(data_file, &index->entries[i],
-                                                    record_buffer, scratch_size);
-            if (err != ESP_OK) goto cleanup;
+        if (data_fd < 0) {
+            ESP_LOGE(TAG, "create session history generation data failed: errno=%d", errno);
+            err = (errno == EEXIST) ? ESP_ERR_INVALID_STATE : ESP_FAIL;
+            goto cleanup;
         }
-        write_offset += index->entries[i].length;
+        data_created = true;
+        data_file = fdopen(data_fd, "wb");
+        if (!data_file) {
+            close(data_fd);
+            err = ESP_FAIL;
+            goto cleanup;
+        }
+        idx_fd = open(new_idx_path, O_RDWR | O_CREAT | O_EXCL, 0666);
+        if (idx_fd < 0) {
+            ESP_LOGE(TAG, "create session history generation idx failed: errno=%d", errno);
+            err = (errno == EEXIST) ? ESP_ERR_INVALID_STATE : ESP_FAIL;
+            goto cleanup;
+        }
+        idx_created = true;
+        idx_file = fdopen(idx_fd, "wb");
+        if (!idx_file) {
+            close(idx_fd);
+            err = ESP_FAIL;
+            goto cleanup;
+        }
     }
-    turn_index = 0;
-    write_offset = 0;
 
     err = session_history_write_index_header(idx_file);
     if (err != ESP_OK) {
@@ -1904,6 +2022,10 @@ static esp_err_t session_history_rewrite_compacted(const char *session_id,
     for (i = 0; i < index->count; i++) {
         claw_core_context_record_type_t type =
             (claw_core_context_record_type_t)index->entries[i].record_type;
+        const claw_memory_session_index_entry_t *entry;
+        claw_memory_session_index_entry_t new_entry;
+        uint32_t offset = 0;
+        uint32_t length = 0;
 
         while (turn_index + 1 < turn_count && i >= turns[turn_index].end) {
             turn_index++;
@@ -1915,48 +2037,42 @@ static esp_err_t session_history_rewrite_compacted(const char *session_id,
             continue;
         }
 
-        const claw_memory_session_index_entry_t *entry = &index->entries[i];
-        claw_memory_session_index_entry_t new_entry = {
-            .offset = write_offset,
-            .length = entry->length,
-            .record_type = entry->record_type,
-            .backend_format = entry->backend_format,
-        };
-
-        if (entry->offset != write_offset) {
-            uint32_t offset = 0;
-            uint32_t length = 0;
-
-            err = session_history_read_record_into(data_file, entry, record_buffer, scratch_size);
-            if (err != ESP_OK) {
-                goto cleanup;
-            }
-            if (fseek(data_file, (long)write_offset, SEEK_SET) != 0) {
-                ESP_LOGE(TAG, "seek compacted session history write offset failed");
-                err = ESP_FAIL;
-                goto cleanup;
-            }
-            err = claw_memory_write_session_raw_record(data_file,
-                                                       record_buffer,
-                                                       &offset,
-                                                       &length);
-            if (err != ESP_OK) {
-                goto cleanup;
-            }
-            if (offset != write_offset || length != entry->length) {
-                ESP_LOGW(TAG,
-                         "compacted session history record size mismatch offset=%" PRIu32
-                         " length=%" PRIu32 " expected_offset=%" PRIu32
-                         " expected_length=%" PRIu32,
-                         offset,
-                         length,
-                         write_offset,
-                         entry->length);
-                err = ESP_ERR_INVALID_STATE;
-                goto cleanup;
-            }
+        entry = &index->entries[i];
+        err = session_history_read_record_into(source_file,
+                                               entry,
+                                               record_buffer,
+                                               scratch_size);
+        if (err != ESP_OK) {
+            goto cleanup;
         }
+        err = claw_memory_write_session_raw_record(data_file,
+                                                   record_buffer,
+                                                   &offset,
+                                                   &length);
+        if (err != ESP_OK) {
+            goto cleanup;
+        }
+        if (offset != write_offset || length != entry->length) {
+            ESP_LOGW(TAG,
+                     "compacted session history record size mismatch offset=%" PRIu32
+                     " length=%" PRIu32 " expected_offset=%" PRIu32
+                     " expected_length=%" PRIu32,
+                     offset,
+                     length,
+                     write_offset,
+                     entry->length);
+            err = ESP_ERR_INVALID_STATE;
+            goto cleanup;
+        }
+        data_checksum = session_history_checksum_update(data_checksum,
+                                                        record_buffer,
+                                                        (size_t)entry->length - 1);
+        data_checksum = session_history_checksum_update(data_checksum, "\n", 1);
 
+        new_entry.offset = write_offset;
+        new_entry.length = entry->length;
+        new_entry.record_type = entry->record_type;
+        new_entry.backend_format = entry->backend_format;
         if (fwrite(&new_entry, 1, sizeof(new_entry), idx_file) != sizeof(new_entry)) {
             err = ESP_FAIL;
             goto cleanup;
@@ -1964,31 +2080,155 @@ static esp_err_t session_history_rewrite_compacted(const char *session_id,
         write_offset += entry->length;
     }
 
+    if (tail_size > 0) {
+        size_t remaining = tail_size;
+
+        if (fseek(source_file, (long)last_indexed_end, SEEK_SET) != 0) {
+            ESP_LOGE(TAG, "seek unindexed session history tail failed");
+            err = ESP_FAIL;
+            goto cleanup;
+        }
+        while (remaining > 0) {
+            size_t chunk = remaining < scratch_size ? remaining : scratch_size;
+
+            if (fread(record_buffer, 1, chunk, source_file) != chunk ||
+                    fwrite(record_buffer, 1, chunk, data_file) != chunk) {
+                ESP_LOGE(TAG, "copy unindexed session history tail failed");
+                err = ESP_FAIL;
+                goto cleanup;
+            }
+            data_checksum = session_history_checksum_update(data_checksum,
+                                                            record_buffer,
+                                                            chunk);
+            write_offset += (uint32_t)chunk;
+            remaining -= chunk;
+        }
+    }
+
     if (write_offset != compacted_data_size) {
         ESP_LOGW(TAG,
-                 "compacted session history size mismatch write_offset=%" PRIu32 " planned=%u",
+                 "compacted session history size mismatch write_offset=%" PRIu32
+                 " planned=%u",
                  write_offset,
                  (unsigned)compacted_data_size);
         err = ESP_ERR_INVALID_STATE;
         goto cleanup;
     }
-    if (fflush(data_file) != 0 || fflush(idx_file) != 0) {
+    /* The turn plan is no longer needed; release it before allocating the
+     * validator's index copy so compaction peak memory stays bounded. */
+    free(turns);
+    turns = NULL;
+    if (fflush(data_file) != 0 || fflush(idx_file) != 0 ||
+            fsync(fileno(data_file)) != 0 || fsync(fileno(idx_file)) != 0) {
         ESP_LOGE(TAG, "flush compacted session history files failed: errno=%d", errno);
         err = ESP_FAIL;
         goto cleanup;
     }
-    if (ftruncate(fileno(data_file), (off_t)compacted_data_size) != 0) {
-        ESP_LOGE(TAG, "truncate compacted session history failed: errno=%d", errno);
+    if (session_history_close_file(data_file) != ESP_OK) {
+        data_file = NULL;
         err = ESP_FAIL;
         goto cleanup;
     }
-    if (ftruncate(fileno(idx_file),
-                  (off_t)(sizeof(claw_memory_session_index_header_t) +
-                          compacted_entry_count * sizeof(claw_memory_session_index_entry_t))) != 0) {
-        ESP_LOGE(TAG, "truncate compacted session history idx failed: errno=%d", errno);
+    data_file = NULL;
+    if (session_history_close_file(idx_file) != ESP_OK) {
+        idx_file = NULL;
         err = ESP_FAIL;
         goto cleanup;
     }
+    idx_file = NULL;
+
+    {
+        bool exists;
+        size_t disk_size;
+
+        err = session_history_file_info(new_data_path, &exists, &disk_size);
+        if (err != ESP_OK || !exists || disk_size != compacted_data_size) {
+            ESP_LOGW(TAG, "staged session history generation has the wrong data size");
+            err = ESP_ERR_INVALID_STATE;
+            goto cleanup;
+        }
+        err = session_history_file_info(new_idx_path, &exists, &disk_size);
+        if (err != ESP_OK || !exists || disk_size != idx_size) {
+            ESP_LOGW(TAG, "staged session history generation has the wrong idx size");
+            err = ESP_ERR_INVALID_STATE;
+            goto cleanup;
+        }
+    }
+
+    /* Re-read the staged bytes and compare the running checksum, then parse
+     * the staged index with the same validator used by readers. */
+    verify_file = fopen(new_data_path, "rb");
+    if (!verify_file) {
+        err = ESP_FAIL;
+        goto cleanup;
+    }
+    {
+        uint32_t disk_checksum = CLAW_MEMORY_SESSION_CHECKSUM_SEED;
+        size_t remaining = compacted_data_size;
+
+        while (remaining > 0) {
+            size_t chunk = remaining < scratch_size ? remaining : scratch_size;
+
+            if (fread(record_buffer, 1, chunk, verify_file) != chunk) {
+                err = ESP_FAIL;
+                goto cleanup;
+            }
+            disk_checksum = session_history_checksum_update(disk_checksum,
+                                                            record_buffer,
+                                                            chunk);
+            remaining -= chunk;
+        }
+        if (fgetc(verify_file) != EOF || disk_checksum != data_checksum) {
+            ESP_LOGW(TAG, "staged session history generation bytes do not verify");
+            err = ESP_ERR_INVALID_STATE;
+            goto cleanup;
+        }
+    }
+    if (session_history_close_file(verify_file) != ESP_OK) {
+        verify_file = NULL;
+        err = ESP_FAIL;
+        goto cleanup;
+    }
+    verify_file = NULL;
+
+    err = session_history_validate_pair(new_data_path, new_idx_path, &new_index);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
+    if (new_index.count != compacted_entry_count) {
+        ESP_LOGW(TAG, "staged session history generation entry count mismatch");
+        err = ESP_ERR_INVALID_STATE;
+        goto cleanup;
+    }
+    session_history_index_free(&new_index);
+
+    retain_generation = true;
+    err = claw_memory_session_gen_marker_publish(base_data_path,
+                                                 next_generation,
+                                                 (uint32_t)compacted_data_size,
+                                                 (uint32_t)idx_size,
+                                                 (uint32_t)compacted_entry_count);
+    if (err != ESP_OK) {
+        if (err != ESP_ERR_INVALID_STATE) {
+            /* Publication certainly did not happen. */
+            retain_generation = false;
+        }
+        goto cleanup;
+    }
+    published = true;
+    retain_generation = false;
+
+    /* The marker is written and verified; only now may the superseded pair be
+     * removed. A cleanup failure is not a failed compaction. */
+    {
+        bool deleted = false;
+
+        if (session_history_unlink_path(active->data_path, &deleted) != ESP_OK ||
+                session_history_unlink_path(active->idx_path, &deleted) != ESP_OK) {
+            ESP_LOGW(TAG, "compacted session history cleanup failed; generation retained");
+        }
+    }
+    err = ESP_OK;
 
 cleanup:
     if (data_file && session_history_close_file(data_file) != ESP_OK && err == ESP_OK) {
@@ -1997,40 +2237,74 @@ cleanup:
     if (idx_file && session_history_close_file(idx_file) != ESP_OK && err == ESP_OK) {
         err = ESP_FAIL;
     }
+    if (source_file && fclose(source_file) != 0 && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    if (verify_file && fclose(verify_file) != 0 && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    session_history_index_free(&new_index);
+    if (err != ESP_OK && !published && !retain_generation) {
+        if (data_created && new_data_path) {
+            (void)unlink(new_data_path);
+        }
+        if (idx_created && new_idx_path) {
+            (void)unlink(new_idx_path);
+        }
+    }
     free(turns);
     free(record_buffer);
+    free(new_data_path);
+    free(new_idx_path);
     return err;
 }
 
 static esp_err_t session_history_compact_if_needed(const char *session_id,
                                                    const claw_core_request_t *request,
-                                                   const char *data_path,
-                                                   const char *idx_path)
+                                                   const char *data_path)
 {
+    claw_memory_session_pair_t pair = {0};
     claw_memory_session_index_t index = {0};
     bool data_exists;
     size_t data_size;
     esp_err_t err;
 
-    if (!session_id || !data_path || !idx_path) {
+    if (!session_id || !data_path) {
         return ESP_ERR_INVALID_ARG;
     }
-    err = session_history_file_info(data_path, &data_exists, &data_size);
-    if (err != ESP_OK) return err;
-    if (!data_exists) return ESP_ERR_NOT_FOUND;
+    err = claw_memory_session_pair_resolve(data_path, &pair);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = session_history_file_info(pair.data_path, &data_exists, &data_size);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
+    if (!data_exists) {
+        err = ESP_ERR_NOT_FOUND;
+        goto cleanup;
+    }
     if (data_size <= CLAW_MEMORY_SESSION_SIZE_LIMIT) {
-        return ESP_OK;
+        err = ESP_OK;
+        goto cleanup;
     }
 
-    err = session_history_validate_pair(data_path, idx_path, &index);
+    err = session_history_validate_pair(pair.data_path, pair.idx_path, &index);
     if (err != ESP_OK) {
         /* Validation can fail because of allocation or transient I/O errors;
          * neither failure proves the stored history can safely be discarded. */
-        return err;
+        goto cleanup;
     }
 
-    err = session_history_rewrite_compacted(session_id, request, data_path, idx_path, &index);
+    err = session_history_rewrite_compacted(session_id,
+                                            request,
+                                            data_path,
+                                            &pair,
+                                            &index,
+                                            data_size);
+cleanup:
     session_history_index_free(&index);
+    claw_memory_session_pair_free(&pair);
     return err;
 }
 
@@ -2143,7 +2417,7 @@ cleanup:
         err = ESP_FAIL;
     }
     if (err == ESP_OK && batch->turn_completed) {
-        err = session_history_compact_if_needed(batch->session_id, batch->request, data_path, idx_path);
+        err = session_history_compact_if_needed(batch->session_id, batch->request, data_path);
     }
     free(data_path);
     free(idx_path);
@@ -2154,7 +2428,6 @@ static esp_err_t delete_session_unlocked(const char *session_id,
                                              bool *out_deleted_any)
 {
     char *data_path = NULL;
-    char *idx_path = NULL;
     char *blocked_path = NULL;
     bool deleted_any = false;
     esp_err_t err = ESP_OK;
@@ -2172,19 +2445,16 @@ static esp_err_t delete_session_unlocked(const char *session_id,
         ESP_LOGE(TAG, "allocate session history path failed");
         return ESP_ERR_NO_MEM;
     }
-    idx_path = session_history_idx_path_dup(data_path);
     blocked_path = session_history_blocked_path_dup(data_path);
-    if (!idx_path || !blocked_path) {
-        err = ESP_ERR_NO_MEM;
-        goto cleanup;
+    if (!blocked_path) {
+        free(data_path);
+        return ESP_ERR_NO_MEM;
     }
 
     ++s_summary_revision; /* Invalidate pending checkpoints before any destructive operation. */
-    err = session_history_unlink_path(data_path, &deleted_any);
-    if (err != ESP_OK) {
-        goto cleanup;
-    }
-    err = session_history_unlink_path(idx_path, &deleted_any);
+    /* Remove the legacy pair, every generation derivation, commit markers and
+     * their temp file. Unreadable markers are not trusted to select files. */
+    err = claw_memory_session_gen_delete_artifacts(data_path, &deleted_any);
     if (err != ESP_OK) {
         goto cleanup;
     }
@@ -2196,7 +2466,6 @@ static esp_err_t delete_session_unlocked(const char *session_id,
 
 cleanup:
     free(data_path);
-    free(idx_path);
     free(blocked_path);
     if (err == ESP_OK) {
         *out_deleted_any = deleted_any;
@@ -2316,7 +2585,7 @@ static esp_err_t claw_memory_history_recent_json(const char *session_id,
                                                   char **out_json)
 {
     char *data_path = NULL;
-    char *idx_path = NULL;
+    claw_memory_session_pair_t pair = {0};
     FILE *file = NULL;
     claw_memory_session_index_t index = {0};
     claw_memory_session_index_t view = {0};
@@ -2337,9 +2606,10 @@ static esp_err_t claw_memory_history_recent_json(const char *session_id,
     xSemaphoreTakeRecursive(s_memory.history_lock, portMAX_DELAY);
 
     data_path = claw_memory_session_path_dup(session_id);
-    idx_path = data_path ? session_history_idx_path_dup(data_path) : NULL;
-    if (!data_path || !idx_path) { err = ESP_ERR_NO_MEM; goto cleanup; }
-    err = session_history_validate_pair(data_path, idx_path, &index);
+    if (!data_path) { err = ESP_ERR_NO_MEM; goto cleanup; }
+    err = claw_memory_session_pair_resolve(data_path, &pair);
+    if (err != ESP_OK) goto cleanup;
+    err = session_history_validate_pair(pair.data_path, pair.idx_path, &index);
     if (err != ESP_OK || index.count == 0) {
         err = err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
         goto cleanup;
@@ -2379,7 +2649,7 @@ static esp_err_t claw_memory_history_recent_json(const char *session_id,
         err = ESP_ERR_INVALID_SIZE;
         goto cleanup;
     }
-    file = fopen(data_path, "rb");
+    file = fopen(pair.data_path, "rb");
     if (!file) { err = ESP_FAIL; goto cleanup; }
     view.entries = index.entries + start;
     view.count = index.count - start;
@@ -2431,7 +2701,8 @@ static esp_err_t claw_memory_history_recent_json(const char *session_id,
 cleanup:
     if (file) fclose(file);
     session_history_index_free(&index);
-    free(data_path); free(idx_path); free(json);
+    claw_memory_session_pair_free(&pair);
+    free(data_path); free(json);
     xSemaphoreGiveRecursive(s_memory.history_lock);
     return err;
 }
@@ -2534,21 +2805,31 @@ esp_err_t claw_memory_read_session_messages(const char *session_id, size_t befor
     *out = NULL;
     if (!s_memory.initialized || !s_memory.history_lock) return ESP_ERR_INVALID_STATE;
     char *path = claw_memory_session_path_dup(session_id);
-    char *idx_path = path ? session_history_idx_path_dup(path) : NULL;
-    if (!path || !idx_path) { free(path); free(idx_path); return ESP_ERR_NO_MEM; }
+    claw_memory_session_pair_t pair = {0};
+    if (!path) return ESP_ERR_NO_MEM;
     claw_memory_session_index_t index = {0};
     cJSON *page = cJSON_CreateObject(), *messages = cJSON_CreateArray();
     FILE *file = NULL;
     esp_err_t err = page && messages ? ESP_OK : ESP_ERR_NO_MEM;
     size_t total = 0, end = 0, start = 0, ordinal = 0, bytes = 0;
     xSemaphoreTakeRecursive(s_memory.history_lock, portMAX_DELAY);
-    if (err == ESP_OK && (session_history_path_exists(path) || session_history_path_exists(idx_path))) {
-        err = session_history_validate_pair(path, idx_path, &index);
-        if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_STATE || err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_SIZE) err = ESP_ERR_INVALID_RESPONSE;
+    if (err == ESP_OK) {
+        err = claw_memory_session_pair_resolve(path, &pair);
+    }
+    if (err == ESP_OK &&
+            (session_history_path_exists(pair.data_path) ||
+             session_history_path_exists(pair.idx_path))) {
+        err = session_history_validate_pair(pair.data_path, pair.idx_path, &index);
+        if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_STATE ||
+                err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_SIZE) {
+            err = ESP_ERR_INVALID_RESPONSE;
+        }
         if (err == ESP_OK) {
-            file = fopen(path, "rb");
+            file = fopen(pair.data_path, "rb");
             if (!file) err = ESP_FAIL;
         }
+    } else if (err == ESP_ERR_INVALID_STATE) {
+        err = ESP_ERR_INVALID_RESPONSE;
     }
     for (size_t i = 0; i < index.count; i++) {
         uint8_t type = index.entries[i].record_type;
@@ -2594,8 +2875,9 @@ esp_err_t claw_memory_read_session_messages(const char *session_id, size_t befor
         *out = page; page = NULL;
     } else ESP_LOGW(TAG, "History page failed: %s", esp_err_to_name(err));
     session_history_index_free(&index);
+    claw_memory_session_pair_free(&pair);
     xSemaphoreGiveRecursive(s_memory.history_lock);
-    free(path); free(idx_path); cJSON_Delete(page); cJSON_Delete(messages);
+    free(path); cJSON_Delete(page); cJSON_Delete(messages);
     return err;
 }
 
@@ -2657,7 +2939,7 @@ static esp_err_t session_summary_run(const char *session_id, size_t keep,
         xTaskGetTickCount() - s_summary_attempt_ticks < pdMS_TO_TICKS(60000)) return err;
 
     char *data_path = claw_memory_session_path_dup(session_id);
-    char *idx_path = data_path ? session_history_idx_path_dup(data_path) : NULL;
+    claw_memory_session_pair_t pair = {0};
     claw_history_checkpoint_t *prior = calloc(1, sizeof(*prior));
     claw_history_checkpoint_t *current = calloc(1, sizeof(*current));
     char *delta = NULL, *prompt = NULL, *aux_id = NULL, *error = NULL;
@@ -2669,14 +2951,16 @@ static esp_err_t session_summary_run(const char *session_id, size_t keep,
     size_t cut = 0;
     uint32_t revision = 0;
     bool locked = false;
-    if (!data_path || !idx_path || !prior || !current) { err = ESP_ERR_NO_MEM; goto cleanup; }
+    if (!data_path || !prior || !current) { err = ESP_ERR_NO_MEM; goto cleanup; }
 
     xSemaphoreTakeRecursive(s_memory.history_lock, portMAX_DELAY); locked = true;
     revision = s_summary_revision;
-    err = session_history_validate_pair(data_path, idx_path, &index);
+    err = claw_memory_session_pair_resolve(data_path, &pair);
+    if (err != ESP_OK) goto cleanup;
+    err = session_history_validate_pair(pair.data_path, pair.idx_path, &index);
     if (err != ESP_OK) goto cleanup;
     if (!index.count) { err = ESP_ERR_INVALID_STATE; goto cleanup; }
-    file = fopen(data_path, "rb");
+    file = fopen(pair.data_path, "rb");
     if (!file) { err = ESP_FAIL; goto cleanup; }
     if (claw_checkpoint_load(data_path, file, index.entries, index.count, prior) < 0) {
         err = ESP_FAIL; goto cleanup;
@@ -2704,6 +2988,7 @@ static esp_err_t session_summary_run(const char *session_id, size_t keep,
     if (!delta || strlen(delta) > 28U * 1024U) { err = ESP_ERR_INVALID_SIZE; goto cleanup; }
     fclose(file); file = NULL;
     session_history_index_free(&index);
+    claw_memory_session_pair_free(&pair);
     xSemaphoreGiveRecursive(s_memory.history_lock); locked = false;
 
     prompt = dup_printf("Previous verified summary:\n%s\nNew historical records (JSON):\n%s",
@@ -2742,13 +3027,15 @@ static esp_err_t session_summary_run(const char *session_id, size_t keep,
 
     xSemaphoreTakeRecursive(s_memory.history_lock, portMAX_DELAY); locked = true;
     if (revision != s_summary_revision || s_auxiliary_abort) { err = ESP_ERR_INVALID_STATE; goto cleanup; }
-    err = session_history_validate_pair(data_path, idx_path, &index);
+    err = claw_memory_session_pair_resolve(data_path, &pair);
+    if (err != ESP_OK) goto cleanup;
+    err = session_history_validate_pair(pair.data_path, pair.idx_path, &index);
     if (err != ESP_OK) goto cleanup;
     if (cut >= index.count || !claw_history_turn_boundary(index.entries, cut,
             CLAW_CORE_CONTEXT_RECORD_USER, CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL)) {
         err = ESP_ERR_INVALID_STATE; goto cleanup;
     }
-    file = fopen(data_path, "rb");
+    file = fopen(pair.data_path, "rb");
     if (!file) { err = ESP_FAIL; goto cleanup; }
     int loaded = claw_checkpoint_load(data_path, file, index.entries, index.count, current);
     if (loaded < 0 || current->revision != prior->revision || current->covered != prior->covered ||
@@ -2763,10 +3050,11 @@ static esp_err_t session_summary_run(const char *session_id, size_t keep,
 cleanup:
     if (file) fclose(file);
     session_history_index_free(&index);
+    claw_memory_session_pair_free(&pair);
     if (locked) xSemaphoreGiveRecursive(s_memory.history_lock);
     cJSON_Delete(messages); claw_llm_response_free(&response);
     free(error); free(aux_id); free(prompt); free(delta);
-    free(prior); free(current); free(idx_path); free(data_path);
+    free(prior); free(current); free(data_path);
     return err;
 }
 
@@ -2810,16 +3098,19 @@ esp_err_t claw_memory_get_compaction(const char *session_id,
     if (out_summary && summary_size) out_summary[0] = 0;
     if (!session_id || !*session_id || !s_memory.history_lock) return ESP_ERR_INVALID_ARG;
     char *path = claw_memory_session_path_dup(session_id);
-    char *idx = path ? session_history_idx_path_dup(path) : NULL;
+    claw_memory_session_pair_t pair = {0};
     claw_history_checkpoint_t *checkpoint = calloc(1, sizeof(*checkpoint));
     claw_memory_session_index_t index = {0};
     esp_err_t err = ESP_ERR_NO_MEM;
     FILE *file = NULL;
-    if (!path || !idx || !checkpoint) goto cleanup;
+    if (!path || !checkpoint) goto cleanup;
     xSemaphoreTakeRecursive(s_memory.history_lock, portMAX_DELAY);
-    err = session_history_validate_pair(path, idx, &index);
+    err = claw_memory_session_pair_resolve(path, &pair);
+    if (err == ESP_OK) {
+        err = session_history_validate_pair(pair.data_path, pair.idx_path, &index);
+    }
     if (err == ESP_OK && index.count) {
-        file = fopen(path, "rb");
+        file = fopen(pair.data_path, "rb");
         int found = file ? claw_checkpoint_load(path, file, index.entries, index.count, checkpoint) : -1;
         err = found == 1 ? ESP_OK : found == 0 ? ESP_ERR_NOT_FOUND : ESP_FAIL;
         if (found == 1) {
@@ -2829,8 +3120,9 @@ esp_err_t claw_memory_get_compaction(const char *session_id,
     } else if (err == ESP_OK) err = ESP_ERR_NOT_FOUND;
     if (file) fclose(file);
     session_history_index_free(&index);
+    claw_memory_session_pair_free(&pair);
     xSemaphoreGiveRecursive(s_memory.history_lock);
 cleanup:
-    free(path); free(idx); free(checkpoint);
+    free(path); free(checkpoint);
     return err;
 }

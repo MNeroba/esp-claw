@@ -15,9 +15,23 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 SESSION = ROOT / "components/claw_modules/claw_memory/src/claw_memory_session.c"
+GEN = ROOT / "components/claw_modules/claw_memory/src/claw_memory_session_gen.c"
 UTILS = ROOT / "components/claw_modules/claw_memory/src/claw_memory_utils.c"
 INTERNAL = ROOT / "components/claw_modules/claw_memory/src/claw_memory_internal.h"
 CORE = ROOT / "components/claw_modules/claw_core/include/claw_core.h"
+
+HOST_ESP_ERR = """#pragma once
+#include <stddef.h>
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_FAIL -1
+#define ESP_ERR_INVALID_ARG 1
+#define ESP_ERR_INVALID_STATE 2
+#define ESP_ERR_INVALID_SIZE 3
+#define ESP_ERR_NOT_FOUND 4
+#define ESP_ERR_NO_MEM 5
+#define ESP_ERR_INVALID_RESPONSE 6
+"""
 
 
 def function(source: str, name: str) -> str:
@@ -51,11 +65,13 @@ def main() -> None:
         parser.error("--cjson-dir must contain cJSON.c and cJSON.h")
 
     session = SESSION.read_text()
+    gen = GEN.read_text()
     utils = UTILS.read_text()
     internal = INTERNAL.read_text()
     core = CORE.read_text()
     declarations = [
         '#include "claw_memory_history_window.h"\n',
+        '#include "claw_memory_session_gen.h"\n',
         declaration(core, "enum", "claw_core_context_record_type_t"),
         declaration(internal, "enum", "claw_memory_backend_format_t"),
     ]
@@ -66,7 +82,8 @@ def main() -> None:
         (internal, ("CLAW_MEMORY_DEFAULT_MAX_MESSAGE_CHARS", "CLAW_MEMORY_COMPACT_SUMMARY_MAX",
                     "CLAW_MEMORY_SESSION_SIZE_LIMIT")),
         (session, ("CLAW_MEMORY_SESSION_IDX_MAGIC", "CLAW_MEMORY_SESSION_IDX_VERSION",
-                   "CLAW_MEMORY_SESSION_COMPACT_TOOL_TURNS")),
+                   "CLAW_MEMORY_SESSION_COMPACT_TOOL_TURNS",
+                   "CLAW_MEMORY_SESSION_TAIL_COPY_CHUNK")),
     ):
         for name in names:
             declarations.append(re.search(r"(?m)^#define " + name + r"\s+[^\n]+", source).group(0) + "\n")
@@ -76,9 +93,22 @@ def main() -> None:
         "claw_memory_text_buffer_size", "utf8_sequence_len", "utf8_sequence_valid",
         "claw_memory_normalize_session_text", "claw_memory_write_session_raw_record", "file_size_bytes",
     )
+    gen_names = (
+        "session_gen_marker_equal", "session_gen_checksum", "session_gen_join_dup",
+        "session_gen_numbered_path_dup", "session_gen_data_path_dup",
+        "session_gen_idx_path_dup", "session_gen_slot_path_dup",
+        "session_gen_marker_tmp_path_dup", "session_gen_legacy_idx_path_dup",
+        "session_gen_unlink_path", "session_gen_delete_generation",
+        "session_gen_marker_read", "session_gen_file_size",
+        "claw_memory_session_pair_resolve", "claw_memory_session_pair_free",
+        "claw_memory_session_gen_paths", "claw_memory_session_gen_unmarked_artifacts_exist",
+        "session_gen_write_marker_file", "claw_memory_session_gen_marker_publish",
+        "claw_memory_session_gen_cleanup_stale",
+        "claw_memory_session_gen_delete_artifacts",
+    )
     session_names = (
         "session_history_record_type_valid", "session_history_backend_format_valid",
-        "session_history_idx_path_dup", "session_history_file_info",
+        "session_history_file_info", "session_history_unlink_path",
         "session_history_index_header_init", "session_history_index_header_valid",
         "session_history_record_object_len", "session_history_write_index_header",
         "session_history_entry_count_from_idx_size", "session_history_index_free",
@@ -90,17 +120,21 @@ def main() -> None:
         "session_load_json_unlocked", "session_history_open_pair_for_append",
         "session_history_append_indexed_record", "session_history_analyze_turns",
         "session_history_compact_keep_record", "session_history_plan_compaction",
+        "session_history_checksum_update",
         "session_history_rewrite_compacted", "session_history_compact_if_needed",
         "session_history_insert_context_note", "claw_memory_history_recent_json",
     )
     functions = [function(utils, name) for name in utility_names]
+    functions.extend(function(gen, name) for name in gen_names)
     functions.extend(function(session, name) for name in session_names)
     with tempfile.TemporaryDirectory(prefix="esp-claw-history-host-") as temporary:
         build = Path(temporary)
+        (build / "esp_err.h").write_text(HOST_ESP_ERR)
         (build / "production_types.inc").write_text("\n".join(declarations))
         (build / "production_functions.inc").write_text("\n".join(functions))
         executable = build / "session_memory_safety"
         command = [os.environ.get("CC", "cc"), "-std=c11", "-D_POSIX_C_SOURCE=200809L",
+                   "-D_DARWIN_C_SOURCE",
                    "-Wall", "-Wextra", "-Werror", "-g", "-O1",
                    "-I", str(build), "-I", str(args.cjson_dir), "-I", str(SESSION.parent),
                    str(Path(__file__).with_name("test_session_memory.c")),

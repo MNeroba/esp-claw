@@ -13,11 +13,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "cJSON.h"
+#include "esp_err.h"
 
-typedef int esp_err_t;
-enum { ESP_OK = 0, ESP_FAIL = -1, ESP_ERR_INVALID_ARG = 1,
-       ESP_ERR_INVALID_STATE, ESP_ERR_INVALID_SIZE, ESP_ERR_NOT_FOUND,
-       ESP_ERR_NO_MEM, ESP_ERR_INVALID_RESPONSE };
 #include "production_types.inc"
 
 typedef struct { int unused; } claw_core_request_t;
@@ -219,6 +216,8 @@ static void unchanged(const char *path, const snapshot_t *before)
 }
 static void fixture_clear(void)
 {
+    bool deleted = false;
+    assert(claw_memory_session_gen_delete_artifacts(data_path, &deleted) == ESP_OK);
     assert(unlink(data_path) == 0 || errno == ENOENT);
     assert(unlink(index_path) == 0 || errno == ENOENT);
 }
@@ -317,7 +316,7 @@ static esp_err_t execute(enum operation operation)
         return err;
     }
     if (operation == OP_COMPACT) {
-        return session_history_compact_if_needed("case", NULL, data_path, index_path);
+        return session_history_compact_if_needed("case", NULL, data_path);
     }
     err = session_history_open_pair_for_append(data_path, index_path, &data, &index);
     if (err == ESP_OK && operation == OP_APPEND_NORMALIZED) {
@@ -329,10 +328,19 @@ static esp_err_t execute(enum operation operation)
     return err;
 }
 
+static void measurement_reset(void)
+{
+    alloc_attempts = 0;
+    largest_allocation = 0;
+    memset(io_calls, 0, sizeof(io_calls));
+    first_write_seen = false;
+}
+
 static void allocation_failures(enum operation operation)
 {
     reset_faults();
     fixture(operation_fixture(operation));
+    measurement_reset();
     assert(execute(operation) == ESP_OK);
     size_t count = alloc_attempts;
     if (operation == OP_COMPACT) assert(largest_allocation < 2048);
@@ -340,6 +348,7 @@ static void allocation_failures(enum operation operation)
     for (size_t failure = 1; failure <= count; failure++) {
         reset_faults();
         fixture(operation_fixture(operation));
+        measurement_reset();
         snapshot_t data = snapshot(data_path), index = snapshot(index_path);
         fail_alloc_at = failure;
         assert(execute(operation) != ESP_OK);
@@ -354,6 +363,7 @@ static void io_failures(enum operation operation)
 {
     reset_faults();
     fixture(operation_fixture(operation));
+    measurement_reset();
     assert(execute(operation) == ESP_OK);
     size_t counts[IO_COUNT];
     memcpy(counts, operation == OP_COMPACT ? before_first_write : io_calls, sizeof(counts));
@@ -362,6 +372,7 @@ static void io_failures(enum operation operation)
         for (size_t failure = 1; failure <= counts[kind]; failure++) {
             reset_faults();
             fixture(operation_fixture(operation));
+            measurement_reset();
             snapshot_t data = snapshot(data_path), index = snapshot(index_path);
             fail_io_kind = kind; fail_io_at = failure;
             assert(execute(operation) != ESP_OK);
@@ -434,17 +445,17 @@ static void initial_creation(void)
     free(data.bytes); free(index.bytes);
     const enum io_kind cases[] = { IO_STAT, IO_OPEN, IO_FDOPEN, IO_FWRITE, IO_FCLOSE };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        reset_faults(); fixture_clear();
+        reset_faults(); fixture_clear(); measurement_reset();
         fail_io_kind = cases[i]; fail_io_at = 1;
         assert(execute(OP_APPEND_OPEN) != ESP_OK);
         assert(access(data_path, F_OK) == -1 && errno == ENOENT);
         assert(access(index_path, F_OK) == -1 && errno == ENOENT);
     }
-    reset_faults(); fixture_clear();
+    reset_faults(); fixture_clear(); measurement_reset();
     fail_io_kind = IO_OPEN; fail_io_at = 2;
     assert(execute(OP_APPEND_OPEN) != ESP_OK);
     assert(access(data_path, F_OK) == -1 && access(index_path, F_OK) == -1);
-    reset_faults(); fixture_clear(); race_create_index = true;
+    reset_faults(); fixture_clear(); measurement_reset(); race_create_index = true;
     assert(execute(OP_APPEND_OPEN) != ESP_OK);
     assert(access(data_path, F_OK) == -1);
     index = snapshot(index_path);
@@ -492,6 +503,218 @@ static void successful_semantics(void)
     cJSON_Delete(array);
     assert(live_allocations == 0);
     puts("normal compaction selection and complete context-notice ownership: PASS");
+}
+
+static void assert_pair_valid(const claw_memory_session_pair_t *pair)
+{
+    claw_memory_session_index_t index = {0};
+    assert(session_history_validate_pair(pair->data_path, pair->idx_path, &index) == ESP_OK);
+    session_history_index_free(&index);
+}
+
+static void append_json_record(claw_core_context_record_type_t type, const char *json)
+{
+    FILE *data = NULL, *index = NULL;
+    assert(session_history_open_pair_for_append(data_path, index_path, &data, &index) == ESP_OK);
+    assert(session_history_append_indexed_record(data, index, type, json, NULL, NULL) == ESP_OK);
+    assert(session_history_close_file(data) == ESP_OK);
+    assert(session_history_close_file(index) == ESP_OK);
+}
+
+static char *large_assistant_tool_json(size_t padding)
+{
+    static const char prefix[] = "{\"role\":\"assistant\",\"content\":\"";
+    static const char suffix[] = "\"}";
+    size_t length = sizeof(prefix) - 1 + padding + sizeof(suffix);
+    char *json = malloc(length);
+    assert(json);
+    size_t offset = sizeof(prefix) - 1;
+    memcpy(json, prefix, offset);
+    memset(json + offset, 'x', padding);
+    offset += padding;
+    memcpy(json + offset, suffix, sizeof(suffix));
+    return json;
+}
+
+static void generation_commit_and_append(void)
+{
+    reset_faults();
+    fixture(FIX_COMPACT);
+    assert(execute(OP_COMPACT) == ESP_OK);
+    /* The legacy pair is only removed after the commit marker verifies. */
+    assert(access(data_path, F_OK) == -1 && access(index_path, F_OK) == -1);
+
+    claw_memory_session_pair_t first = {0};
+    assert(claw_memory_session_pair_resolve(data_path, &first) == ESP_OK);
+    assert(first.generation == 1);
+    assert(strstr(first.data_path, ".g1") != NULL);
+    assert(strstr(first.idx_path, ".g1.idx") != NULL);
+    assert_pair_valid(&first);
+
+    char *json = NULL;
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    cJSON *array = cJSON_Parse(json);
+    assert(cJSON_GetArraySize(array) == 6);
+    cJSON_Delete(array);
+    fault_free(json);
+
+    /* New records are appended to the active generation, not to legacy. */
+    append_json_record(CLAW_CORE_CONTEXT_RECORD_USER,
+                       "{\"role\":\"user\",\"content\":\"turn two\"}");
+    char *big_tool = large_assistant_tool_json(160U * 1024U);
+    append_json_record(CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL, big_tool);
+    free(big_tool);
+    append_json_record(CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT,
+                       "{\"role\":\"tool\",\"content\":\"r2\"}");
+    append_json_record(CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL,
+                       "{\"role\":\"assistant\",\"content\":\"f2\"}");
+    append_json_record(CLAW_CORE_CONTEXT_RECORD_USER,
+                       "{\"role\":\"user\",\"content\":\"turn three\"}");
+    append_json_record(CLAW_CORE_CONTEXT_RECORD_ASSISTANT_TOOL,
+                       "{\"role\":\"assistant\",\"content\":\"t3\"}");
+    append_json_record(CLAW_CORE_CONTEXT_RECORD_TOOL_RESULT,
+                       "{\"role\":\"tool\",\"content\":\"r3\"}");
+    append_json_record(CLAW_CORE_CONTEXT_RECORD_ASSISTANT_FINAL,
+                       "{\"role\":\"assistant\",\"content\":\"f3\"}");
+
+    assert(execute(OP_COMPACT) == ESP_OK);
+    claw_memory_session_pair_t second = {0};
+    assert(claw_memory_session_pair_resolve(data_path, &second) == ESP_OK);
+    assert(second.generation == 2);
+    assert_pair_valid(&second);
+    /* The superseded generation is removed after the new marker verifies. */
+    assert(access(first.data_path, F_OK) == -1);
+    assert(access(first.idx_path, F_OK) == -1);
+
+    json = NULL;
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    array = cJSON_Parse(json);
+    /* Two complete turns plus the two recent tool turns' surviving summaries. */
+    assert(cJSON_GetArraySize(array) == 10);
+    assert(strstr(json, "\"f2\"") && strstr(json, "\"f3\""));
+    assert(strstr(json, "xxxxxxxx") == NULL);
+    cJSON_Delete(array);
+    fault_free(json);
+
+    claw_memory_session_pair_free(&first);
+    claw_memory_session_pair_free(&second);
+    assert(live_allocations == 0);
+    puts("generation commit, append redirect and second compaction: PASS");
+}
+
+static void unindexed_tail_preserved(void)
+{
+    static const char tail[] = "TAIL-BYTES-WITHOUT-INDEX\n";
+
+    reset_faults();
+    fixture(FIX_COMPACT);
+    FILE *data = fopen(data_path, "ab");
+    assert(data);
+    assert(fwrite(tail, 1, sizeof(tail) - 1, data) == sizeof(tail) - 1);
+    assert(fclose(data) == 0);
+
+    assert(execute(OP_COMPACT) == ESP_OK);
+    claw_memory_session_pair_t pair = {0};
+    assert(claw_memory_session_pair_resolve(data_path, &pair) == ESP_OK);
+    assert(pair.generation == 1);
+    assert_pair_valid(&pair);
+    snapshot_t generation = snapshot(pair.data_path);
+    assert(generation.length >= sizeof(tail) - 1);
+    assert(memcmp(generation.bytes + generation.length - (sizeof(tail) - 1),
+                  tail,
+                  sizeof(tail) - 1) == 0);
+    free(generation.bytes);
+
+    char *json = NULL;
+    assert(session_load_json_unlocked("case", &json) == ESP_OK);
+    cJSON *array = cJSON_Parse(json);
+    assert(cJSON_GetArraySize(array) == 6);
+    cJSON_Delete(array);
+    fault_free(json);
+    claw_memory_session_pair_free(&pair);
+    assert(live_allocations == 0);
+    puts("unindexed tail bytes preserved without fabricated index entries: PASS");
+}
+
+static void marked_generation_fails_closed(void)
+{
+    char *json = NULL;
+
+    /* Corrupt commit marker: readers must not fall back to deleted legacy. */
+    reset_faults();
+    fixture(FIX_COMPACT);
+    assert(execute(OP_COMPACT) == ESP_OK);
+    claw_memory_session_pair_t pair = {0};
+    assert(claw_memory_session_pair_resolve(data_path, &pair) == ESP_OK);
+    snapshot_t data = snapshot(pair.data_path), index = snapshot(pair.idx_path);
+    char marker[600];
+    assert(snprintf(marker, sizeof(marker), "%s.gen1", data_path) > 0);
+    FILE *file = fopen(marker, "wb");
+    assert(file);
+    assert(fwrite("bad", 1, 3, file) == 3);
+    assert(fclose(file) == 0);
+    assert(session_load_json_unlocked("case", &json) != ESP_OK && json == NULL);
+    unchanged(pair.data_path, &data);
+    unchanged(pair.idx_path, &index);
+    free(data.bytes);
+    free(index.bytes);
+    claw_memory_session_pair_free(&pair);
+
+    /* Wrong generation size: fail closed with artifacts retained. */
+    reset_faults();
+    fixture(FIX_COMPACT);
+    assert(execute(OP_COMPACT) == ESP_OK);
+    assert(claw_memory_session_pair_resolve(data_path, &pair) == ESP_OK);
+    file = fopen(pair.data_path, "r+b");
+    assert(file);
+    assert(ftruncate(fileno(file), 0) == 0);
+    assert(fclose(file) == 0);
+    assert(session_load_json_unlocked("case", &json) != ESP_OK && json == NULL);
+    assert(access(pair.data_path, F_OK) == 0 && access(pair.idx_path, F_OK) == 0);
+    claw_memory_session_pair_free(&pair);
+
+    /* Missing marked generation data: fail closed, idx retained. */
+    reset_faults();
+    fixture(FIX_COMPACT);
+    assert(execute(OP_COMPACT) == ESP_OK);
+    assert(claw_memory_session_pair_resolve(data_path, &pair) == ESP_OK);
+    assert(unlink(pair.data_path) == 0);
+    assert(session_load_json_unlocked("case", &json) != ESP_OK && json == NULL);
+    assert(access(pair.idx_path, F_OK) == 0);
+    claw_memory_session_pair_free(&pair);
+    assert(live_allocations == 0);
+    puts("invalid, resized and missing marked generations fail closed: PASS");
+}
+
+static void compaction_failure_windows(void)
+{
+    reset_faults();
+    fixture(FIX_COMPACT);
+    measurement_reset();
+    assert(execute(OP_COMPACT) == ESP_OK);
+    size_t totals[IO_COUNT];
+    memcpy(totals, io_calls, sizeof(totals));
+
+    for (enum io_kind kind = IO_STAT; kind < IO_COUNT; kind++) {
+        for (size_t failure = 1; failure <= totals[kind]; failure++) {
+            reset_faults();
+            fixture(FIX_COMPACT);
+            measurement_reset();
+            fail_io_kind = kind;
+            fail_io_at = failure;
+            (void)execute(OP_COMPACT);
+            assert(live_allocations == 0);
+
+            /* Whatever the injected outcome, the selected pair must parse. */
+            reset_faults();
+            claw_memory_session_pair_t pair = {0};
+            assert(claw_memory_session_pair_resolve(data_path, &pair) == ESP_OK);
+            assert_pair_valid(&pair);
+            claw_memory_session_pair_free(&pair);
+        }
+    }
+    assert(live_allocations == 0);
+    puts("every compaction I/O interruption leaves a coherent active pair: PASS");
 }
 
 static void bounded_context_semantics(void)
@@ -569,6 +792,10 @@ int main(void)
     corrupt_or_missing();
     initial_creation();
     successful_semantics();
+    generation_commit_and_append();
+    unindexed_tail_preserved();
+    marked_generation_fails_closed();
+    compaction_failure_windows();
     bounded_context_semantics();
     reset_faults(); fixture_clear();
     assert(rmdir(directory) == 0);
