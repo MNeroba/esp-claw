@@ -13,9 +13,6 @@ extern const uint8_t favicon_ico_end[]   asm("_binary_favicon_ico_end");
 
 static esp_err_t favicon_handler(httpd_req_t *req)
 {
-    /* The firmware image, not a content hash, is the version boundary: never
-     * let a browser reuse UI assets from a previous OTA slot. */
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store, max-age=0");
     return http_server_send_embedded_file(req,
                                           favicon_ico_start,
                                           favicon_ico_end,
@@ -26,7 +23,6 @@ static esp_err_t index_handler(httpd_req_t *req)
 {
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
     httpd_resp_set_hdr(req, "Vary", "Accept-Encoding");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store, max-age=0");
     return http_server_send_embedded_file(req,
                                           index_html_gz_start,
                                           index_html_gz_end,
