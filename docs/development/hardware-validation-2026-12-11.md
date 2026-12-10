@@ -17,8 +17,9 @@ entry valid.
   `identity.md 7e1cf620…f990`, `soul.md ff897c18…3fdf`,
   `user.md 43518ec4…2ccd`, `memory_records.jsonl 466a8cf6…0c51`,
   `memory_index.json be5d3f18…a06a`.
-- Config preserved (`led_indicator=1,off…`, `memory_mode=smart`,
+- Config preserved after both OTA boots (`led_indicator=1,off…`, `memory_mode=smart`,
   `auto_compaction=true`, `context_target_tokens=16384`, `recent_messages=12`).
+- OTA switching: booted `ota_1` (`v0.1.0-425-g398d3625`) after switching otadata, then switched back to `ota_0`; both boots reported clean same version and DATA hashes stayed unchanged.
 - Authenticated routes `/api/status`, `/api/config`, `/api/automations`,
   `/api/webim/sessions`, `/api/files`, `/api/skills`, `/api/lua-modules`,
   `/api/capabilities` return 200.
