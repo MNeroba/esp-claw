@@ -1,7 +1,7 @@
 # Repository audit — 2026-12-10
 
 Baseline: `bd4e222264ee62a60e0f9d4d9a839b7e0f8c20f9` (ESP32-S3 N16R8).
-Status: incremental audit, not a release sign-off. Reviewed Memory 2.2 checkpoint mechanics, Agent Core request/response and retry paths, Storage Lifecycle entry points, Backup & Restore, Automation Integration, and RGB Status Indicator. Remaining subsystem reviews and TODO reconciliation are pending.
+Status: incremental audit, not a release sign-off. Reviewed Memory 2.2 checkpoint mechanics, Agent Core request/response and retry paths, Storage Lifecycle entry points, Backup & Restore, Automation Integration, RGB Status Indicator, and MCP Management. Remaining subsystem reviews and TODO reconciliation are pending.
 
 ## Memory 2.2 — IMPLEMENTED / PARTIAL validation
 
@@ -397,8 +397,77 @@ Direct git access was independently checked with git ls-remote; github.com DNS r
 
 Hardware acceptance: verify default Off with no indicator claim, all automatic colors, actual refresh/set/delete error recovery if safely injectable, Manual and zero brightness, Off/Lua ownership transfer in both directions, settings persistence through restart, Wi-Fi reconnect and boot feedback, actual sample intervals under concurrent Vision/automation/Memory work, minimum internal heap/largest block/PSRAM, RMT channel counts and no additional task. Check the generated N16R8 board-manager RMT initialization and current embedded frontend before flashing separately.
 
+
+## MCP Management — IMPLEMENTED phase 1 / PARTIAL transport validation
+
+The firmware declares `espressif/mcp-c-sdk: "^2.0.0"` (cap_mcp_client/idf_component.yml:1–4), not a resolved SDK version. The reviewed repository tree does not contain its implementation or a dependency lockfile for this component. The only client transport selected by production code is `esp_mcp_transport_http_client`; each list/call operation creates a manager, registers an endpoint, initializes a remote session, executes the operation and destroys the manager (cap_mcp_client_core.c:149–238, 259–365). mDNS is a discovery mechanism, not a second MCP transport. No stdio, OAuth, bearer-token configuration or generic SSE/Streamable HTTP compatibility is established by this source. Do not promise these features until the resolved SDK is available and tested.
+
+Verified source behavior:
+
+- The policy is a bounded 319-byte ASCII rule list and is immutable after boot. An empty policy denies remote calls; exact origin/endpoint/tool matching and list-only rules are enforced in the common input parser before manager creation. Both list and call use this parser, not only the LLM visibility filter (cap_mcp_policy.c:67–116; cap_mcp_client_core.c:22–92, 274–288, 325–346).
+- MCP is compiled by default in Kconfig but the group is disabled by default (components/common/app_claw/Kconfig:109–114; app_capabilities.c:631–644, 778–780). Invalid policy text that has already been loaded into the configuration is replaced with an empty runtime policy, without overwriting the stored value. The shared optional-NVS-read issue described in RGB-03 applies to this setting as well; do not conflate invalid text with a storage-level read failure.
+- The authenticated configuration API validates policy text before saving it (http_server_config_api.c:83, 441–446). The WebReq page exposes a 319-character field when the capability exists and localized instructions in EN/RU (WebReqPage.tsx:15–37, 73–88; i18n/en.ts:760–762; i18n/ru.ts:755–757). Save/restart is documented; browser, NVS and reboot behavior are not independently validated.
+- HTTP transport configuration requests a 20-second timeout, 4096-byte receive buffer, no automatic redirect and no keep-alive; HTTPS uses the certificate bundle when compiled and is rejected otherwise (cap_mcp_client_core.c:19, 173–201). These settings are requests to the SDK; the actual certificate/hostname checks, redirect behavior, request retries and cumulative memory/time bounds remain unverified. A receive buffer size is not a response-size limit.
+- LAN discovery bounds its timeout to 100–5000 ms and mDNS asks for at most 20 results (cap_mcp_discover_core.c:30–40; components/common/mcp_mdns/src/mcp_mdns.c:241–266). Discovery does not grant authorization. The documented policy governs these MCP operations, not general-purpose network code. No external server or device was contacted during this review.
+
+### MCP-01 — incomplete response objects reported as successful
+
+P1, severity 7/10; confirmed by an isolated host fixture using the production capability wrappers and synthetic response objects. The actual SDK response envelope and reachability on real transport are still unverified.
+
+Source: components/claw_capabilities/cap_mcp_client/src/cap_mcp_client_core.c:115–147, 164–168, 240–257; cap_mcp_client.c:64–103, 105–169.
+
+The response callback accepts a parsed JSON object, but does not establish a method-specific result schema. The list wrapper reports success and '(no tools)' when the tools array is absent, indistinguishable from a legitimate empty list. The call wrapper reports success and '(empty)' for an object with no content. Explicit isError=true is correctly reported as failure. These paths make a future Test Connection misleading unless it verifies both initialization and a valid tools/list result. In addition, the text-only adapter does not represent every potentially supported result type; actual structured-result support must be checked against the resolved SDK.
+
+Acceptance: after resolving the SDK contract, require the expected initialization/list/call result shape; distinguish successful empty results, supported non-text results, unsupported result types and malformed responses. Add synthetic response and SDK integration regressions, including a valid empty tools list and explicit application error. Test Connection must use initialization plus tools/list only, never tools/call. Reuse existing transport and worker; no additional task or persistent cache needed. Code-size and peak heap effects are unmeasured.
+
+### MCP-02 — bounded presentation silently loses output completeness
+
+P2, severity 5/10; confirmed in host fixture for text UTF-8 clipping, with list pagination limitation confirmed by source.
+
+Source: components/claw_capabilities/cap_mcp_client/src/cap_mcp_client.c:19–62, 94–102, 136–169.
+
+The text wrapper clips to available bytes and reports success, potentially splitting a multibyte character. List formatting stops when the output buffer is full; the nextCursor can be omitted or truncated, and there is no explicit incomplete-list status. The user/model cannot reliably distinguish a complete result from a partial one.
+
+Acceptance: retain valid UTF-8, mark output truncation explicitly, preserve a complete usable pagination cursor or return a bounded structured continuation error. Cover exact-fit and oversized RU/EN text, multiple content blocks, empty/non-text results, long tool names/descriptions and pagination boundaries. Preserve the existing bounded output allocation rather than increasing it by default. Measure Flash and largest block before/after any change.
+
+### MCP-03 — discovery input validation differs from list/call
+
+P2, severity 4/10; confirmed in host fixture.
+
+Source: components/claw_capabilities/cap_mcp_client/src/cap_mcp_discover_core.c:10–49.
+
+Discovery rejects an out-of-range or fractional timeout, but silently uses the default for a non-boolean include_self and uses the permissive JSON parser rather than the full-input parser used by list/call. Thus invalid discovery requests may be accepted with different semantics from the caller's intent.
+
+Acceptance: strict complete JSON object, explicit default only when absent, reject present wrong types; test timeout boundaries, invalid types, valid false, and trailing data. Keep the existing timeout and result limits. No new task or persistent allocation; exact size impact unmeasured.
+
+### MCP-04 — transport and credential lifecycle are not verified
+
+P1 integration blocker for MCP phase 2; severity 7/10 if exposed as a supported production remote integration. This is a confirmed validation/feature gap, not a demonstrated SDK security defect.
+
+Source: components/claw_capabilities/cap_mcp_client/idf_component.yml:1–4; cap_mcp_client_core.c:94–170, 173–238, 259–365; docs/development/mcp-management.md:3–7, 23–24, 55–68.
+
+The wrapper passes stack-local configuration and callback contexts to the SDK; ownership, completion timing and callback lifetime depend on the resolved SDK contract. The wrapper parses a complete response string into a JSON tree with no explicit byte cap at that layer, and the 20-second transport timeout does not establish an end-to-end deadline for the initialize-plus-operation sequence. The repository does not establish the SDK's own limits. Credentials and a dedicated Test Connection interface are deliberately not implemented. The policy field is non-secret and must remain so.
+
+Acceptance: obtain and record the actual managed component version, inspect its supported transports/authentication and callback lifetime contract, and run controlled integration tests with an owned disposable MCP endpoint. Verify certificate and hostname validation, handling of redirects and ambiguous transport failures, bounded response size and total deadline, cleanup and concurrent use. Verify exact origin/endpoint/tool enforcement and the distinction between discovery and approval; never send credentials to an unapproved target. Design credential storage and redaction only for auth supported by that SDK; no secrets in URL, policy, logs or ordinary settings response. Maintain the existing default-disabled group and default-deny policy. No new persistent task or broad transport dependency without measured justification. Measure internal RAM, PSRAM, largest block, stack and Flash on the actual N16R8 build. Dependency: Agent Core cancellation/error contract and the common configuration lifecycle review.
+
+### Independent validation — 2026-12-10
+
+Reconstructed the five complete files below from GitHub and verified their Git blob hashes before execution. The existing runner extracts only the policy/request-parser portion of the production core; the extracted ASCII region was independently compared to GitHub by length (3167 bytes) and FNV-1a32 (2743402684). This was not a full checkout or firmware compilation.
+
+| File | Git blob SHA |
+| --- | --- |
+| cap_mcp_policy.c | fe4dbb4348075bc965ebfc2c8a8b113a7042ce6f |
+| cap_mcp_policy.h | f3605c11de6468ab6f08a530b346784d4f723a47 |
+| tools/tests/mcp_policy/run_tests.py | 0fe0b3697e1f963021c02cfec2314ae2e309bd32 |
+| tools/tests/mcp_policy/test_mcp_policy.c | 2abff18222a39fccf6174bd11dc9c0876d5622a7 |
+| tools/tests/mcp_policy/test_mcp_input.c | eff6c7b9e55b0390e197bd5bc732c0a0e673b9d9 |
+
+- `CC=clang python3 tools/tests/mcp_policy/run_tests.py`: both existing host binaries **PASS**; Clang 17, -Werror, ASan/UBSan, system libcjson, runner default detect_leaks=0. This verifies the actual policy implementation and extracted request parser; the SDK and libcjson library itself were not built with sanitizers.
+- Additional isolated fixture compiled the actual response-wrapper region (5208 bytes, FNV-1a32 483074208) and discovery-parser region (1249 bytes, FNV-1a32 2629117345), both checked against GitHub source. It reproduced missing-list and missing-content success (MCP-01), UTF-8 splitting (MCP-02) and inconsistent discovery JSON validation (MCP-03). Positive control: explicit application error correctly failed; valid discovery options and timeout rejection behaved as expected. The transport was replaced with local synthetic result objects, not a real MCP server. ASan/UBSan reported no error in the harness.
+- SDK, full firmware/UI builds, browser connection workflow, NVS, HTTP/TLS/mDNS and measured device resources remain **BLOCKED** in this environment. No live MCP request, credential change, flash or DATA mutation was performed. No production code was changed. Do not classify phase 2 as DONE.
+
 ## Validation status
 
-Existing test source covers turn boundaries, UTF-8, alternating generations, corrupt and truncated slot fallback, history/index mutation and clear. Prior author reports isolated ASan/UBSan success in session-summary.md; this is historical evidence, not an independent run. For Backup & Restore, the exact four Python blobs passed 33 existing unit tests, and focused TypeScript/TAR and Python fixtures were executed as documented above. Automation Integration independently reproduced AUTO-04 with an isolated ASan/UBSan host harness; remaining findings are static or conditional as stated. RGB Status Indicator passed both existing host controller/profile tests and the isolated TypeScript contract/strict check; an additional injected persistent-refresh fixture reproduced RGB-01. Earlier Memory/Core/Storage findings remain static or conditional. No full native C/C++/ASan/UBSan suite, UI typecheck/build, browser regression, docs build or ESP-IDF build has been executed in this audit. GitHub API source access is available; direct git checkout failed DNS resolution, but selected files could be independently tested on the host. No device was flashed.
+Existing test source covers turn boundaries, UTF-8, alternating generations, corrupt and truncated slot fallback, history/index mutation and clear. Prior author reports isolated ASan/UBSan success in session-summary.md; this is historical evidence, not an independent run. For Backup & Restore, the exact four Python blobs passed 33 existing unit tests, and focused TypeScript/TAR and Python fixtures were executed as documented above. Automation Integration independently reproduced AUTO-04 with an isolated ASan/UBSan host harness; remaining findings are static or conditional as stated. RGB Status Indicator passed both existing host controller/profile tests and the isolated TypeScript contract/strict check; an additional injected persistent-refresh fixture reproduced RGB-01. MCP policy/request-parser host binaries passed; isolated local fixtures reproduced MCP-01, MCP-02 and MCP-03. Actual SDK/transport integration remains unverified. Earlier Memory/Core/Storage findings remain static or conditional. No full native C/C++/ASan/UBSan suite, UI typecheck/build, browser regression, docs build or ESP-IDF build has been executed in this audit. GitHub API source access is available; direct git checkout failed DNS resolution, but selected files could be independently tested on the host. No device was flashed.
 
-Next: MCP Management, then Web UI, Security and Performance & Hardware. Complete the remaining writer inventory, backend/concurrency inspection and physical validation. Complete the original TODO status reconciliation and release-blocker assessment only after these reviews. No overall score or repository-wide issue count is assigned yet.
+Next: Web UI, then Security and Performance & Hardware. Complete the remaining writer inventory, backend/concurrency inspection and physical validation. Complete the original TODO status reconciliation and release-blocker assessment only after these reviews. No overall score or repository-wide issue count is assigned yet.
