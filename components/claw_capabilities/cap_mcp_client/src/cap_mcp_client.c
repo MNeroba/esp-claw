@@ -98,6 +98,7 @@ static esp_err_t cap_mcp_discover_execute(const char *input_json,
     cJSON *device = NULL;
     size_t offset = 0;
     size_t found = 0;
+    bool truncated = false;
     esp_err_t err;
 
     (void)ctx;
@@ -128,7 +129,9 @@ static esp_err_t cap_mcp_discover_execute(const char *input_json,
                                    url ? url : "(unknown)");
 
             if (written < 0 || (size_t)written >= output_size - offset) {
-                offset = output_size - 1;
+                /* Keep the last complete device block; never terminate a
+                 * half-written endpoint as if it were a discovered device. */
+                truncated = true;
                 break;
             }
             offset += (size_t)written;
@@ -137,7 +140,12 @@ static esp_err_t cap_mcp_discover_execute(const char *input_json,
     }
 
     cJSON_Delete(root);
-    if (found == 0) {
+    if (truncated) {
+        const char tail[] = "\n[mcp-status: truncated; additional devices omitted]\n";
+        if (offset < output_size) {
+            snprintf(output + offset, output_size - offset, "%s", tail);
+        }
+    } else if (found == 0) {
         snprintf(output, output_size, "(no mcp servers discovered)");
     } else if (offset >= 2) {
         output[offset - 1] = '\0';
