@@ -344,6 +344,7 @@ const App: Component = () => {
       if (!restartActive) return;
       pollController?.abort();
       pollController = new AbortController();
+      const pollTimeout = window.setTimeout(() => pollController?.abort(), 5000);
       try {
         const nextStatus = await fetchStatus(pollController.signal);
         if (!nextStatus.boot_id ||
@@ -370,6 +371,8 @@ const App: Component = () => {
           });
         }
         scheduleNextPoll();
+      } finally {
+        window.clearTimeout(pollTimeout);
       }
     }, 2000);
   };
