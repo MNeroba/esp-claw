@@ -273,6 +273,15 @@ esp_err_t claw_core_append_tool_results_messages(claw_core_state_t *core,
         cJSON *runtime_copy = NULL;
         esp_err_t err;
 
+        if (claw_core_control_cancel_requested(core, request->request_id)) {
+            /* Do not start another side effect after cancellation. The caller
+             * reports cancellation and does not persist this partial batch. */
+            ESP_LOGW(TAG, "tool_call request=%" PRIu32 " cancelled before dispatch",
+                     request->request_id);
+            ret = CLAW_ENDPOINT_ERR_CANCELLED;
+            goto cleanup;
+        }
+
         ESP_LOGI(TAG, "tool_call request=%" PRIu32 " name=%s args=%.*s%s",
                  request->request_id,
                  response->tool_calls[i].name ? response->tool_calls[i].name : "(null)",

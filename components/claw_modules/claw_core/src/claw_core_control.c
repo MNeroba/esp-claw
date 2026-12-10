@@ -82,6 +82,25 @@ void claw_core_control_clear_run_inbox_abort(claw_core_state_t *core,
     xSemaphoreGive(core->inflight_lock);
 }
 
+bool claw_core_control_cancel_requested(claw_core_state_t *core, uint32_t request_id)
+{
+    bool requested = false;
+
+    if (!core || !core->inflight_lock || request_id == 0) {
+        return false;
+    }
+    if (xSemaphoreTake(core->inflight_lock, portMAX_DELAY) != pdTRUE) {
+        return false;
+    }
+    if (core->inflight_request_id == request_id &&
+            core->inflight_abort &&
+            core->inflight_abort_reason == CLAW_CORE_CONTROL_ABORT_REASON_CANCEL) {
+        requested = true;
+    }
+    xSemaphoreGive(core->inflight_lock);
+    return requested;
+}
+
 esp_err_t claw_core_control_cancel_request(claw_core_state_t *core, uint32_t request_id)
 {
     bool armed = false;
