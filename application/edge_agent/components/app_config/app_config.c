@@ -7,6 +7,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_check.h"
@@ -279,19 +280,68 @@ esp_err_t app_config_load(app_config_t *config)
 
 esp_err_t app_config_save(const app_config_t *config)
 {
+    const size_t count = sizeof(s_fields) / sizeof(s_fields[0]);
+    settings_store_kv_t *items = calloc(count, sizeof(*items));
+    settings_store_kv_t *rollback = calloc(count, sizeof(*rollback));
+    app_config_t *previous = calloc(1, sizeof(*previous));
+
     if (!config) {
+        free(items); free(rollback); free(previous);
         return ESP_ERR_INVALID_ARG;
     }
+    if (!items || !rollback || !previous) {
+        free(items); free(rollback); free(previous);
+        return ESP_ERR_NO_MEM;
+    }
 
-    for (size_t i = 0; i < sizeof(s_fields) / sizeof(s_fields[0]); ++i) {
-        esp_err_t err = settings_store_set_string(s_fields[i].key,
-                                                  app_config_field_cptr(config, &s_fields[i]));
-        if (err != ESP_OK) {
-            return err;
+    for (size_t i = 0; i < count; ++i) {
+        items[i].key = s_fields[i].key;
+        items[i].value = app_config_field_cptr(config, &s_fields[i]);
+        rollback[i].key = s_fields[i].key;
+    }
+    /* Keep the previous complete snapshot for a bounded rollback if the single
+     * commit fails. A failed rollback is reported, never hidden. */
+    bool have_previous = app_config_load(previous) == ESP_OK;
+    if (have_previous) {
+        for (size_t i = 0; i < count; ++i) {
+            rollback[i].value = app_config_field_cptr(previous, &s_fields[i]);
         }
     }
 
-    return settings_store_commit();
+    esp_err_t err = settings_store_set_many(items, count);
+    if (err == ESP_OK) {
+        /* A successful NVS commit is not a readback proof. Detect a partial
+         * namespace image before reporting the save as complete. */
+        app_config_t *check = calloc(1, sizeof(*check));
+        if (!check) {
+            err = ESP_ERR_NO_MEM;
+        } else if (app_config_load(check) != ESP_OK) {
+            err = ESP_ERR_INVALID_STATE;
+        } else {
+            for (size_t i = 0; i < count; ++i) {
+                if (strcmp(app_config_field_cptr(check, &s_fields[i]),
+                           app_config_field_cptr(config, &s_fields[i])) != 0) {
+                    err = ESP_ERR_INVALID_STATE;
+                    break;
+                }
+            }
+        }
+        free(check);
+    }
+    if (err != ESP_OK && have_previous) {
+        esp_err_t rollback_err = settings_store_set_many(rollback, count);
+        if (rollback_err != ESP_OK) {
+            ESP_LOGE(TAG, "Config commit failed and rollback failed: commit=%s rollback=%s",
+                     esp_err_to_name(err), esp_err_to_name(rollback_err));
+        } else {
+            ESP_LOGW(TAG, "Config commit failed; previous values restored: %s",
+                     esp_err_to_name(err));
+        }
+    }
+    free(items);
+    free(rollback);
+    free(previous);
+    return err;
 }
 
 esp_err_t app_config_validate_wifi(const app_config_t *config, const char **message)

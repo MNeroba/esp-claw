@@ -158,6 +158,39 @@ esp_err_t settings_store_set_string(const char *key, const char *value)
     return err;
 }
 
+esp_err_t settings_store_set_many(const settings_store_kv_t *items, size_t count)
+{
+    if (!items || count == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    nvs_handle_t handle;
+    esp_err_t err = settings_store_open(NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nvs_open failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (!items[i].key) {
+            err = ESP_ERR_INVALID_ARG;
+            break;
+        }
+        err = nvs_set_str(handle, items[i].key, items[i].value ? items[i].value : "");
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "nvs_set_str(%s) failed: %s", items[i].key, esp_err_to_name(err));
+            break;
+        }
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "nvs_commit failed: %s", esp_err_to_name(err));
+        }
+    }
+    nvs_close(handle);
+    return err;
+}
+
 esp_err_t settings_store_erase_key(const char *key)
 {
     if (!key) {

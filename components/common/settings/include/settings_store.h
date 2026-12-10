@@ -24,6 +24,16 @@ esp_err_t settings_store_get_string(const char *key,
                                     size_t buf_size,
                                     const char *default_value);
 esp_err_t settings_store_has_key(const char *key, bool *exists);
+typedef struct {
+    const char *key;
+    const char *value;
+} settings_store_kv_t;
+
+/* Apply a bounded set of string keys and commit once. No value is committed
+ * if an earlier nvs_set_str fails. This is a single NVS commit, not a
+ * power-loss transaction; callers that need rollback must keep prior values. */
+esp_err_t settings_store_set_many(const settings_store_kv_t *items, size_t count);
+
 esp_err_t settings_store_set_string(const char *key, const char *value);
 esp_err_t settings_store_erase_key(const char *key);
 esp_err_t settings_store_erase_all(void);
