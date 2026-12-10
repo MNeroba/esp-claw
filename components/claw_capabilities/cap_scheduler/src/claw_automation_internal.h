@@ -25,6 +25,7 @@ typedef struct {
     bool started;
     char root_dir[CLAW_AUTOMATION_ROOT_MAX];
     claw_automation_delivery_fn delivery_fn;
+    claw_automation_delivery_ex_fn delivery_ex_fn;
     void *delivery_user_ctx;
     claw_automation_draft_ui_fn draft_ui_fn;
     void *draft_ui_user_ctx;
@@ -60,6 +61,7 @@ esp_err_t claw_automation_store_execution_json(const char *exec_id, char **out_j
 esp_err_t claw_automation_store_summary_json(char **out_json);
 esp_err_t claw_automation_store_prune(void);
 esp_err_t claw_automation_store_prune_limit(size_t total_limit);
+/** Recover running/queued executions and reconcile terminal pending delivery. */
 esp_err_t claw_automation_store_mark_interrupted(void);
 
 esp_err_t claw_automation_store_load_state(const char *id, cJSON **out_state);

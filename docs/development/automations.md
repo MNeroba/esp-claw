@@ -116,7 +116,10 @@ queued -> running -> success | no_changes | failed | timeout | cancelled |
 * Timeout cancels the request and drains the response; cancellation
   (`POST /api/automations/action` with `cancel`) cancels only that request.
 * At boot, execution records left in `running`/`queued` are rewritten to
-  `interrupted`; they are never re-run automatically.
+  `interrupted`; they are never re-run automatically. Terminal records left with
+  `pending`/`sending` delivery are reconciled without sending: prepared
+  `pending` becomes `not_sent` (retry-safe), while legacy `pending` and any
+  `sending` record become `unknown`.
 * The worker uses a 16 KiB stack with PSRAM preference and an internal-memory fallback; no task is created per automation. Verify actual stack placement and high-water marks on N16R8.
 
 ### Limits
@@ -131,7 +134,20 @@ queued -> running -> success | no_changes | failed | timeout | cancelled |
 
 ## Results, notifications and deduplication
 
-The manager attempts to persist the execution result with delivery pending before delivery, and suppresses delivery if that save fails. Execution and delivery have separate statuses. Delivery retry does not intentionally rerun the agent, but ambiguous send failures and final publication/recovery remain unsafe to replay (AUTO-05).
+Execution and delivery have separate statuses. The manager persists the execution result before any external effect and records an explicit delivery journal:
+
+| Delivery | Meaning |
+| --- | --- |
+| `pending` | Result is durable; no send started. |
+| `sending` | A send started; acceptance may be unknown after a crash. |
+| `delivered` | The transport confirmed acceptance. |
+| `stored` | Web delivery was persisted in the execution record. |
+| `skipped` | Policy or `delivery.channel=none` requested no delivery. |
+| `not_sent` | Proven not sent: no transport call was made. |
+| `failed` | A send was attempted and explicitly rejected. |
+| `unknown` | A send may have been accepted; acceptance is not proven. |
+
+There is no outer retry loop in the manager. A transport that cannot distinguish a pre-send rejection from a post-send timeout must report `unknown`; the manager never resends `unknown` automatically. A legacy delivery callback that only returns `esp_err_t` maps every error to `unknown` (fail closed). The `sending` marker is persisted immediately before the transport call; if that marker cannot be written, no send is attempted.
 
 * Reminder: the instruction itself is the result (no LLM, no tokens).
 * Capability/monitoring: the capability output is the result. Monitoring uses
@@ -141,9 +157,20 @@ The manager attempts to persist the execution result with delivery pending befor
   fields drive the policy; otherwise the text is the summary, and unstructured agent output is treated as no change for on_change.
 
 Notification policy: `always`, `on_change` (hash/compare changed), `on_error`
-(only failures), `never`. The previous successful baseline is only replaced on
-execution success; execution failures keep the last good baseline. Delivery may fail independently while the observation baseline advances (AUTO-05). A repeated `deduplication_key` suppresses `on_change` delivery. The baseline contains only the hash, summary,
-dedup key and optional structured data — never the whole execution history.
+(only failures), `never`. The previous baseline is only replaced when the
+execution succeeds **and** either no notification was required or the
+notification was confirmed (`delivered`/`stored`; an intentional skip counts as
+no required notification). A rejected, unproven or not-sent notification keeps
+the previous baseline, so the next run can surface the change again without
+replaying the earlier Agent execution. A repeated `deduplication_key` suppresses
+`on_change` delivery. The baseline contains only the hash, summary, dedup key and
+optional structured data — never the whole execution history.
+
+Missed notifications stay visible in the execution record through
+`delivery_missed`, and boot reconciliation adds `delivery_reconciled` plus
+`delivery_retry_safe` (true only for a `pending` record with explicit pre-send
+provenance). Cancelled and skipped executions keep their existing notification
+policy, and Web delivery still records `stored` without a transport call.
 
 ## Security
 
@@ -323,13 +350,15 @@ Device (ESP32-S3 N16R8, `ota_1`), previous build; not a current release sign-off
   conservatively.
 * Deterministic tasks use an explicit read-only allowlist; autonomous Agent runs use the configured safe policy and per-task tool selection. The intended hard-denial coverage is incomplete (AUTO-03); the later exclusive-list rule below supersedes any additive interpretation.
 * Delivery status is independent from execution status; `notified` is true only
-  after a successful delivery; delivery is retried twice without rerunning the
-  agent.
+  after a confirmed Telegram delivery. The manager performs no outer delivery
+  retry, so an ambiguous send is never replayed (AUTO-05).
 * Threshold monitoring notifies only when the crossing state changes; state files
   cap `last_result` at 512 B and structured data at 1 KiB.
 * Retry policy used for classified transient Agent failures, not direct capability-task retries. CORE-02 identifies the remaining risk after earlier tool side effects within an Agent attempt.
 * Result persistence now writes `delivery=pending` before any send and updates
   delivery afterwards; an execution that cannot be saved is never delivered.
+  AUTO-05 supersedes the earlier two-step marker with prepared/sending
+  provenance and terminal delivered/not_sent/failed/unknown states.
 * A cancelled Agent request is drained to completion before the active slot is
   released; unconfirmed requests block the slot and are released only when the
   core reports no active session.

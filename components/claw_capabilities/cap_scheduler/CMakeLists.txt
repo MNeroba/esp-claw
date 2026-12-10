@@ -4,6 +4,7 @@ set(srcs
     "src/cap_scheduler_store.c"
     "src/claw_automation.c"
     "src/claw_automation_cap.c"
+    "src/claw_automation_delivery.c"
     "src/claw_automation_draft.c"
     "src/claw_automation_retry.c"
     "src/claw_automation_schedule.c"

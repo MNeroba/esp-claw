@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "cJSON.h"
+#include "claw_automation_delivery.h"
 #include "claw_automation_retry.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
@@ -149,12 +150,18 @@ typedef struct {
     uint32_t completion_tokens;
     bool changed;
     bool notified;
+    /* Provenance for AUTO-05 recovery: false means no send started, true
+     * means the `sending` journal state was durable before the transport
+     * call. Legacy records have no value and fail closed on boot. */
+    bool delivery_attempted;
     bool usage_estimated;
     /* Explicit Agent Core outcome accounting. For non-Agent paths (reminder,
      * direct capability) `outcome` stays UNKNOWN and `core_outcome` stays
      * zeroed; their legacy behavior is unchanged. */
     claw_automation_core_outcome_t core_outcome;
     claw_automation_attempt_outcome_t outcome;
+    /* AUTO-05 journal state: pending/sending/delivered/not_sent/failed/
+     * unknown/skipped/stored. See claw_automation_delivery.h. */
     char delivery[16];
     char summary[512];
     char error[192];
@@ -166,6 +173,17 @@ typedef esp_err_t (*claw_automation_delivery_fn)(const char *channel,
                                                  const char *text,
                                                  void *user_ctx);
 
+/**
+ * Preferred delivery callback. Unlike the legacy esp_err_t callback it states
+ * whether the transport proved acceptance, rejection or an ambiguous outcome.
+ * Ambiguous results are persisted as `unknown` and are never retried.
+ */
+typedef claw_automation_delivery_transport_t (*claw_automation_delivery_ex_fn)(
+    const char *channel,
+    const char *chat_id,
+    const char *text,
+    void *user_ctx);
+
 /** Render a draft confirmation (Telegram keyboard); returns when sent. */
 typedef esp_err_t (*claw_automation_draft_ui_fn)(const char *chat_id,
                                                  const char *draft_id,
@@ -175,6 +193,7 @@ typedef esp_err_t (*claw_automation_draft_ui_fn)(const char *chat_id,
 typedef struct {
     const char *root_dir; /* DATA/automations */
     claw_automation_delivery_fn delivery_fn;
+    claw_automation_delivery_ex_fn delivery_ex_fn;
     void *delivery_user_ctx;
     claw_automation_draft_ui_fn draft_ui_fn;
     void *draft_ui_user_ctx;
@@ -190,6 +209,8 @@ esp_err_t claw_automation_stop(void);
 esp_err_t claw_automation_register_group(void);
 
 void claw_automation_set_delivery_fn(claw_automation_delivery_fn fn, void *user_ctx);
+void claw_automation_set_delivery_ex_fn(claw_automation_delivery_ex_fn fn,
+                                        void *user_ctx);
 void claw_automation_set_draft_ui_fn(claw_automation_draft_ui_fn fn, void *user_ctx);
 
 /** Render definitions (without instructions) as a JSON array. */

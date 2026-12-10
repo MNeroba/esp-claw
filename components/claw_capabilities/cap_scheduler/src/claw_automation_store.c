@@ -940,6 +940,16 @@ esp_err_t claw_automation_store_save_state(const char *id, cJSON *state)
     return err;
 }
 
+/* A notification was requested but not confirmed; keep it visible to clients
+ * without turning the execution itself into a failure. */
+static bool execution_delivery_missed(const char *delivery)
+{
+    claw_automation_delivery_state_t state;
+
+    return claw_automation_delivery_state_parse(delivery, &state) &&
+           claw_automation_delivery_state_missed(state);
+}
+
 /* Compact execution snapshot kept in the state file. The Automations list and
  * the summary use it instead of walking every history directory on each poll. */
 static cJSON *execution_compact_json(const claw_automation_execution_t *exec)
@@ -952,6 +962,10 @@ static cJSON *execution_compact_json(const claw_automation_execution_t *exec)
     cJSON_AddStringToObject(root, "id", exec->id);
     cJSON_AddStringToObject(root, "state", claw_automation_state_name(exec->state));
     cJSON_AddStringToObject(root, "delivery", exec->delivery);
+    cJSON_AddBoolToObject(root, "delivery_attempted", exec->delivery_attempted);
+    cJSON_AddBoolToObject(root, "notified", exec->notified);
+    cJSON_AddBoolToObject(root, "delivery_missed",
+                          execution_delivery_missed(exec->delivery));
     cJSON_AddNumberToObject(root, "started_ms", (double)exec->started_ms);
     cJSON_AddNumberToObject(root, "finished_ms", (double)exec->finished_ms);
     cJSON_AddNumberToObject(root, "duration_ms", exec->duration_ms);
@@ -1080,6 +1094,9 @@ static cJSON *execution_to_json(const claw_automation_execution_t *exec, const c
     cJSON_AddNumberToObject(root, "completion_tokens", exec->completion_tokens);
     cJSON_AddBoolToObject(root, "changed", exec->changed);
     cJSON_AddBoolToObject(root, "notified", exec->notified);
+    cJSON_AddBoolToObject(root, "delivery_attempted", exec->delivery_attempted);
+    cJSON_AddBoolToObject(root, "delivery_missed",
+                          execution_delivery_missed(exec->delivery));
     cJSON_AddBoolToObject(root, "usage_estimated", exec->usage_estimated);
     /* Explicit side-effect accounting. `outcome` is never omitted so a
      * downgraded success cannot be mistaken for a clean one. */
@@ -1762,10 +1779,96 @@ esp_err_t claw_automation_store_prune(void)
     return claw_automation_store_prune_limit(CLAW_AUTOMATION_HISTORY_TOTAL_BYTES);
 }
 
+static void json_set_bool(cJSON *root, const char *name, bool value)
+{
+    cJSON_DeleteItemFromObjectCaseSensitive(root, name);
+    cJSON_AddBoolToObject(root, name, value);
+}
+
+static void json_set_string(cJSON *root, const char *name, const char *value)
+{
+    cJSON_DeleteItemFromObjectCaseSensitive(root, name);
+    cJSON_AddStringToObject(root, name, value);
+}
+
+/*
+ * Reconcile one terminal execution that was left with delivery pending or
+ * sending. Never sends: a pending record with explicit pre-send provenance
+ * becomes not_sent (retry-safe), everything else becomes unknown.
+ */
+static bool reconcile_execution_delivery_json(
+    cJSON *root,
+    claw_automation_delivery_reconcile_t *out_reconciled)
+{
+    cJSON *delivery = cJSON_GetObjectItemCaseSensitive(root, "delivery");
+    cJSON *attempted = cJSON_GetObjectItemCaseSensitive(root, "delivery_attempted");
+    claw_automation_delivery_provenance_t provenance =
+        CLAW_AUTOMATION_DELIVERY_PROVENANCE_LEGACY;
+
+    if (!cJSON_IsString(delivery) || !delivery->valuestring || !delivery->valuestring[0]) {
+        return false;
+    }
+    if (cJSON_IsBool(attempted)) {
+        provenance = cJSON_IsTrue(attempted) ?
+                     CLAW_AUTOMATION_DELIVERY_PROVENANCE_ATTEMPTED :
+                     CLAW_AUTOMATION_DELIVERY_PROVENANCE_PREPARED;
+    }
+    *out_reconciled = claw_automation_delivery_reconcile(delivery->valuestring,
+                                                        provenance);
+    if (!out_reconciled->changed) {
+        return false;
+    }
+    json_set_string(root, "delivery",
+                    claw_automation_delivery_state_name(out_reconciled->outcome));
+    json_set_bool(root, "notified", false);
+    json_set_bool(root, "delivery_missed",
+                  claw_automation_delivery_state_missed(out_reconciled->outcome));
+    json_set_bool(root, "delivery_reconciled", true);
+    json_set_bool(root, "delivery_retry_safe", out_reconciled->retry_safe);
+    return true;
+}
+
+/* Keep the compact list snapshot consistent with the reconciled history file. */
+static void update_last_execution_delivery(
+    const char *automation_id,
+    const char *exec_id,
+    const claw_automation_delivery_reconcile_t *reconciled)
+{
+    cJSON *state = NULL;
+
+    if (!automation_id || !automation_id[0] || !exec_id || !exec_id[0] ||
+            !reconciled || !reconciled->changed) {
+        return;
+    }
+    if (claw_automation_store_load_state(automation_id, &state) != ESP_OK ||
+            !cJSON_IsObject(state)) {
+        cJSON_Delete(state);
+        return;
+    }
+    cJSON *last = cJSON_GetObjectItemCaseSensitive(state, "last_execution");
+    const char *last_id = cJSON_IsObject(last) ?
+                          cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(last, "id")) : NULL;
+
+    if (!last_id || strcmp(last_id, exec_id) != 0) {
+        cJSON_Delete(state);
+        return;
+    }
+    json_set_string(last, "delivery",
+                    claw_automation_delivery_state_name(reconciled->outcome));
+    json_set_bool(last, "notified", false);
+    json_set_bool(last, "delivery_missed",
+                  claw_automation_delivery_state_missed(reconciled->outcome));
+    json_set_bool(last, "delivery_reconciled", true);
+    json_set_bool(last, "delivery_retry_safe", reconciled->retry_safe);
+    (void)claw_automation_store_save_state(automation_id, state);
+    cJSON_Delete(state);
+}
+
 esp_err_t claw_automation_store_mark_interrupted(void)
 {
     const size_t max_files = 512;
     history_file_t *files = calloc(max_files, sizeof(history_file_t));
+    unsigned reconciled_count = 0;
 
     if (!files) {
         return ESP_ERR_NO_MEM;
@@ -1782,40 +1885,56 @@ esp_err_t claw_automation_store_mark_interrupted(void)
             continue;
         }
         const char *state = cJSON_GetStringValue(cJSON_GetObjectItem(root, "state"));
+        bool changed = false;
+        bool interrupted = false;
 
         if (state && (strcmp(state, "running") == 0 || strcmp(state, "queued") == 0)) {
-            cJSON_DeleteItemFromObjectCaseSensitive(root, "state");
-            cJSON_AddStringToObject(root, "state", "interrupted");
-            cJSON_AddStringToObject(root, "error", "interrupted by reboot");
-            cJSON_AddNumberToObject(root, "finished_ms", (double)(time(NULL) * 1000LL));
+            json_set_string(root, "state", "interrupted");
+            json_set_string(root, "error", "interrupted by reboot");
+            cJSON_DeleteItemFromObjectCaseSensitive(root, "finished_ms");
+            cJSON_AddNumberToObject(root, "finished_ms",
+                                    (double)(time(NULL) * 1000LL));
+            changed = true;
+            interrupted = true;
+        }
+        claw_automation_delivery_reconcile_t delivery = {0};
+
+        if (reconcile_execution_delivery_json(root, &delivery)) {
+            changed = true;
+            reconciled_count++;
+        }
+        if (changed) {
             char *rendered = cJSON_PrintUnformatted(root);
 
             if (rendered) {
                 (void)write_atomic(files[i].path, rendered, strlen(rendered));
                 free(rendered);
             }
-            const char *automation_id = cJSON_GetStringValue(
-                                            cJSON_GetObjectItem(root, "automation_id"));
+        }
+        const char *automation_id = cJSON_GetStringValue(
+                                        cJSON_GetObjectItem(root, "automation_id"));
+        const char *exec_id = cJSON_GetStringValue(cJSON_GetObjectItem(root, "id"));
+
+        if (interrupted && automation_id && automation_id[0]) {
             claw_automation_execution_t exec = {0};
 
-            if (automation_id && automation_id[0]) {
-                strlcpy(exec.automation_id, automation_id, sizeof(exec.automation_id));
-                const char *exec_id = cJSON_GetStringValue(
-                                          cJSON_GetObjectItem(root, "id"));
-
-                if (exec_id) {
-                    strlcpy(exec.id, exec_id, sizeof(exec.id));
-                }
-                exec.state = CLAW_AUTOMATION_STATE_INTERRUPTED;
-                exec.started_ms = json_int64(root, "started_ms", 0);
-                exec.finished_ms = json_int64(root, "finished_ms", 0);
-                strlcpy(exec.error, "interrupted by reboot", sizeof(exec.error));
-                (void)claw_automation_store_record_last_execution(&exec);
+            strlcpy(exec.automation_id, automation_id, sizeof(exec.automation_id));
+            if (exec_id) {
+                strlcpy(exec.id, exec_id, sizeof(exec.id));
             }
+            exec.state = CLAW_AUTOMATION_STATE_INTERRUPTED;
+            exec.started_ms = json_int64(root, "started_ms", 0);
+            exec.finished_ms = json_int64(root, "finished_ms", 0);
+            strlcpy(exec.error, "interrupted by reboot", sizeof(exec.error));
+            (void)claw_automation_store_record_last_execution(&exec);
+        }
+        if (delivery.changed) {
+            update_last_execution_delivery(automation_id, exec_id, &delivery);
         }
         cJSON_Delete(root);
     }
-    ESP_LOGI(TAG, "interrupted scan: %u execution files checked", (unsigned)count);
+    ESP_LOGI(TAG, "recovery scan: %u execution files checked, %u delivery states reconciled",
+             (unsigned)count, reconciled_count);
     free(files);
     return ESP_OK;
 }

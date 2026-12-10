@@ -915,16 +915,34 @@ static esp_err_t build_storage_paths(app_claw_storage_paths_t *paths)
 }
 
 #if CONFIG_APP_CLAW_CAP_IM_TG
-static esp_err_t app_automation_delivery(const char *channel,
-                                         const char *chat_id,
-                                         const char *text,
-                                         void *user_ctx)
+static claw_automation_delivery_transport_t app_automation_delivery_ex(
+    const char *channel,
+    const char *chat_id,
+    const char *text,
+    void *user_ctx)
 {
     (void)user_ctx;
     if (!channel || strcmp(channel, "telegram") != 0) {
-        return ESP_ERR_NOT_SUPPORTED;
+        return CLAW_AUTOMATION_DELIVERY_TRANSPORT_UNATTEMPTED;
     }
-    return cap_im_tg_send_text(chat_id, text);
+    esp_err_t err = cap_im_tg_send_text(chat_id, text);
+
+    if (err == ESP_OK) {
+        return CLAW_AUTOMATION_DELIVERY_TRANSPORT_ACCEPTED;
+    }
+    if (err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_STATE) {
+        /* Local validation or missing transport configuration: no request was
+         * sent. */
+        return CLAW_AUTOMATION_DELIVERY_TRANSPORT_UNATTEMPTED;
+    }
+    if (err == ESP_ERR_INVALID_RESPONSE) {
+        /* Reserved by the Telegram client for a confirmed Bot API rejection
+         * (for example, malformed HTML that was rejected before acceptance). */
+        return CLAW_AUTOMATION_DELIVERY_TRANSPORT_REJECTED;
+    }
+    /* HTTP status/TLS errors cannot prove whether Telegram accepted the
+     * message, so the automation manager must not retry it. */
+    return CLAW_AUTOMATION_DELIVERY_TRANSPORT_AMBIGUOUS;
 }
 
 static esp_err_t app_automation_draft_ui(const char *chat_id,
@@ -1060,7 +1078,7 @@ esp_err_t app_claw_start(const app_claw_config_t *config, claw_hw_registry_handl
     ESP_RETURN_ON_ERROR(claw_automation_init(&(claw_automation_config_t) {
                             .root_dir = paths.automation_root,
 #if CONFIG_APP_CLAW_CAP_IM_TG
-                            .delivery_fn = app_automation_delivery,
+                            .delivery_ex_fn = app_automation_delivery_ex,
                             .draft_ui_fn = app_automation_draft_ui,
 #endif
                         }),

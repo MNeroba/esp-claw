@@ -132,6 +132,7 @@ static bool automation_cap_authorizer(const char *group_id,
 #define AUTOMATION_TASK_NAME        "automation"
 #define AUTOMATION_INTERACTIVE_WAIT_MS 30000
 #define AUTOMATION_RESULT_BUF       4096
+#define AUTOMATION_DELIVERY_MESSAGE_MAX 1024
 
 typedef struct {
     char automation_id[CLAW_AUTOMATION_ID_LEN];
@@ -440,35 +441,138 @@ static bool policy_allows_delivery(const claw_automation_def_t *def,
     }
 }
 
-static esp_err_t deliver_result(const claw_automation_def_t *def,
-                                const char *text,
-                                char *delivery_state,
-                                size_t delivery_state_size)
+static claw_automation_delivery_source_t delivery_source_for(
+    const claw_automation_def_t *def)
 {
-    if (def->channel == CLAW_AUTOMATION_DELIVERY_NONE) {
-        strlcpy(delivery_state, "skipped", delivery_state_size);
-        return ESP_OK;
+    switch (def->channel) {
+    case CLAW_AUTOMATION_DELIVERY_NONE:
+        return CLAW_AUTOMATION_DELIVERY_SOURCE_NONE;
+    case CLAW_AUTOMATION_DELIVERY_WEB:
+        return CLAW_AUTOMATION_DELIVERY_SOURCE_WEB;
+    case CLAW_AUTOMATION_DELIVERY_TELEGRAM:
+    default:
+        return CLAW_AUTOMATION_DELIVERY_SOURCE_EXTERNAL;
     }
-    if (def->channel == CLAW_AUTOMATION_DELIVERY_WEB) {
-        strlcpy(delivery_state, "stored", delivery_state_size);
-        return ESP_OK;
+}
+
+static bool delivery_transport_available(void)
+{
+    return s_automation.delivery_ex_fn || s_automation.delivery_fn;
+}
+
+static claw_automation_delivery_transport_t invoke_delivery(
+    const claw_automation_def_t *def,
+    const char *text)
+{
+    if (!text) {
+        return CLAW_AUTOMATION_DELIVERY_TRANSPORT_UNATTEMPTED;
+    }
+    if (s_automation.delivery_ex_fn) {
+        return s_automation.delivery_ex_fn("telegram", def->chat_id, text,
+                                           s_automation.delivery_user_ctx);
     }
     if (!s_automation.delivery_fn) {
-        strlcpy(delivery_state, "unavailable", delivery_state_size);
-        return ESP_ERR_NOT_SUPPORTED;
+        return CLAW_AUTOMATION_DELIVERY_TRANSPORT_UNATTEMPTED;
     }
-    esp_err_t err = ESP_FAIL;
+    /* The legacy callback only reports esp_err_t. A non-OK result cannot
+     * prove that the transport did not accept the message, so it is treated
+     * as ambiguous and is never retried at this boundary. */
+    esp_err_t err = s_automation.delivery_fn("telegram", def->chat_id, text,
+                                             s_automation.delivery_user_ctx);
 
-    for (int attempt = 0; attempt < 2; attempt++) {
-        err = s_automation.delivery_fn("telegram", def->chat_id, text,
-                                       s_automation.delivery_user_ctx);
-        if (err == ESP_OK) {
-            break;
+    return err == ESP_OK ? CLAW_AUTOMATION_DELIVERY_TRANSPORT_ACCEPTED :
+           CLAW_AUTOMATION_DELIVERY_TRANSPORT_AMBIGUOUS;
+}
+
+static void set_delivery_state(claw_automation_execution_t *exec,
+                               claw_automation_delivery_state_t state,
+                               bool attempted)
+{
+    strlcpy(exec->delivery, claw_automation_delivery_state_name(state),
+            sizeof(exec->delivery));
+    exec->delivery_attempted = attempted;
+    exec->notified = state == CLAW_AUTOMATION_DELIVERY_STATE_DELIVERED;
+}
+
+/*
+ * Persist the terminal result, then settle its notification. Returns false
+ * when the result itself could not be persisted: in that case no delivery was
+ * attempted and the caller must not advance the comparison baseline.
+ *
+ * The journal is written three times for an external notification:
+ *   1. `pending` together with the result (no send started);
+ *   2. `sending` immediately before the transport call, so a crash during the
+ *      call is provably ambiguous on boot;
+ *   3. the terminal outcome after the call.
+ * If step 2 cannot be written, the transport is not called at all.
+ */
+static bool persist_delivery_result(const claw_automation_def_t *def,
+                                    claw_automation_execution_t *exec,
+                                    const char *result,
+                                    bool notify,
+                                    claw_automation_delivery_state_t *out_state)
+{
+    claw_automation_delivery_plan_t plan = claw_automation_delivery_plan(
+        notify, delivery_source_for(def), delivery_transport_available());
+    char *message = NULL;
+    esp_err_t save_err;
+
+    if (plan == CLAW_AUTOMATION_DELIVERY_PLAN_SEND) {
+        message = calloc(1, AUTOMATION_DELIVERY_MESSAGE_MAX);
+
+        if (!message) {
+            plan = CLAW_AUTOMATION_DELIVERY_PLAN_NOT_SENT;
+        } else {
+            snprintf(message, AUTOMATION_DELIVERY_MESSAGE_MAX, "[%s]\n%s",
+                     def->name, exec->summary[0] ? exec->summary : "");
         }
-        vTaskDelay(pdMS_TO_TICKS(500));
     }
-    strlcpy(delivery_state, err == ESP_OK ? "delivered" : "failed", delivery_state_size);
-    return err;
+    set_delivery_state(exec,
+                       claw_automation_delivery_initial_state(plan), false);
+    save_err = claw_automation_store_write_execution(exec, result);
+    if (save_err != ESP_OK) {
+        ESP_LOGE(TAG, "execution %s save failed: %s; retrying once",
+                 exec->id, esp_err_to_name(save_err));
+        vTaskDelay(pdMS_TO_TICKS(200));
+        save_err = claw_automation_store_write_execution(exec, result);
+    }
+    if (save_err != ESP_OK) {
+        claw_automation_delivery_plan_t failed_plan =
+            (plan == CLAW_AUTOMATION_DELIVERY_PLAN_SEND ||
+             plan == CLAW_AUTOMATION_DELIVERY_PLAN_STORE) ?
+            CLAW_AUTOMATION_DELIVERY_PLAN_NOT_SENT : plan;
+
+        ESP_LOGE(TAG, "execution %s is not persisted; delivery suppressed", exec->id);
+        *out_state = claw_automation_delivery_settle(
+            failed_plan, CLAW_AUTOMATION_DELIVERY_TRANSPORT_UNATTEMPTED);
+        set_delivery_state(exec, *out_state, false);
+        (void)claw_automation_store_write_execution(exec, result);
+        (void)claw_automation_store_record_last_execution(exec);
+        free(message);
+        return false;
+    }
+
+    bool provenance_ok = true;
+
+    if (plan == CLAW_AUTOMATION_DELIVERY_PLAN_SEND) {
+        set_delivery_state(exec, CLAW_AUTOMATION_DELIVERY_STATE_SENDING, true);
+        provenance_ok = claw_automation_store_write_execution(exec, result) == ESP_OK;
+        if (!provenance_ok) {
+            ESP_LOGE(TAG, "execution %s send provenance was not persisted; "
+                     "not sending", exec->id);
+        }
+    }
+    bool attempted = claw_automation_delivery_attempt_allowed(plan, provenance_ok);
+    claw_automation_delivery_transport_t transport =
+        CLAW_AUTOMATION_DELIVERY_TRANSPORT_UNATTEMPTED;
+
+    if (attempted) {
+        transport = invoke_delivery(def, message);
+    }
+    *out_state = claw_automation_delivery_settle(plan, transport);
+    set_delivery_state(exec, *out_state, attempted);
+    free(message);
+    return true;
 }
 
 static bool update_baseline(const claw_automation_def_t *def,
@@ -1007,47 +1111,17 @@ static void finish_execution(const claw_automation_def_t *def,
     bool notify = should_notify && policy_allows_delivery(def, changed, failed,
                                                           dedup_duplicate);
 
-    /* Persist the result before any external effect. delivery=pending makes a
-     * crash between the two saves recoverable and prevents an unconfirmed
-     * result from being sent. */
-    strlcpy(exec->delivery, "pending", sizeof(exec->delivery));
-    exec->notified = false;
-    esp_err_t save_err = claw_automation_store_write_execution(exec, result);
+    /* The result is persisted before any external effect, then the delivery
+     * journal is advanced and settled. Execution success never depends on the
+     * delivery outcome. */
+    claw_automation_delivery_state_t delivery_state =
+        CLAW_AUTOMATION_DELIVERY_STATE_NONE;
+    esp_err_t save_err;
 
-    if (save_err != ESP_OK) {
-        ESP_LOGE(TAG, "execution %s save failed: %s; retrying once",
-                 exec->id, esp_err_to_name(save_err));
-        vTaskDelay(pdMS_TO_TICKS(200));
-        save_err = claw_automation_store_write_execution(exec, result);
-    }
-    if (save_err != ESP_OK) {
-        ESP_LOGE(TAG, "execution %s is not persisted; delivery suppressed", exec->id);
-        strlcpy(exec->delivery, "unavailable", sizeof(exec->delivery));
-        exec->notified = false;
-        (void)claw_automation_store_write_execution(exec, result);
-        (void)claw_automation_store_record_last_execution(exec);
+    if (!persist_delivery_result(def, exec, result, notify, &delivery_state)) {
         cJSON_Delete(structured);
         cJSON_Delete(baseline);
         return;
-    }
-
-    if (notify) {
-        char *message = calloc(1, 1024);
-        char delivery[16] = {0};
-
-        if (message) {
-            snprintf(message, sizeof(char) * 1024, "[%s]\n%s",
-                     def->name, exec->summary[0] ? exec->summary : "");
-        }
-        esp_err_t err = message ? deliver_result(def, message, delivery, sizeof(delivery)) :
-                          ESP_ERR_NO_MEM;
-
-        free(message);
-        exec->notified = err == ESP_OK && strcmp(delivery, "delivered") == 0;
-        strlcpy(exec->delivery, delivery, sizeof(exec->delivery));
-    } else {
-        exec->notified = false;
-        strlcpy(exec->delivery, "skipped", sizeof(exec->delivery));
     }
 
     /* Record the compact last-execution snapshot before the final history
@@ -1060,9 +1134,17 @@ static void finish_execution(const claw_automation_def_t *def,
                  exec->id, esp_err_to_name(save_err));
     }
     (void)automation_storage_available();
-    if (exec->state == CLAW_AUTOMATION_STATE_SUCCESS ||
-            exec->state == CLAW_AUTOMATION_STATE_NO_CHANGES) {
+    if ((exec->state == CLAW_AUTOMATION_STATE_SUCCESS ||
+            exec->state == CLAW_AUTOMATION_STATE_NO_CHANGES) &&
+            claw_automation_delivery_baseline_allowed(delivery_state, notify)) {
         (void)update_baseline(def, exec, result, threshold_state);
+    } else if ((exec->state == CLAW_AUTOMATION_STATE_SUCCESS ||
+                exec->state == CLAW_AUTOMATION_STATE_NO_CHANGES) &&
+               claw_automation_delivery_state_missed(delivery_state)) {
+        /* Keep the last confirmed baseline so the next run can surface the
+         * missed change again, without replaying this Agent execution. */
+        ESP_LOGW(TAG, "execution %s delivery %s; comparison baseline retained",
+                 exec->id, claw_automation_delivery_state_name(delivery_state));
     }
     cJSON_Delete(structured);
     cJSON_Delete(baseline);
@@ -2383,6 +2465,15 @@ esp_err_t claw_automation_preview_json(const claw_automation_def_t *def,
 void claw_automation_set_delivery_fn(claw_automation_delivery_fn fn, void *user_ctx)
 {
     s_automation.delivery_fn = fn;
+    s_automation.delivery_ex_fn = NULL;
+    s_automation.delivery_user_ctx = user_ctx;
+}
+
+void claw_automation_set_delivery_ex_fn(claw_automation_delivery_ex_fn fn,
+                                        void *user_ctx)
+{
+    s_automation.delivery_ex_fn = fn;
+    s_automation.delivery_fn = NULL;
     s_automation.delivery_user_ctx = user_ctx;
 }
 
@@ -2676,6 +2767,8 @@ esp_err_t claw_automation_start(void)
     if (!s_run.lock || !s_run.wake) {
         return ESP_ERR_NO_MEM;
     }
+    /* Recover execution/delivery records before the worker can consume work. */
+    (void)claw_automation_store_mark_interrupted();
     if (!s_run.task) {
         BaseType_t rc = xTaskCreateWithCaps(automation_worker, AUTOMATION_TASK_NAME,
                                             16384, NULL, 4, &s_run.task,
@@ -2690,7 +2783,6 @@ esp_err_t claw_automation_start(void)
             return ESP_ERR_NO_MEM;
         }
     }
-    (void)claw_automation_store_mark_interrupted();
     s_run.started = true;
     ESP_LOGI(TAG, "started (queue=%d, history/automation=%d, history total=%d KiB)",
              CLAW_AUTOMATION_QUEUE_LEN, CLAW_AUTOMATION_HISTORY_PER_TASK,
@@ -2725,6 +2817,7 @@ esp_err_t claw_automation_init(const claw_automation_config_t *config)
         return err;
     }
     s_automation.delivery_fn = config->delivery_fn;
+    s_automation.delivery_ex_fn = config->delivery_ex_fn;
     s_automation.delivery_user_ctx = config->delivery_user_ctx;
     s_automation.draft_ui_fn = config->draft_ui_fn;
     s_automation.draft_ui_user_ctx = config->draft_ui_user_ctx;
