@@ -1210,3 +1210,12 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - MCP-03/PARTIAL: discovery rejects incomplete/unknown/mistyped input; host parser regression is still open.
 - CORE-05: incomplete final text is marked and excluded from automation success; focused host regression still open.
 - UI-02/03/04/05: boot-id restart confirmation, encoded file URLs, bounded restart status polling and boolean normalization are in main. Mutation timeouts/unknown-write readback remain UI-04.
+
+### Round 5 implementation slices
+
+- SEC-05/PARTIAL: bounded per-session WebSocket leases; logout/expiry/relogin revokes delivery, queued events revalidate fd/generation/lease/deadline, stale subscriptions close. Host 20+ lease cases PASS. No new task; real ESP-IDF WS lifecycle remains unverified.
+- AUTO-06/PARTIAL: material-first preview, explicit truncation, bounded paging, owner+draft approval digest, exact 16 KiB instruction allocation, honest discard/expiry. Host preview/confirm/store/callback suites PASS. FNV-1a is integrity, not a MAC; live Telegram and the 16 KiB pathological control-character bound remain.
+- RGB-03/PARTIAL: optional indicator read/type failure falls back to Off without boot abort, writes nothing and does not release a live driver; required fields still fail. Host config/indicator suites PASS. NVS namespace-wide failure still propagates.
+- UI-04/PARTIAL: ordinary API requests default to a 60s timeout; explicit long-running signals override. Unknown-write readback remains.
+- UI-01/PARTIAL: final bundle regenerated (226,116 B), 127+129 browser checks pass, firmware builds. Device serving/cache remains D-level.
+- CORE-04 teardown: mailbox waiters are tracked and must drain before free; destroy returns timeout and retains state if a receiver is active. Host race regression remains.

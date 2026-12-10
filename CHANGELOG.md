@@ -2,6 +2,22 @@
 
 ## 2026-12-10
 
+### WebSocket leases, draft approval and optional indicator fallback
+
+* Bind WebSocket subscriptions to bounded per-session auth leases; revoke on
+  logout/expiry/relogin and revalidate fd/generation/lease/deadline at send
+  time so queued notices cannot outlive authentication.
+* Render automation draft material fields before the instruction, mark
+  truncation explicitly, add bounded review pages and bind confirmation to the
+  exact draft plus owner/approval digest. Fix the exact 16 KiB copy and honest
+  discard/expiry outcomes.
+* Treat an unreadable optional RGB indicator key as Off without blocking boot or
+  releasing a live driver; preserve stored bytes and SEC-03 rollback.
+* Regenerate the final UI gzip (226,116 B) after the bounded-request change;
+  127 workspace and 129 login/setup browser checks pass. Firmware 2,559,312 B.
+* No device flash, DATA/NVS change or paid LLM request. Hardware Telegram,
+  persistent NVS fault injection, AUTO-01/02/03/05 and STO-03 remain open.
+
 ### Final UI bundle, secret masking and folder export
 
 * Regenerate the embedded gzip from current sources (226,071 B) and rebuild the
