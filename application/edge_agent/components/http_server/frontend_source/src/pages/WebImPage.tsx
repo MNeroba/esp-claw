@@ -292,7 +292,9 @@ export const WebImPage: Component = () => {
       discardAdded();
       setImageStatus(t('imageProcessingFailed') as string);
       setActionError(
-        tf('chatUploadFailed', { error: (e as Error).message || t('automationsRequestFailed') }),
+        tf('chatUploadFailed', {
+          error: mutationErrorText(e, t('automationsRequestFailed') as string),
+        }),
       );
     } finally {
       setUploading(false);
@@ -408,7 +410,12 @@ export const WebImPage: Component = () => {
       return next;
     });
     try {
-      const response = await runAutomationDraftAction(draft.id, action, chat.active());
+      const response = await runAutomationDraftAction(
+        draft.id,
+        action,
+        chat.active(),
+        draft.def,
+      );
       setDrafts((prev) => prev.filter((item) => item.id !== draft.id));
       const name = draft.def.name?.trim() || draft.id;
       setDraftResult(

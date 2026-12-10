@@ -269,7 +269,7 @@ export const FilesPage: Component<{ active: boolean }> = (props) => {
       pushToast(t('fileUploadComplete') as string, 'success');
       await loadList();
     } catch (err) {
-      pushToast((err as Error).message, 'error');
+      pushToast(mutationErrorText(err, t('fileUploadFailed') as string), 'error');
     }
   };
 
@@ -290,7 +290,7 @@ export const FilesPage: Component<{ active: boolean }> = (props) => {
       pushToast(t('fileFolderCreated') as string, 'success');
       await loadList();
     } catch (err) {
-      pushToast((err as Error).message, 'error');
+      pushToast(mutationErrorText(err, t('fileFolderCreateFailed') as string), 'error');
     }
   };
 
@@ -428,7 +428,7 @@ export const FilesPage: Component<{ active: boolean }> = (props) => {
           path: activePath,
           completed: folderUploadCompleted(),
           total: items.length,
-          error: (err as Error).message,
+          error: mutationErrorText(err, t('fileUploadFailed') as string),
         }),
         'error',
       );

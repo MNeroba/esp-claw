@@ -131,6 +131,50 @@ export async function reconcileMutation<TResponse, TState>(
   return { reconciled: false, response };
 }
 
+export type UnidentifiableCreateOptions<TResponse> = {
+  /** The single non-replayed create request. */
+  write: () => Promise<TResponse>;
+  /** One bounded read used only to bound the reconciliation wait. */
+  readback: (signal: AbortSignal) => Promise<unknown>;
+  /** Readback bound; exported default is used when omitted. */
+  timeoutMs?: number;
+};
+
+/**
+ * Execute a create-like mutation whose new object exposes no identifier the
+ * UI can search for (for example a title-less, message-less Web IM session
+ * that the catalog omits). An ambiguous outcome still performs exactly one
+ * bounded readback, but it is always reported as an explicit unknown:
+ * "not applied" could make the caller create a duplicate, while "applied"
+ * would claim a state the user cannot find or verify.
+ */
+export async function reconcileUnidentifiableCreate<TResponse>(
+  options: UnidentifiableCreateOptions<TResponse>,
+): Promise<TResponse> {
+  let response: TResponse;
+  try {
+    response = await options.write();
+  } catch (error) {
+    if (!isAmbiguousWriteError(error)) throw error;
+
+    try {
+      await boundedReadback(
+        options.readback,
+        options.timeoutMs ?? MUTATION_READBACK_TIMEOUT_MS,
+      );
+    } catch (readbackError) {
+      throw new MutationOutcomeError('unknown', 'readback-failed', MUTATION_UNKNOWN_MESSAGE, {
+        cause: error,
+        readbackError,
+      });
+    }
+    throw new MutationOutcomeError('unknown', 'unverifiable', MUTATION_UNKNOWN_MESSAGE, {
+      cause: error,
+    });
+  }
+  return response;
+}
+
 /**
  * Run the readback with a hard deadline even if its implementation ignores
  * the signal (for example a hung mocked request). The signal still cancels

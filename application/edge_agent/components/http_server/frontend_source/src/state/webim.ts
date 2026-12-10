@@ -1,16 +1,23 @@
 import { createEffect, createSignal, on, onCleanup } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { cancelWebimRequest, createWebimSession, deleteWebimSession, fetchWebimHistory, fetchWebimProgress, fetchWebimSession, fetchWebimSessions, renameWebimSession, setWebimSessionPinned, sendWebimMessage, webimWebSocketUrl, type WebImMessage, type WebImProgress, type WebImSession } from '../api/client';
+import { MutationOutcomeError } from '../api/mutation';
 import { t } from '../i18n';
+import { mutationErrorText } from '../utils/mutation';
 import { splitWebimAttachments } from '../utils/webimAttachments';
 
-type Thread = { messages: WebImMessage[]; draft: string; files: string[]; before: number; more: boolean; loading: boolean; scroll: number; loaded: boolean; error: string; pending?: { id: string; text: string; files: string[]; state: 'sending' | 'accepted' | 'failed' }; run: WebImSession['run_state']; delivery: string; runStartedAt: number; progress: WebImProgress | null; cancelling: boolean };
+type Thread = { messages: WebImMessage[]; draft: string; files: string[]; before: number; more: boolean; loading: boolean; scroll: number; loaded: boolean; error: string; pending?: { id: string; text: string; files: string[]; state: 'sending' | 'accepted' | 'failed'; afterSeq?: number }; run: WebImSession['run_state']; delivery: string; runStartedAt: number; progress: WebImProgress | null; cancelling: boolean };
 const emptyThread = (): Thread => ({ messages: [], draft: '', files: [], before: 0, more: false, loading: false, scroll: -1, loaded: false, error: '', run: 'idle', delivery: '', runStartedAt: 0, progress: null, cancelling: false });
 const STORAGE_KEY = 'esp-claw-active-session';
 const DRAFT_KEY = (id: string) => `esp-claw-draft-${id}`;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function webimSendError(error: unknown): string {
+  // A lost send response is reconciled before it reaches this mapping; report
+  // the explicit applied/not-applied/unknown wording instead of a raw code.
+  if (error instanceof MutationOutcomeError) {
+    return mutationErrorText(error, t('chatActionFailed') as string);
+  }
   const message = error instanceof Error ? error.message : String(error);
   switch (message) {
     case 'attachment_invalid': return t('chatAttachmentInvalid') as string;
@@ -40,6 +47,13 @@ export function createWebChat(routeActive: () => boolean) {
   const thread = (): Thread => threads[active()] ?? threads['']!;
   const session = () => sessions().find(s => s.session === active());
   const ensure = (id: string) => { if (!threads[id]) setThreads(id, emptyThread()); };
+  /** Newest history record observed locally; a reconciliation readback must
+   *  find the accepted user record above it to attribute it to this send. */
+  const lastHistorySeq = (id: string) =>
+    (threads[id]?.messages ?? []).reduce(
+      (max, message) => (Number.isFinite(message.seq) ? Math.max(max, message.seq) : max),
+      0,
+    );
   const remember = (id: string) => { try { localStorage.setItem(STORAGE_KEY, id); } catch { /* Storage can be disabled. */ } };
   const rememberDraft = (id: string, value: string) => {
     if (!id) return;
@@ -53,6 +67,9 @@ export function createWebChat(routeActive: () => boolean) {
     try { return localStorage.getItem(DRAFT_KEY(id)) ?? ''; } catch { return ''; }
   };
   const checkBoot = (next: string) => {
+    // A reconciled receipt may predate this firmware or omit the boot id; a
+    // missing id is not evidence that the device restarted.
+    if (!next) return;
     if (boot && boot !== next) {
       for (const id of Object.keys(threads)) {
         const pending = threads[id]!.pending;
@@ -141,6 +158,10 @@ export function createWebChat(routeActive: () => boolean) {
     const files = retry ? draft.pending?.files ?? [] : [...draft.files];
     if (!text && !files.length) return;
     const messageId = retry ? draft.pending!.id : globalThis.crypto?.randomUUID?.() ?? `w-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    // A retry reuses the same client message id and the boundary observed
+    // before the first attempt, so an accepted earlier attempt stays
+    // attributable and the backend duplicate check remains authoritative.
+    let afterSeq = retry ? draft.pending?.afterSeq : undefined;
     try {
       if (!id) {
         creating = true;
@@ -152,16 +173,17 @@ export function createWebChat(routeActive: () => boolean) {
         setSessions(prev => [created, ...prev]);
         if (active() === '') { setActive(id); remember(id); }
       }
+      if (afterSeq === undefined) afterSeq = lastHistorySeq(id);
       generations.set(id, (generations.get(id) ?? 0) + 1);
       rememberDraft(id, '');
-      setThreads(id, { loading: false, draft: '', files: [], error: '', pending: { id: messageId, text, files, state: 'sending' }, runStartedAt: Date.now(), progress: null, cancelling: false });
-      const receipt = await sendWebimMessage(id, messageId, text, files);
+      setThreads(id, { loading: false, draft: '', files: [], error: '', pending: { id: messageId, text, files, state: 'sending', afterSeq }, runStartedAt: Date.now(), progress: null, cancelling: false });
+      const receipt = await sendWebimMessage(id, messageId, text, files, { afterSeq });
       if (disposed) return;
       checkBoot(receipt.boot_id);
-      setThreads(id, { run: 'queued', pending: { id: messageId, text, files, state: 'accepted' }, runStartedAt: Date.now() });
+      setThreads(id, { run: 'queued', pending: { id: messageId, text, files, state: 'accepted', afterSeq }, runStartedAt: Date.now() });
       await load(id);
     } catch (e) {
-      if (!disposed) { ensure(id); setThreads(id, { ...(!threads[id]!.draft ? { draft: text, files } : {}), error: webimSendError(e), pending: { id: messageId, text, files, state: 'failed' } }); }
+      if (!disposed) { ensure(id); setThreads(id, { ...(!threads[id]!.draft ? { draft: text, files } : {}), error: webimSendError(e), pending: { id: messageId, text, files, state: 'failed', afterSeq } }); }
     } finally { creating = false; }
   };
   const rename = async (id: string, title: string) => {
@@ -223,7 +245,9 @@ export function createWebChat(routeActive: () => boolean) {
       cancelling: false,
     });
     try {
-      const receipt = await sendWebimMessage(id, messageId, attachment.text, attachment.files);
+      const receipt = await sendWebimMessage(id, messageId, attachment.text, attachment.files, {
+        afterSeq: lastHistorySeq(id),
+      });
       if (disposed) return;
       checkBoot(receipt.boot_id);
       setThreads(id, { run: 'queued', pending: { id: messageId, text: attachment.text, files: attachment.files, state: 'accepted' } });
@@ -258,7 +282,10 @@ export function createWebChat(routeActive: () => boolean) {
       await cancelWebimRequest(id);
     } catch (e) {
       if (!disposed) {
-        setThreads(id, { error: (e as Error).message, cancelling: false });
+        setThreads(id, {
+          error: mutationErrorText(e, t('chatActionFailed') as string),
+          cancelling: false,
+        });
       }
       return false;
     }

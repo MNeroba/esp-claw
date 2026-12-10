@@ -4,7 +4,11 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 
 import { downloadFolderArchive } from './folderArchive';
-import { reconcileMutation, type ReadbackVerdict } from './mutation';
+import {
+  reconcileMutation,
+  reconcileUnidentifiableCreate,
+  type ReadbackVerdict,
+} from './mutation';
 
 export type AppConfig = {
   wifi_ssid: string;
@@ -1118,29 +1122,9 @@ export async function saveFileContent(path: string, content: string | Blob) {
   return result.reconciled ? { ok: true } : result.response;
 }
 
-export async function uploadFile(path: string, file: File) {
-  return request<unknown>(
-    '/api/files/upload?path=' + encodeURIComponent(path),
-    { method: 'POST', body: file },
-    'Failed to upload file',
-  );
-}
-
-export async function createFolder(path: string, options: { recursive?: boolean } = {}) {
-  const body: { path: string; recursive?: boolean } = { path };
-  if (options.recursive) {
-    body.recursive = true;
-  }
-  return request<unknown>(
-    '/api/files/mkdir',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    },
-    'Failed to create folder',
-  );
-}
+/** First page of the parent listing used to verify a file mutation. The
+ *  server clamps this to its own bounded page size. */
+const FILE_READBACK_PAGE_LIMIT = 200;
 
 function canonicalStoragePath(path: string): string {
   const trimmed = path.replace(/\/+$/, '');
@@ -1151,6 +1135,84 @@ function parentStoragePath(path: string): string {
   const normalized = canonicalStoragePath(path);
   const slash = normalized.lastIndexOf('/');
   return slash <= 0 ? '/' : normalized.slice(0, slash);
+}
+
+function storageEntryAt(page: FileListResponse, path: string): FileEntry | undefined {
+  const target = canonicalStoragePath(path);
+  return (page.entries ?? []).find(
+    (entry) => canonicalStoragePath(entry.path) === target,
+  );
+}
+
+/** The readback must describe the directory that was asked for; a mismatched
+ *  page cannot prove either the presence or the absence of the target. */
+function listingMatchesParent(page: FileListResponse, path: string): boolean {
+  return canonicalStoragePath(page.path ?? '') === parentStoragePath(path);
+}
+
+/** A committed upload leaves a regular file at the exact path with the
+ *  uploaded byte count. An incomplete listing cannot prove absence, and a
+ *  different size proves the old file is still in place. */
+function verifyUploadedFile(
+  page: FileListResponse,
+  path: string,
+  size: number,
+): ReadbackVerdict {
+  if (!listingMatchesParent(page, path)) return 'unverifiable';
+  const entry = storageEntryAt(page, path);
+  if (!entry) return page.has_more ? 'unverifiable' : 'not-applied';
+  if (entry.is_dir) return 'not-applied';
+  return entry.size === size ? 'applied' : 'not-applied';
+}
+
+/** mkdir treats EEXIST as success, so an existing directory satisfies the
+ *  mutation; any other occupant of the path does not. */
+function verifyCreatedFolder(page: FileListResponse, path: string): ReadbackVerdict {
+  if (!listingMatchesParent(page, path)) return 'unverifiable';
+  const entry = storageEntryAt(page, path);
+  if (!entry) return page.has_more ? 'unverifiable' : 'not-applied';
+  return entry.is_dir ? 'applied' : 'not-applied';
+}
+
+export async function uploadFile(path: string, file: File) {
+  const result = await reconcileMutation<unknown, FileListResponse>({
+    // The upload body is never re-sent; only the resulting file is inspected.
+    write: () => request<unknown>(
+      '/api/files/upload?path=' + encodeURIComponent(path),
+      { method: 'POST', body: file },
+      'Failed to upload file',
+    ),
+    readback: (signal) => fetchFileList(parentStoragePath(path), {
+      signal,
+      limit: FILE_READBACK_PAGE_LIMIT,
+    }),
+    verify: (page) => verifyUploadedFile(page, path, file.size),
+  });
+  return result.reconciled ? { ok: true } : result.response;
+}
+
+export async function createFolder(path: string, options: { recursive?: boolean } = {}) {
+  const body: { path: string; recursive?: boolean } = { path };
+  if (options.recursive) {
+    body.recursive = true;
+  }
+  const result = await reconcileMutation<unknown, FileListResponse>({
+    write: () => request<unknown>(
+      '/api/files/mkdir',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      'Failed to create folder',
+    ),
+    readback: (signal) => fetchFileList(parentStoragePath(path), {
+      signal,
+      limit: FILE_READBACK_PAGE_LIMIT,
+    }),
+    verify: (page) => verifyCreatedFolder(page, path),
+  });
+  return result.reconciled ? { ok: true } : result.response;
 }
 
 export async function deletePath(path: string, options: { recursive?: boolean } = {}) {
@@ -1267,8 +1329,12 @@ export type WebImProgress = {
 export type WebImSessionPage = { items: WebImSession[]; has_more: boolean; next_cursor: number; boot_id: string };
 export type WebImHistory = { delivery_state?: string; messages: WebImMessage[]; total: number; revision: number; has_more: boolean; next_before: number; run_state: WebImSession['run_state']; boot_id: string };
 
-export function fetchWebimSessions(source = 'all', cursor = 0) {
-  return request<WebImSessionPage>(`/api/webim/sessions?source=${encodeURIComponent(source)}&cursor=${cursor}`, { signal: AbortSignal.timeout(10000) }, 'Could not load conversations');
+export function fetchWebimSessions(
+  source = 'all',
+  cursor = 0,
+  options: { signal?: AbortSignal } = {},
+) {
+  return request<WebImSessionPage>(`/api/webim/sessions?source=${encodeURIComponent(source)}&cursor=${cursor}`, { signal: options.signal ?? AbortSignal.timeout(10000) }, 'Could not load conversations');
 }
 export function fetchWebimSession(id: string, options: { signal?: AbortSignal } = {}) {
   return request<WebImSession>(
@@ -1284,23 +1350,61 @@ export function fetchWebimProgress(session: string) {
     'Could not read request progress',
   );
 }
-export function cancelWebimRequest(session: string) {
-  return request<{ ok: boolean; error?: string }>(
-    '/api/webim/cancel',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session }),
-      signal: AbortSignal.timeout(8000),
+export async function cancelWebimRequest(session: string) {
+  const result = await reconcileMutation<
+    { ok: boolean; error?: string },
+    { found: boolean; run_state?: WebImSession['run_state'] }
+  >({
+    write: () => request<{ ok: boolean; error?: string }>(
+      '/api/webim/cancel',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session }),
+        signal: AbortSignal.timeout(8000),
+      },
+      'Could not stop the request',
+    ),
+    readback: async (signal) => {
+      try {
+        const state = await fetchWebimSession(session, { signal });
+        return { found: true, run_state: state.run_state };
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 404) return { found: false };
+        throw error;
+      }
     },
-    'Could not stop the request',
-  );
+    verify: (state) => {
+      // A missing session cannot have accepted the cancel. A non-idle run may
+      // be in the middle of honouring it, so only idle proves it completed.
+      if (!state.found) return 'not-applied';
+      return state.run_state === 'idle' ? 'applied' : 'unverifiable';
+    },
+  });
+  return result.reconciled ? { ok: true } : result.response;
 }
-export function fetchWebimHistory(id: string, before = 0) {
-  return request<WebImHistory>(`/api/webim/sessions/${encodeURIComponent(id)}/messages?before=${before}`, { signal: AbortSignal.timeout(10000) }, 'Could not load history');
+export function fetchWebimHistory(
+  id: string,
+  before = 0,
+  options: { signal?: AbortSignal } = {},
+) {
+  return request<WebImHistory>(`/api/webim/sessions/${encodeURIComponent(id)}/messages?before=${before}`, { signal: options.signal ?? AbortSignal.timeout(10000) }, 'Could not load history');
 }
-export function createWebimSession() {
-  return request<WebImSession>('/api/webim/sessions', { method: 'POST' }, 'Could not create conversation');
+export async function createWebimSession() {
+  // A freshly created session has no title and no messages, which the catalog
+  // omits, so a lost response leaves no identifier to search for. Read once to
+  // bound the wait, then report the explicit unknown instead of creating a
+  // duplicate session.
+  return reconcileUnidentifiableCreate<WebImSession>({
+    write: () => request<WebImSession>(
+      '/api/webim/sessions',
+      { method: 'POST' },
+      'Could not create conversation',
+    ),
+    readback: async (signal) => {
+      await fetchWebimSessions('all', 0, { signal });
+    },
+  });
 }
 export async function renameWebimSession(id: string, title: string) {
   const result = await reconcileMutation<WebImSession, WebImSession>({
@@ -1348,12 +1452,58 @@ export async function deleteWebimSession(id: string) {
   });
   return result.reconciled ? { ok: true } : result.response;
 }
-export function sendWebimMessage(session: string, messageId: string, text: string, files: string[] = []) {
-  return request<{ run_id: number; boot_id: string }>('/api/webim/send', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session, client_message_id: messageId, text, files }),
-    signal: AbortSignal.timeout(15000),
-  }, 'Could not send message');
+export type SendWebimMessageOptions = {
+  /** Highest history seq the caller had already observed before sending.
+   *  A matching record at or below it cannot belong to this send. */
+  afterSeq?: number;
+};
+
+export async function sendWebimMessage(
+  session: string,
+  messageId: string,
+  text: string,
+  files: string[] = [],
+  options: SendWebimMessageOptions = {},
+) {
+  const afterSeq = options.afterSeq;
+  // The device stores the file references after the text, separated by
+  // newlines; the history readback must compare the same canonical string.
+  const expectedText = text + files.map((path) => `\n/files${path}`).join('');
+  const result = await reconcileMutation<
+    { run_id: number; boot_id: string },
+    { boot_id: string; messages: WebImMessage[]; run_state: WebImSession['run_state'] }
+  >({
+    write: () => request<{ run_id: number; boot_id: string }>('/api/webim/send', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session, client_message_id: messageId, text, files }),
+      signal: AbortSignal.timeout(15000),
+    }, 'Could not send message'),
+    readback: async (signal) => {
+      const history = await fetchWebimHistory(session, 0, { signal });
+      return {
+        boot_id: typeof history.boot_id === 'string' ? history.boot_id : '',
+        messages: Array.isArray(history.messages) ? history.messages : [],
+        run_state: history.run_state,
+      };
+    },
+    verify: (state) => {
+      if (state.messages.some(
+        (message) => message.role === 'user' &&
+          message.text === expectedText &&
+          (afterSeq === undefined || message.seq > afterSeq),
+      )) {
+        return 'applied';
+      }
+      // The user record is persisted when its run starts; a queued or running
+      // session may already hold this message even though it is not visible.
+      return state.run_state === 'idle' ? 'not-applied' : 'unverifiable';
+    },
+  });
+  // The accepted receipt id is not recoverable from history; no caller uses
+  // it, but the boot id keeps the restart detector accurate.
+  return result.reconciled
+    ? { run_id: 0, boot_id: result.state.boot_id }
+    : result.response;
 }
 
 /* ── /api/skills ─────────────────────────────────────────────────────────── */
@@ -1669,7 +1819,7 @@ function automationFailure(response: AutomationOk, fallback: string): Error {
 }
 
 export function fetchAutomations(
-  options: { offset?: number; limit?: number; query?: string } = {},
+  options: { offset?: number; limit?: number; query?: string; signal?: AbortSignal } = {},
 ) {
   const offset = options.offset ?? 0;
   const limit = options.limit ?? 100;
@@ -1678,7 +1828,7 @@ export function fetchAutomations(
   if (query) params.set('query', query);
   return request<AutomationListResponse>(
     `/api/automations?${params.toString()}`,
-    undefined,
+    { signal: options.signal },
     'Could not load automations',
   );
 }
@@ -1691,18 +1841,167 @@ export function fetchAutomation(id: string, options: { signal?: AbortSignal } = 
   );
 }
 
+/** Bounded page of definitions used to recover a create whose response was
+ *  lost. The server caps a page at 100 items. */
+const AUTOMATION_READBACK_LIMIT = 100;
+
+const AUTOMATION_IDENTITY_FIELDS = [
+  'name',
+  'description',
+  'type',
+  'enabled',
+  'paused',
+  'capability',
+] as const satisfies readonly (keyof AutomationDefinition)[];
+
+function sameWeekdays(a: readonly number[] | undefined, b: readonly number[] | undefined): boolean {
+  return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+}
+
+/** Compare the stable definition fields that the editor always sends. The
+ *  device normalizes nothing else, so a matching readback identifies the
+ *  intended definition; inputs and limits are order-sensitive JSON and are
+ *  deliberately not compared. */
+function automationDefinitionMatches(
+  actual: Partial<AutomationDefinition>,
+  expected: Partial<AutomationDefinition>,
+): boolean {
+  for (const field of AUTOMATION_IDENTITY_FIELDS) {
+    if (expected[field] !== undefined && !Object.is(actual[field], expected[field])) {
+      return false;
+    }
+  }
+  const schedule = expected.schedule;
+  if (schedule) {
+    if (!actual.schedule) return false;
+    if (schedule.kind !== undefined && actual.schedule.kind !== schedule.kind) return false;
+    if (schedule.time !== undefined && actual.schedule.time !== schedule.time) return false;
+    if (schedule.cron !== undefined && actual.schedule.cron !== schedule.cron) return false;
+    if (schedule.interval_ms !== undefined && actual.schedule.interval_ms !== schedule.interval_ms) return false;
+    if (schedule.weekdays !== undefined && !sameWeekdays(actual.schedule.weekdays, schedule.weekdays)) {
+      return false;
+    }
+  }
+  const delivery = expected.delivery;
+  if (delivery) {
+    if (!actual.delivery) return false;
+    if (delivery.channel !== undefined && actual.delivery.channel !== delivery.channel) return false;
+    if (delivery.policy !== undefined && actual.delivery.policy !== delivery.policy) return false;
+    if (delivery.chat_id !== undefined && actual.delivery.chat_id !== delivery.chat_id) return false;
+  }
+  return true;
+}
+
+type CreatedAutomationReadback =
+  | { kind: 'by-id'; found: boolean; detail?: AutomationDetail }
+  | { kind: 'list'; items: AutomationItem[]; limit: number };
+
+/** A create response carries the generated id; once it is lost, the only
+ *  evidence is an authoritative definition with the same identity. When the
+ *  caller supplied an id, read that exact definition instead. */
+async function readCreatedAutomationState(
+  expected: Partial<AutomationDefinition>,
+  signal: AbortSignal,
+): Promise<CreatedAutomationReadback> {
+  if (expected.id) {
+    try {
+      return { kind: 'by-id', found: true, detail: await fetchAutomation(expected.id, { signal }) };
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 404) return { kind: 'by-id', found: false };
+      throw error;
+    }
+  }
+  const name = expected.name?.trim();
+  if (!name) throw new Error('The created automation has no id or name to verify');
+  const page = await fetchAutomations({
+    offset: 0,
+    limit: AUTOMATION_READBACK_LIMIT,
+    query: name,
+    signal,
+  });
+  return {
+    kind: 'list',
+    items: page.items ?? [],
+    limit: page.limit || AUTOMATION_READBACK_LIMIT,
+  };
+}
+
+function verifyCreatedAutomation(
+  state: CreatedAutomationReadback,
+  expected: Partial<AutomationDefinition>,
+): ReadbackVerdict {
+  if (state.kind === 'by-id') {
+    if (!state.found || !state.detail) return 'not-applied';
+    return automationDefinitionMatches(state.detail, expected) ? 'applied' : 'not-applied';
+  }
+  if (state.items.some((item) => automationDefinitionMatches(item, expected))) {
+    return 'applied';
+  }
+  // A full page may hide the new definition beyond its bound; absence is not
+  // proof in that case.
+  return state.items.length >= state.limit ? 'unverifiable' : 'not-applied';
+}
+
+function createdAutomationId(
+  state: CreatedAutomationReadback,
+  expected: Partial<AutomationDefinition>,
+): string | undefined {
+  if (state.kind === 'by-id') {
+    return state.found ? state.detail?.id ?? expected.id : undefined;
+  }
+  return state.items.find((item) => automationDefinitionMatches(item, expected))?.id;
+}
+
 export async function createAutomation(definition: Partial<AutomationDefinition>, instruction: string) {
-  const response = await request<AutomationOk & { id?: string }>(
-    '/api/automations',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ definition, instruction }),
-    },
-    'Could not create automation',
-  );
+  const result = await reconcileMutation<
+    AutomationOk & { id?: string },
+    CreatedAutomationReadback
+  >({
+    write: () => request<AutomationOk & { id?: string }>(
+      '/api/automations',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ definition, instruction }),
+      },
+      'Could not create automation',
+    ),
+    readback: (signal) => readCreatedAutomationState(definition, signal),
+    verify: (state) => verifyCreatedAutomation(state, definition),
+  });
+  const response = result.reconciled
+    ? { ok: true, id: createdAutomationId(result.state, definition) }
+    : result.response;
   if (!response.ok) throw automationFailure(response, 'Could not create automation');
   return response;
+}
+
+type UpdatedAutomationReadback = { found: boolean; detail?: AutomationDetail };
+
+async function readUpdatedAutomationState(
+  id: string,
+  signal: AbortSignal,
+): Promise<UpdatedAutomationReadback> {
+  try {
+    return { found: true, detail: await fetchAutomation(id, { signal }) };
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 404) return { found: false };
+    throw error;
+  }
+}
+
+/** A successful optimistic update advances the stored revision exactly once.
+ *  If the revision did not advance the write did not commit; if it advanced but
+ *  the definition differs, a later write may have superseded it. */
+function verifyUpdatedAutomation(
+  state: UpdatedAutomationReadback,
+  expected: Partial<AutomationDefinition>,
+  revision: number,
+): ReadbackVerdict {
+  if (!state.found || !state.detail) return 'not-applied';
+  const stored = typeof state.detail.revision === 'number' ? state.detail.revision : 0;
+  if (stored <= revision) return 'not-applied';
+  return automationDefinitionMatches(state.detail, expected) ? 'applied' : 'unverifiable';
 }
 
 export async function updateAutomation(
@@ -1711,15 +2010,20 @@ export async function updateAutomation(
   instruction: string,
   revision: number,
 ) {
-  const response = await request<AutomationOk>(
-    '/api/automations',
-    {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, definition, instruction, revision }),
-    },
-    'Could not save automation',
-  );
+  const result = await reconcileMutation<AutomationOk, UpdatedAutomationReadback>({
+    write: () => request<AutomationOk>(
+      '/api/automations',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, definition, instruction, revision }),
+      },
+      'Could not save automation',
+    ),
+    readback: (signal) => readUpdatedAutomationState(id, signal),
+    verify: (state) => verifyUpdatedAutomation(state, definition, revision),
+  });
+  const response = result.reconciled ? { ok: true, id } : result.response;
   if (!response.ok) throw automationFailure(response, 'Could not save automation');
   return response;
 }
@@ -1919,22 +2223,77 @@ export async function fetchAutomationDrafts(session?: string, signal?: AbortSign
 
 export type AutomationDraftAction = 'confirm' | 'cancel';
 
-/** Confirm (create the automation) or cancel a pending draft. */
+type DraftActionReadback =
+  | { kind: 'draft'; present: boolean }
+  | CreatedAutomationReadback;
+
+async function readDraftState(
+  id: string,
+  session: string | undefined,
+  signal: AbortSignal,
+): Promise<{ kind: 'draft'; present: boolean }> {
+  const drafts = await fetchAutomationDrafts(session, signal);
+  return { kind: 'draft', present: drafts.some((draft) => draft.id === id) };
+}
+
+/** Confirm (create the automation) or cancel a pending draft.
+ *
+ *  A lost confirm response is verified against the created definition when the
+ *  caller passes the draft's definition; a lost cancel is verified by the
+ *  draft disappearing from the owner's inbox. A confirm without any expected
+ *  definition cannot be identified and therefore stays unknown. */
 export async function runAutomationDraftAction(
   id: string,
   action: AutomationDraftAction,
   session?: string,
+  expected?: Partial<AutomationDefinition>,
 ) {
-  const response = await request<AutomationOk & { id?: string }>(
-    '/api/automations/drafts/action',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, action, ...(session ? { session } : {}) }),
-      signal: AbortSignal.timeout(15000),
+  // Confirming a draft always publishes the automation as enabled, regardless
+  // of the definition stored beside the pending draft.
+  const expectedDefinition = action === 'confirm' && expected
+    ? { ...expected, enabled: true }
+    : expected;
+  const result = await reconcileMutation<
+    AutomationOk & { id?: string },
+    DraftActionReadback
+  >({
+    write: () => request<AutomationOk & { id?: string }>(
+      '/api/automations/drafts/action',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, action, ...(session ? { session } : {}) }),
+        signal: AbortSignal.timeout(15000),
+      },
+      'Could not update the automation draft',
+    ),
+    readback: (signal) => action === 'confirm' && expectedDefinition
+      ? readCreatedAutomationState(expectedDefinition, signal)
+      : readDraftState(id, session, signal),
+    verify: (state) => {
+      if (state.kind === 'draft') {
+        if (state.present) return 'not-applied';
+        // A vanished draft proves a terminal action; only cancel is fully
+        // identified by that evidence alone.
+        return action === 'cancel' ? 'applied' : 'unverifiable';
+      }
+      if (!expectedDefinition) return 'unverifiable';
+      return verifyCreatedAutomation(state, expectedDefinition);
     },
-    'Could not update the automation draft',
-  );
+  });
+  const response = result.reconciled
+    ? action === 'confirm'
+      ? { ok: true, id: readbackCreatedAutomationId(result.state, expectedDefinition) }
+      : { ok: true }
+    : result.response;
   if (!response.ok) throw automationFailure(response, 'Could not update the automation draft');
   return response;
+}
+
+function readbackCreatedAutomationId(
+  state: DraftActionReadback,
+  expected: Partial<AutomationDefinition> | undefined,
+): string | undefined {
+  if (state.kind === 'draft' || !expected) return undefined;
+  return createdAutomationId(state, expected);
 }
