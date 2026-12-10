@@ -5,6 +5,7 @@
  */
 #include "llm/media/claw_media_pipeline.h"
 #include "claw_paths.h"
+#include "claw_utils_file_pin.h"
 #include "claw_web_image_path.h"
 
 #include <stdio.h>
@@ -323,6 +324,22 @@ static esp_err_t prepare_local_path_asset(const claw_media_asset_t *asset,
         free(raw);
         *out_error_message = dup_printf("Failed to read full media file: %s", asset->path);
         return ESP_FAIL;
+    }
+
+    /* Verify the exact bytes that will be encoded against the identity pinned
+     * when the attachment was accepted. This check uses the in-RAM read, so no
+     * writer can change the bytes between verification and encoding. Unpinned
+     * local media (Lua/Telegram/legacy readers) keeps its existing behavior. */
+    err = claw_utils_file_pin_verify_bytes(asset->path, raw, read_len);
+    if (err != ESP_OK) {
+        free(raw);
+        if (err == ESP_ERR_INVALID_STATE) {
+            *out_error_message = dup_printf("Attachment changed since it was accepted; upload it again");
+        } else {
+            *out_error_message = dup_printf("Attachment identity check failed: %s",
+                                            esp_err_to_name(err));
+        }
+        return err;
     }
 
     const char *detected = image_mime_from_signature(raw, (size_t)st.st_size);

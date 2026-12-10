@@ -19,6 +19,7 @@
 #include "claw_cap.h"
 #include "claw_paths.h"
 #include "claw_utils_file.h"
+#include "claw_utils_file_pin.h"
 #include "esp_log.h"
 
 static const char *TAG = "cap_files";
@@ -188,6 +189,14 @@ static bool cap_files_path_is_valid(const char *path)
 static bool cap_files_path_is_writable(const char *path)
 {
     return cap_files_match_root(path).writable;
+}
+
+/* Mutating a pinned path would replace or remove the exact bytes an accepted
+ * Web Chat attachment still needs; the tool reports a conflict instead. */
+static bool cap_files_path_is_pinned(const char *path, bool include_descendants)
+{
+    return claw_utils_file_pin_check_mutation(path, include_descendants) ==
+           ESP_ERR_INVALID_STATE;
 }
 
 /* Tool paths must be absolute. Validate the path lies under a sandbox root and
@@ -536,6 +545,14 @@ static esp_err_t cap_files_write_file_execute(const char *input_json,
         return ESP_ERR_INVALID_ARG;
     }
 
+    if (cap_files_path_is_pinned(resolved_path, false)) {
+        cJSON_Delete(root);
+        snprintf(output, output_size,
+                 "Error: path is pinned by a queued or active attachment: %s",
+                 resolved_path);
+        return ESP_ERR_INVALID_STATE;
+    }
+
     if (cap_files_ensure_parent_dirs(resolved_path) != ESP_OK) {
         cJSON_Delete(root);
         snprintf(output, output_size, "Error: failed to create parent directories for %s", resolved_path);
@@ -591,6 +608,14 @@ static esp_err_t cap_files_delete_file_execute(const char *input_json,
         return ESP_ERR_INVALID_ARG;
     }
 
+    if (cap_files_path_is_pinned(resolved_path, false)) {
+        cJSON_Delete(root);
+        snprintf(output, output_size,
+                 "Error: path is pinned by a queued or active attachment: %s",
+                 resolved_path);
+        return ESP_ERR_INVALID_STATE;
+    }
+
     if (unlink(resolved_path) != 0) {
         ESP_LOGE(TAG, "unlink %s: errno=%d", resolved_path, errno);
         cJSON_Delete(root);
@@ -641,6 +666,14 @@ static esp_err_t cap_files_copy_file_execute(const char *input_json,
         cJSON_Delete(root);
         snprintf(output, output_size, "Error: read-only destination: %s", resolved_dst_path);
         return ESP_ERR_INVALID_ARG;
+    }
+
+    if (cap_files_path_is_pinned(resolved_dst_path, false)) {
+        cJSON_Delete(root);
+        snprintf(output, output_size,
+                 "Error: destination is pinned by a queued or active attachment: %s",
+                 resolved_dst_path);
+        return ESP_ERR_INVALID_STATE;
     }
 
     err = cap_files_copy_file_internal(resolved_src_path, resolved_dst_path);
@@ -709,6 +742,21 @@ static esp_err_t cap_files_move_file_execute(const char *input_json,
         cJSON_Delete(root);
         snprintf(output, output_size, "Error: read-only destination: %s", resolved_dst_path);
         return ESP_ERR_INVALID_ARG;
+    }
+
+    if (cap_files_path_is_pinned(resolved_src_path, false)) {
+        cJSON_Delete(root);
+        snprintf(output, output_size,
+                 "Error: source is pinned by a queued or active attachment: %s",
+                 resolved_src_path);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (cap_files_path_is_pinned(resolved_dst_path, false)) {
+        cJSON_Delete(root);
+        snprintf(output, output_size,
+                 "Error: destination is pinned by a queued or active attachment: %s",
+                 resolved_dst_path);
+        return ESP_ERR_INVALID_STATE;
     }
 
     if (cap_files_ensure_parent_dirs(resolved_dst_path) != ESP_OK) {

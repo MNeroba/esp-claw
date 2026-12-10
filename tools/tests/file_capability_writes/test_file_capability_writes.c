@@ -120,6 +120,17 @@ int __wrap_open(const char *path, int flags, ...) {
     assert((flags & (O_CREAT|O_EXCL|O_WRONLY)) == (O_CREAT|O_EXCL|O_WRONLY) && !(flags & O_TRUNC));
     return __real_open(path, flags, 0666);
 }
+#include "claw_utils_file_pin.h"
+
+/* This suite exercises the staged-writer contract, not attachment pins; the
+ * production handlers must see "no pins" so their conflict branch is skipped. */
+esp_err_t claw_utils_file_pin_check_mutation(const char *path, bool include_descendants)
+{
+    (void)path;
+    (void)include_descendants;
+    return ESP_OK;
+}
+
 #include "cap.inc"
 
 static void join(char *out, size_t capacity, const char *base, const char *suffix) {

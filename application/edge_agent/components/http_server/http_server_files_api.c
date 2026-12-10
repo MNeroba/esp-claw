@@ -8,6 +8,7 @@
 #include "llm/claw_llm_reservation.h"
 #include "claw_web_image_path.h"
 #include "claw_utils_file.h"
+#include "claw_utils_file_pin.h"
 #include "llm/media/claw_media_pipeline.h"
 
 #include <dirent.h>
@@ -20,6 +21,24 @@
 #include "esp_log.h"
 
 static const char *TAG = "http_server_files_api";
+
+/* A pinned path belongs to an accepted attachment that is queued or active.
+ * Mutating it would replace or remove the exact bytes that consumer must use,
+ * so the Files API returns a conflict instead. */
+static bool files_mutation_conflicts(const char *full_path, bool include_descendants)
+{
+    return claw_utils_file_pin_check_mutation(full_path, include_descendants) ==
+           ESP_ERR_INVALID_STATE;
+}
+
+static esp_err_t files_send_pinned_conflict(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_status(req, "409 Conflict");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, max-age=0");
+    return httpd_resp_sendstr(req,
+        "{\"error\":\"file_pinned\",\"message\":\"File is required by a queued or active attachment\"}");
+}
 
 static int mkdir_parents(char *path, mode_t mode)
 {
@@ -399,6 +418,9 @@ static esp_err_t files_upload_handler(httpd_req_t *req)
     if (http_server_resolve_storage_path(relative_path, full_path, sizeof(full_path)) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid path");
     }
+    if (files_mutation_conflicts(full_path, false)) {
+        return files_send_pinned_conflict(req);
+    }
 
     char parent_path[HTTP_SERVER_PATH_MAX];
     strlcpy(parent_path, full_path, sizeof(parent_path));
@@ -455,6 +477,12 @@ static esp_err_t files_upload_handler(httpd_req_t *req)
         claw_utils_file_txn_abort(txn);
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Upload failed");
     }
+    /* The accepted consumer may have pinned this path while the upload was in
+     * flight; abort before publication rather than replace pinned bytes. */
+    if (files_mutation_conflicts(full_path, false)) {
+        claw_utils_file_txn_abort(txn);
+        return files_send_pinned_conflict(req);
+    }
     err = claw_utils_file_txn_commit(txn);
     if (err != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
@@ -510,6 +538,11 @@ static esp_err_t files_delete_handler(httpd_req_t *req)
     struct stat st = {0};
     if (stat(full_path, &st) != 0) {
         return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Path not found");
+    }
+    /* A recursive directory delete must also conflict when any pinned file
+     * lives below the target. */
+    if (files_mutation_conflicts(full_path, true)) {
+        return files_send_pinned_conflict(req);
     }
 
     if (S_ISDIR(st.st_mode)) {

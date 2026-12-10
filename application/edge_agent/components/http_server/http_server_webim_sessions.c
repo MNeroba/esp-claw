@@ -13,12 +13,44 @@
 #include "claw_memory.h"
 #include "claw_event_router.h"
 #include "esp_log.h"
+#include "claw_utils_file_pin.h"
 #include "claw_web_image_path.h"
 #include "llm/media/claw_media_pipeline.h"
 
 #define SESSION_URI "/api/webim/sessions"
 #define WEBIM_MESSAGE_MAX 8192
 #define WEBIM_FILE_REFERENCE_PREFIX "\n/files"
+
+/* Pins acquired before queueing are owned by the queued request once posting
+ * succeeds; only the paths this handler actually acquired are released here. */
+static void webim_release_image_pins(const cJSON *resolved, size_t count)
+{
+    size_t released = 0;
+    cJSON *value;
+
+    if (!cJSON_IsArray(resolved)) return;
+    cJSON_ArrayForEach(value, resolved) {
+        if (released++ >= count) break;
+        const char *path = cJSON_GetStringValue(value);
+        if (path) claw_utils_file_pin_release(path);
+    }
+}
+
+static const char *webim_pin_error_detail(esp_err_t err)
+{
+    switch (err) {
+    case ESP_ERR_NOT_FOUND:
+        return "Attachment not found";
+    case ESP_ERR_INVALID_SIZE:
+        return "Image is empty or exceeds the image/aggregate size limit";
+    case ESP_ERR_INVALID_STATE:
+        return "Attachment changed while it was being queued; upload it again";
+    case ESP_ERR_NO_MEM:
+        return "Too many queued attachments; retry when the active send completes";
+    default:
+        return "Failed to read attachment";
+    }
+}
 
 esp_err_t http_server_webim_error(httpd_req_t *req, esp_err_t err)
 {
@@ -214,9 +246,8 @@ static esp_err_t webim_image_error(httpd_req_t *req, esp_err_t err, const char *
         code = detail && strncmp(detail, "Vision unavailable", 18) == 0
                ? "attachment_vision_unavailable" : "attachment_unsupported";
     }
-    else if (err == ESP_FAIL || err == ESP_ERR_INVALID_STATE) {
-        status = "500 Internal Server Error"; code = "attachment_failed";
-    }
+    else if (err == ESP_ERR_INVALID_STATE) { status = "409 Conflict"; code = "attachment_changed"; }
+    else if (err == ESP_FAIL) { status = "500 Internal Server Error"; code = "attachment_failed"; }
     else if (err == ESP_ERR_NO_MEM || err == ESP_ERR_TIMEOUT) { status = "503 Service Unavailable"; code = "attachment_busy"; }
     cJSON *json = cJSON_CreateObject();
     if (!json) return http_server_webim_error(req, ESP_ERR_NO_MEM);
@@ -244,6 +275,8 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
     claw_session_info_t *info = NULL;
     size_t text_len = 0;
     size_t combined_len = 0;
+    size_t pinned_paths = 0;
+    bool pins_owned = false;
     const size_t file_prefix_len = sizeof(WEBIM_FILE_REFERENCE_PREFIX) - 1;
     if (err == ESP_OK && (!id || strlen(id) != 32 || !message_id || !message_id[0] || strlen(message_id) > 64 || !text)) err = ESP_ERR_INVALID_ARG;
     if (err == ESP_OK) {
@@ -345,6 +378,22 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
                     }
                 }
             }
+            if (err == ESP_OK) {
+                cJSON *resolved_path;
+                cJSON_ArrayForEach(resolved_path, resolved) {
+                    err = claw_utils_file_pin_acquire(
+                            cJSON_GetStringValue(resolved_path), NULL);
+                    if (err != ESP_OK) break;
+                    pinned_paths++;
+                }
+                if (err == ESP_OK) {
+                    pins_owned = true;
+                } else {
+                    webim_release_image_pins(resolved, pinned_paths);
+                    pinned_paths = 0;
+                    image_error = strdup(webim_pin_error_detail(err));
+                }
+            }
             if (err == ESP_OK) err = claw_media_validate_web_images(resolved, image_limit, NULL, &image_error);
             if (err == ESP_OK) {
                 image_input_json = cJSON_PrintUnformatted(image_input);
@@ -372,6 +421,14 @@ esp_err_t http_server_webim_send_session(httpd_req_t *req)
         cJSON_AddStringToObject(result, "state", "queued");
         cJSON_AddStringToObject(result, "boot_id", ctx->boot_id);
         httpd_resp_set_status(req, "202 Accepted");
+    }
+    /* A successful post transfers pin ownership to the queued request. Any
+     * other exit releases only the pins this handler acquired. */
+    if (pins_owned && err != ESP_OK) {
+        webim_release_image_pins(
+                cJSON_GetObjectItemCaseSensitive(image_input, "paths"),
+                pinned_paths);
+        pinned_paths = 0;
     }
     cJSON_Delete(body); cJSON_Delete(image_input); free(image_input_json);
     free(combined); free(info);

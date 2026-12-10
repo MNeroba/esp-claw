@@ -106,6 +106,7 @@ static esp_err_t claw_core_free_runtime(claw_core_state_t *core)
         /* Drain without depending on a heap allocation during teardown. */
         claw_core_request_item_t item;
         while (xQueueReceive(core->request_queue, &item, 0) == pdTRUE) {
+            claw_core_release_image_pins(item.owned_image_input_json);
             claw_core_free_request_item(&item);
         }
         vQueueDelete(core->request_queue);

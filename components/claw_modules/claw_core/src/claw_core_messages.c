@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "claw_utils_file_pin.h"
 
 static const char *TAG = "claw_core";
 
@@ -44,6 +45,30 @@ void claw_core_free_request_item(claw_core_request_item_t *item)
     free(item->owned_target_chat_id);
     free(item->owned_image_input_json);
     memset(item, 0, sizeof(*item));
+}
+
+void claw_core_release_image_pins(const char *image_input_json)
+{
+    cJSON *path;
+    cJSON *root;
+
+    if (!image_input_json || !image_input_json[0]) {
+        return;
+    }
+    root = cJSON_Parse(image_input_json);
+    if (!root) {
+        /* Unknown metadata retains its pins: dropping an unknown reference
+         * could unpin bytes another accepted consumer still needs. */
+        return;
+    }
+    cJSON_ArrayForEach(path, cJSON_GetObjectItemCaseSensitive(root, "paths")) {
+        const char *value = cJSON_GetStringValue(path);
+
+        if (value && value[0]) {
+            claw_utils_file_pin_release(value);
+        }
+    }
+    cJSON_Delete(root);
 }
 
 static esp_err_t clone_request_item(const claw_core_request_t *request,

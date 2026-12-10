@@ -29,6 +29,7 @@ FUNCTIONS = (
     "claw_core_response_push",
     "remove_response_locked",
     "move_response_item",
+    "response_receive_for_impl",
     "claw_core_response_receive_for",
     "claw_core_response_free",
 )
@@ -60,6 +61,9 @@ def main() -> None:
         HERE / "include",
         CORE / "src",
         CORE / "include",
+        # Real public header for the transient attachment pins referenced by
+        # claw_core_messages.c; its esp_err.h resolves to the stub above.
+        ROOT / "components/claw_modules/claw_utils/include",
     ]
     common = [
         os.environ.get("CC", "cc"),

@@ -107,6 +107,114 @@ int mbedtls_sha256(const unsigned char *input, size_t ilen,
     return 0;
 }
 
+static void sha256_write_output(const uint32_t state[8], unsigned char output[32])
+{
+    for (int i = 0; i < 8; i++) {
+        output[i * 4] = (unsigned char)(state[i] >> 24);
+        output[i * 4 + 1] = (unsigned char)(state[i] >> 16);
+        output[i * 4 + 2] = (unsigned char)(state[i] >> 8);
+        output[i * 4 + 3] = (unsigned char)state[i];
+    }
+}
+
+void mbedtls_sha256_init(mbedtls_sha256_context *ctx)
+{
+    if (ctx) {
+        memset(ctx, 0, sizeof(*ctx));
+    }
+}
+
+void mbedtls_sha256_free(mbedtls_sha256_context *ctx)
+{
+    if (ctx) {
+        memset(ctx, 0, sizeof(*ctx));
+    }
+}
+
+int mbedtls_sha256_starts(mbedtls_sha256_context *ctx, int is224)
+{
+    static const uint32_t iv[8] = {
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    };
+
+    if (!ctx || is224) {
+        return MBEDTLS_ERR_SHA256_BAD_INPUT_DATA;
+    }
+    memcpy(ctx->state, iv, sizeof(iv));
+    ctx->total = 0;
+    ctx->buffered = 0;
+    return 0;
+}
+
+int mbedtls_sha256_update(mbedtls_sha256_context *ctx,
+                          const unsigned char *input, size_t size)
+{
+    const unsigned char *cursor = input;
+
+    if (!ctx || (!input && size)) {
+        return MBEDTLS_ERR_SHA256_BAD_INPUT_DATA;
+    }
+    if (size == 0) {
+        return 0;
+    }
+    ctx->total += size;
+    if (ctx->buffered) {
+        size_t take = sizeof(ctx->buffer) - ctx->buffered;
+
+        if (take > size) {
+            take = size;
+        }
+        memcpy(ctx->buffer + ctx->buffered, cursor, take);
+        ctx->buffered += take;
+        cursor += take;
+        size -= take;
+        if (ctx->buffered == sizeof(ctx->buffer)) {
+            sha256_block(ctx->state, ctx->buffer);
+            ctx->buffered = 0;
+        }
+    }
+    while (size >= sizeof(ctx->buffer)) {
+        sha256_block(ctx->state, cursor);
+        cursor += sizeof(ctx->buffer);
+        size -= sizeof(ctx->buffer);
+    }
+    if (size) {
+        memcpy(ctx->buffer, cursor, size);
+        ctx->buffered = size;
+    }
+    return 0;
+}
+
+int mbedtls_sha256_finish(mbedtls_sha256_context *ctx, unsigned char output[32])
+{
+    unsigned char padded[128];
+    size_t rest;
+    size_t pad_len;
+    uint64_t bits;
+
+    if (!ctx || !output) {
+        return MBEDTLS_ERR_SHA256_BAD_INPUT_DATA;
+    }
+    rest = ctx->buffered;
+    pad_len = rest < 56 ? 64 : 128;
+    bits = ctx->total * 8;
+    memset(padded, 0, sizeof(padded));
+    if (rest) {
+        memcpy(padded, ctx->buffer, rest);
+    }
+    padded[rest] = 0x80;
+    for (int i = 0; i < 8; i++) {
+        padded[pad_len - 1 - i] = (unsigned char)(bits >> (8 * i));
+    }
+    sha256_block(ctx->state, padded);
+    if (pad_len > 64) {
+        sha256_block(ctx->state, padded + 64);
+    }
+    sha256_write_output(ctx->state, output);
+    return 0;
+}
+
 static const char B64_ALPHABET[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 

@@ -49,6 +49,86 @@ It does not classify an attachment as temporary from its name or path, and
 returns no automatic deletion candidates. The report does not scan or change
 the live device. Durable ownership and cleanup remain deferred.
 
+## Transient attachment pins (STO-03 slice)
+
+An accepted Web Chat image is now protected while it is queued or active. The
+session send endpoint acquires a transient, in-RAM pin for every resolved
+`inbox/webim/` path before validating, queueing and caching the accepted
+receipt. A pin binds the absolute path to the file's size and SHA-256 at
+acceptance time; it is not a durable ownership record and it writes no DATA
+metadata.
+
+```
+accept -> pin(path, size, sha256) -> validate -> queue
+       -> media preparation re-reads and verifies the same bytes -> Base64
+       -> request terminal (success/error/cancel) -> release
+```
+
+Semantics:
+
+- **Bounded and volatile.** Up to 16 paths, each up to 255 characters, may be
+  pinned at once; a larger file than 1 MiB is refused before hashing. The
+  registry is 4.75 KiB (4864 bytes) of static RAM and starts no task. Pins do not
+  survive reboot, but neither does the in-RAM request queue.
+- **Shared references.** Acquiring the same path with identical bytes adds one
+  reference; acquiring it with different bytes returns a conflict instead of
+  adopting the replacement. Release is reference-counted.
+- **Read-time verification.** `claw_media_prepare_asset` verifies the exact
+  bytes it read before Base64-encoding them, so a writer cannot swap the file
+  between validation and consumption without an explicit conflict. Unpinned
+  local media (Lua Vision and Telegram readers) keeps its existing behavior.
+- **Mutation conflicts.** While a path is pinned:
+  - `POST /api/files/upload` returns `409 file_pinned` at request start and
+    again immediately before publishing;
+  - `DELETE /api/files` returns `409 file_pinned` for the file itself and for a
+    recursive directory that contains a pinned file;
+  - `cap_files` `write_file`/`delete_file`/`copy_file` (destination) and
+    `move_file` (source or destination) return an explicit error and leave the
+    bytes untouched.
+- **Ownership transfer.** A successful post transfers pin ownership to the
+  queued Agent Core request. That request releases the pins only at its
+  terminal boundary (worker completion, cancel, shutdown/destroy); a failed
+  enqueue keeps ownership with the HTTP handler, which releases immediately.
+  Unknown or corrupt request metadata retains the pins instead of guessing.
+- **Fail closed.** A full registry returns `503 busy_or_full`; a changed or
+  missing file returns an explicit `404`/`409` error. No path is silently
+  unpinned to make room.
+
+### Remaining gates (not covered by this slice)
+
+- **Lua storage.** `storage.write_file`, `storage.remove`, `storage.remove_tree`
+  and `storage.rename` do not consult the pin registry and can still replace or
+  remove a pinned path. They must be routed through the same mutation guard.
+- **Telegram attachments.** The Telegram download/journal/photo-cleanup path
+  does not pin its own files and does not consume Web Chat `image_input`. It is
+  unchanged; the existing narrow cleanup safeguard must be preserved when
+  ownership is extended to it.
+- **Direct writers.** Other libc/VFS writers, startup recovery, package
+  installation and diagnostic writers are not fenced. Only cooperating HTTP and
+  capability mutations are guarded.
+- **Race windows.** Pin acquisition is atomic with respect to the registry, not
+  with the filesystem. A writer that starts before a pin appears can still
+  publish; read-time verification then reports a conflict rather than silently
+  processing different bytes. Recursive-delete tree checks and the
+  upload-check/commit window are best-effort conflicts, not a global writer
+  lock.
+- **No durable manifest, no TTL, no cleanup.** The audit's durable
+  ownership/versioned manifest, boot reconciliation, explicit "save" promotion,
+  cleanup preview and TTL for positively owned temporary files are not
+  implemented. Files are retained; there is no deletion by name, age or
+  directory.
+- **Files API root deletion.** Deleting the DATA root itself is still accepted
+  when nothing is pinned. Managed-root exclusion belongs to the broader Files
+  API hardening, not this slice.
+
+Validation for this slice: `python3 tools/tests/attachment_pins/run_tests.py
+--sanitize` (pin acquire/release/limit, identity conflict, stopped-by-pin
+capability mutations, core release helper and host syntax checks of the
+modified HTTP/cap_files/agent-loop units) and the existing
+`components/claw_modules/claw_endpoint/test_host` media-pipeline suite. No
+ESP-IDF build, FATFS power-loss test or device run was performed; IDF is not
+installed in the host environment.
+
 ## Deliberately deferred
 
 Automatic 24-hour expiry for Web Chat uploads and failed Telegram photos, and

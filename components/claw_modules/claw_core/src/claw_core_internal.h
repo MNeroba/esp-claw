@@ -193,6 +193,11 @@ bool claw_core_llm_config_ready(claw_core_state_t *core,
                                 size_t message_size);
 
 void claw_core_free_request_item(claw_core_request_item_t *item);
+/* Drop the transient attachment pins a queued image request still owns.
+ * Called only for an item that reached the worker queue; a pre-enqueue failure
+ * leaves pin ownership with the ingress caller. A missing/corrupt image
+ * description retains its pins instead of guessing which paths to release. */
+void claw_core_release_image_pins(const char *image_input_json);
 esp_err_t claw_core_ingress_start_run(claw_core_state_t *core,
                                       const claw_core_request_t *request,
                                       uint32_t timeout_ms);

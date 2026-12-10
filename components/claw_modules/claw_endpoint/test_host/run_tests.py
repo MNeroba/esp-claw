@@ -23,6 +23,7 @@ def main():
         MODULES / "claw_endpoint/src/claw_endpoint.c",
         MODULES / "claw_endpoint/src/claw_endpoint_static.c",
         MODULES / "claw_utils/src/claw_utils_string.c",
+        MODULES / "claw_utils/src/claw_utils_file_pin.c",
         MODULES / "claw_http/src/claw_http.c",
         HERE / "host_crypto.c",
         HERE / "host_platform.c",

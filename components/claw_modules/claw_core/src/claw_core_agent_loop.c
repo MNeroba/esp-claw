@@ -242,6 +242,7 @@ void claw_core_agent_loop_task(void *arg)
             continue;
         }
         if (core->stop_requested) {
+            claw_core_release_image_pins(request.owned_image_input_json);
             claw_core_free_request_item(&request);
             break;
         }
@@ -910,6 +911,9 @@ finish_request:
         free(system_prompt);
         free(tools_json);
         claw_core_free_cached_contexts(request_start_contexts, request_start_context_count);
+        /* The request reached the worker queue, so it owns the attachment pins
+         * acquired by ingress; release them at the terminal boundary. */
+        claw_core_release_image_pins(request.owned_image_input_json);
         claw_core_free_request_item(&request);
     }
 

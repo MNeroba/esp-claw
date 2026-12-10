@@ -30,6 +30,7 @@ def main():
     source = CAP.read_text()
     roots = source[source.index("/* Sandbox roots"):source.index("static bool cap_files_text_contains_ci")]
     names = ("cap_files_utf8_is_valid", "cap_files_path_is_valid", "cap_files_path_is_writable",
+             "cap_files_path_is_pinned",
              "cap_files_resolve_path", "cap_files_ensure_dir", "cap_files_ensure_parent_dirs",
              "cap_files_copy_file_internal", "cap_files_write_file_execute",
              "cap_files_copy_file_execute", "cap_files_move_file_execute")
