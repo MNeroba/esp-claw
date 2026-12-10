@@ -1,9 +1,11 @@
-import { LoaderCircle, XCircle } from 'lucide-solid';
+import { LoaderCircle, RotateCcw, XCircle } from 'lucide-solid';
 import { createEffect, createSignal, on, onCleanup, Show, type Component } from 'solid-js';
 
 import {
   fetchAutomationExecution,
+  retryAutomationDelivery,
   runAutomationAction,
+  type AutomationDeliveryRetryResult,
   type AutomationExecution,
 } from '../../api/client';
 import { t, tf } from '../../i18n';
@@ -20,6 +22,7 @@ import { Banner } from '../ui/Banner';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { InfoCard, InfoGrid } from '../status/primitives';
+import { requestConfirm } from '../../state/confirm';
 import { pushToast } from '../../state/toast';
 import {
   DeliveryBadge,
@@ -36,6 +39,7 @@ type DetailProps = {
   seed: AutomationExecution | null;
   onClose: () => void;
   onCancelled?: () => void;
+  onDeliveryRetried?: () => void;
 };
 
 export const AutomationExecutionDetailModal: Component<DetailProps> = (props) => {
@@ -43,6 +47,7 @@ export const AutomationExecutionDetailModal: Component<DetailProps> = (props) =>
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [cancelling, setCancelling] = createSignal(false);
+  const [retrying, setRetrying] = createSignal(false);
   let requestSeq = 0;
 
   const load = async (quiet = false) => {
@@ -117,6 +122,58 @@ export const AutomationExecutionDetailModal: Component<DetailProps> = (props) =>
     return current ? isActiveExecution(current.state) : false;
   };
 
+  const canRetryDelivery = () => detail()?.delivery_retryable === true;
+
+  const deliveryRetryMessage = (result: AutomationDeliveryRetryResult): string => {
+    switch (result.outcome) {
+      case 'accepted':
+        return t('automationsDeliveryRetryAccepted') as string;
+      case 'expired':
+        return tf('automationsDeliveryRetryExpired', { reason: result.reason });
+      case 'unknown':
+        return tf('automationsDeliveryRetryUnknown', { reason: result.reason });
+      case 'refused':
+      default:
+        return tf('automationsDeliveryRetryRefused', { reason: result.reason });
+    }
+  };
+
+  const handleRetryDelivery = async () => {
+    const current = detail();
+    if (!current || !current.delivery_retryable) return;
+    const confirmed = await requestConfirm({
+      title: t('automationsDeliveryRetryConfirmTitle') as string,
+      message: tf('automationsDeliveryRetryConfirmMessage', {
+        name: current.automation_name || current.automation_id,
+      }),
+      confirmLabel: t('automationsDeliveryRetryConfirm') as string,
+      cancelLabel: t('automationsCancel') as string,
+      tone: 'default',
+    });
+    if (!confirmed) return;
+    setRetrying(true);
+    try {
+      const result = await retryAutomationDelivery(current.automation_id, current.id);
+      pushToast(
+        deliveryRetryMessage(result),
+        result.outcome === 'accepted' ? 'success' : result.outcome === 'expired' ? 'info' : 'error',
+        result.outcome === 'accepted' ? 3600 : 6000,
+      );
+      await load(true);
+      props.onDeliveryRetried?.();
+    } catch (err) {
+      pushToast(
+        tf('automationsDeliveryRetryRequestFailed', {
+          error: automationErrorText(err, t('automationsRequestFailed') as string),
+        }),
+        'error',
+        6000,
+      );
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   return (
     <Modal
       open={props.open}
@@ -130,6 +187,20 @@ export const AutomationExecutionDetailModal: Component<DetailProps> = (props) =>
       widthClass="w-full max-w-3xl max-h-[calc(100vh-2rem)]"
       actions={
         <>
+          <Show when={canRetryDelivery()}>
+            <Button
+              variant="secondary"
+              onClick={() => void handleRetryDelivery()}
+              disabled={retrying() || cancelling()}
+            >
+              <Show when={retrying()} fallback={<RotateCcw class="h-4 w-4" />}>
+                <LoaderCircle class="h-4 w-4 animate-spin" />
+              </Show>
+              {retrying()
+                ? t('automationsDeliveryRetrying')
+                : t('automationsDeliveryRetry')}
+            </Button>
+          </Show>
           <Show when={active()}>
             <Button variant="secondary" onClick={() => void handleCancel()} disabled={cancelling()}>
               <XCircle class={cancelling() ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
@@ -260,6 +331,12 @@ export const AutomationExecutionDetailModal: Component<DetailProps> = (props) =>
                       </Show>
                     }
                   />
+                  <Show when={(current().delivery_retries ?? 0) > 0}>
+                    <InfoCard
+                      label={t('automationsHistoryFieldDeliveryRetries') as string}
+                      value={String(current().delivery_retries)}
+                    />
+                  </Show>
                   <InfoCard
                     label={t('automationsHistoryFieldHash') as string}
                     value={current().hash || '—'}

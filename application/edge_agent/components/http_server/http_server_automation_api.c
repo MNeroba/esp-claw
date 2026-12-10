@@ -412,6 +412,69 @@ static esp_err_t automation_action_handler(httpd_req_t *req)
     return automation_send_json(req, response);
 }
 
+static esp_err_t automation_delivery_retry_handler(httpd_req_t *req)
+{
+    if (!http_server_auth_require(req)) {
+        return ESP_OK;
+    }
+    cJSON *root = NULL;
+
+    if (automation_read_body(req, &root) != ESP_OK) {
+        return automation_error(req, HTTPD_400_BAD_REQUEST, "Invalid JSON body");
+    }
+    const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(root, "id"));
+    const char *execution_id = cJSON_GetStringValue(
+                                   cJSON_GetObjectItem(root, "execution_id"));
+    bool confirmed = cJSON_IsTrue(cJSON_GetObjectItem(root, "confirm"));
+
+    if (!id || !id[0]) {
+        cJSON_Delete(root);
+        return automation_error(req, HTTPD_400_BAD_REQUEST, "id is required");
+    }
+    if (!confirmed) {
+        cJSON_Delete(root);
+        return automation_error(req, HTTPD_400_BAD_REQUEST, "confirm is required");
+    }
+    claw_automation_delivery_retry_result_t result;
+    esp_err_t err = claw_automation_retry_latest_delivery(id, execution_id, true,
+                                                          &result);
+
+    cJSON_Delete(root);
+    if (err != ESP_OK) {
+        return automation_error(req, err == ESP_ERR_INVALID_ARG ?
+                                HTTPD_400_BAD_REQUEST :
+                                HTTPD_500_INTERNAL_SERVER_ERROR,
+                                err == ESP_ERR_INVALID_ARG ? "Invalid automation id" :
+                                "Could not retry the delivery");
+    }
+    cJSON *response = cJSON_CreateObject();
+
+    if (!response) {
+        return automation_error(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+    }
+    bool accepted = result.outcome == CLAW_AUTOMATION_DELIVERY_RETRY_OUTCOME_ACCEPTED;
+
+    cJSON_AddBoolToObject(response, "ok", accepted);
+    cJSON_AddStringToObject(response, "outcome",
+                            claw_automation_delivery_retry_outcome_name(result.outcome));
+    cJSON_AddStringToObject(response, "reason",
+                            claw_automation_delivery_retry_reason_name(result.reason));
+    cJSON_AddStringToObject(response, "delivery",
+                            claw_automation_delivery_state_name(result.delivery));
+    cJSON_AddStringToObject(response, "execution_id", result.execution_id);
+    cJSON_AddNumberToObject(response, "retries_used", result.retries_used);
+    cJSON_AddNumberToObject(response, "retries_remaining", result.retries_remaining);
+    cJSON_AddBoolToObject(response, "journal_updated", result.journal_updated);
+    if (!accepted) {
+        /* The structured outcome is authoritative; this text is for logs and
+         * older clients that only render `error`. */
+        cJSON_AddStringToObject(response, "error",
+                                claw_automation_delivery_retry_reason_name(
+                                    result.reason));
+    }
+    return automation_send_json(req, response);
+}
+
 static esp_err_t automation_history_handler(httpd_req_t *req)
 {
     if (!http_server_auth_require(req)) {
@@ -825,6 +888,8 @@ esp_err_t http_server_register_automation_routes(httpd_handle_t server)
           .handler = automation_history_handler },
         { .uri = "/api/automations/execution", .method = HTTP_GET,
           .handler = automation_execution_handler },
+        { .uri = "/api/automations/delivery-retry", .method = HTTP_POST,
+          .handler = automation_delivery_retry_handler },
         { .uri = "/api/automations/preview", .method = HTTP_POST,
           .handler = automation_preview_handler },
         { .uri = "/api/automations/drafts", .method = HTTP_GET,

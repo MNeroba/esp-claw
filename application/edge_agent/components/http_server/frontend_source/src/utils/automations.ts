@@ -446,12 +446,17 @@ export function isActiveExecution(state: AutomationExecutionState): boolean {
  *  a delivery warning, never a failed execution. */
 export function isDeliveryWarning(state: AutomationExecutionState, delivery: string): boolean {
   if (state !== 'success' && state !== 'no_changes') return false;
-  return delivery === 'failed' || delivery === 'unavailable';
+  return delivery === 'failed' || delivery === 'not_sent' ||
+    delivery === 'unknown' || delivery === 'unavailable';
 }
 
 /** Delivery machine state stored in execution history. */
 export function deliveryStateLabel(value: string): string {
   switch (value) {
+    case 'pending':
+      return word('automationsDeliveryPending');
+    case 'sending':
+      return word('automationsDeliverySending');
     case 'delivered':
       return word('automationsDeliveryDelivered');
     case 'stored':
@@ -460,6 +465,10 @@ export function deliveryStateLabel(value: string): string {
       return word('automationsDeliverySkipped');
     case 'failed':
       return word('automationsDeliveryFailed');
+    case 'not_sent':
+      return word('automationsDeliveryNotSent');
+    case 'unknown':
+      return word('automationsDeliveryUnknown');
     case 'unavailable':
       return word('automationsDeliveryUnavailable');
     default:

@@ -1562,8 +1562,12 @@ export type AutomationExecutionState =
 
 /** Delivery machine state of a finished run. */
 export type AutomationDeliveryState =
+  | 'pending'
+  | 'sending'
   | 'delivered'
   | 'failed'
+  | 'not_sent'
+  | 'unknown'
   | 'stored'
   | 'skipped'
   | 'unavailable';
@@ -1626,6 +1630,12 @@ export type AutomationLastExecution = {
   id: string;
   state: AutomationExecutionState;
   delivery: AutomationDeliveryState | '' | (string & {});
+  /** Explicit provenance: false proves that no send started. */
+  delivery_attempted?: boolean;
+  /** Confirmed user retries already spent (0 or 1). */
+  delivery_retries?: number;
+  /** True only when the device would accept one explicit delivery retry. */
+  delivery_retryable?: boolean;
   started_ms: number;
   finished_ms: number;
   duration_ms: number;
@@ -1722,6 +1732,12 @@ export type AutomationExecution = {
   notified: boolean;
   /** Delivery state; empty on history records written by older firmware. */
   delivery: AutomationDeliveryState | '' | (string & {});
+  /** False proves no send started; absent on legacy records. */
+  delivery_attempted?: boolean;
+  /** Confirmed user retries already spent (0 or 1). */
+  delivery_retries?: number;
+  /** True only when the device would accept one explicit delivery retry. */
+  delivery_retryable?: boolean;
   summary: string;
   error: string;
   hash: string;
@@ -2171,6 +2187,43 @@ export function fetchAutomationExecution(id: string) {
     `/api/automations/execution?id=${encodeURIComponent(id)}`,
     undefined,
     'Could not load execution',
+  );
+}
+
+/** Explicit, confirmed retry of the latest terminal execution's notification. */
+export type AutomationDeliveryRetryOutcome = 'accepted' | 'refused' | 'expired' | 'unknown';
+
+export type AutomationDeliveryRetryResult = {
+  /** Accepted by the transport and durably recorded as delivered. */
+  ok: boolean;
+  outcome: AutomationDeliveryRetryOutcome;
+  /** Fine-grained device reason, e.g. "attempt_limit" or "superseded". */
+  reason: string;
+  delivery: AutomationDeliveryState | '' | (string & {});
+  execution_id: string;
+  retries_used: number;
+  retries_remaining: number;
+  /** The terminal outcome reached durable storage. */
+  journal_updated: boolean;
+  error?: string;
+};
+
+/** Reuse the stored result text/channel; the Agent is not run again. At most
+ *  one confirmed retry per terminal execution is accepted by the device. */
+export function retryAutomationDelivery(
+  id: string,
+  executionId: string,
+  signal?: AbortSignal,
+) {
+  return request<AutomationDeliveryRetryResult>(
+    '/api/automations/delivery-retry',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, execution_id: executionId, confirm: true }),
+      signal: signal ?? AbortSignal.timeout(60_000),
+    },
+    'Could not request a delivery retry',
   );
 }
 

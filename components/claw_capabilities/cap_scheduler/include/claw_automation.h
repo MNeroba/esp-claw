@@ -14,6 +14,7 @@
 
 #include "cJSON.h"
 #include "claw_automation_delivery.h"
+#include "claw_automation_delivery_retry.h"
 #include "claw_automation_retry.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
@@ -163,6 +164,14 @@ typedef struct {
     /* AUTO-05 journal state: pending/sending/delivered/not_sent/failed/
      * unknown/skipped/stored. See claw_automation_delivery.h. */
     char delivery[16];
+    /* Stored notification metadata for the explicit bounded user retry. The
+     * text is the exact prepared message, never regenerated from a newer
+     * definition; the channel/chat identify the original destination. */
+    char delivery_text[CLAW_AUTOMATION_DELIVERY_RETRY_TEXT_MAX];
+    char delivery_channel[CLAW_AUTOMATION_DELIVERY_RETRY_CHANNEL_MAX];
+    char delivery_chat_id[CLAW_AUTOMATION_CHAT_LEN];
+    /** Confirmed user retries already spent on this execution (0 or 1). */
+    uint8_t delivery_retries;
     char summary[512];
     char error[192];
     char hash[17];
@@ -234,6 +243,28 @@ esp_err_t claw_automation_resume(const char *id);
 /** Queue an immediate execution; returns its execution id without waiting. */
 esp_err_t claw_automation_run_now(const char *id, char *out_exec_id, size_t out_size);
 esp_err_t claw_automation_cancel(const char *exec_id);
+
+/**
+ * Explicit, confirmed retry of the latest terminal execution's notification.
+ *
+ * The stored result text, channel and destination are reused; the Agent is
+ * never re-run and the execution record is never replayed or advanced. At most
+ * one user retry is allowed per terminal execution. Only delivery states
+ * `not_sent` (pre-send provenance) and `failed` (definitively rejected) are
+ * eligible; `unknown`, `sending`, `delivered`, `stored`, `skipped` and
+ * `pending` are refused. The new `sending` provenance is persisted before the
+ * transport call, and a missing/ambiguous outcome is never retried again.
+ * Only the authenticated Web administrator endpoint calls this function; it is
+ * deliberately not registered as a capability, so no Agent/Lua path exists.
+ *
+ * @param expected_exec_id optional execution the user saw; a mismatch reports
+ *        `expired/superseded` instead of retrying a newer record.
+ */
+esp_err_t claw_automation_retry_latest_delivery(
+    const char *automation_id,
+    const char *expected_exec_id,
+    bool confirmed,
+    claw_automation_delivery_retry_result_t *out_result);
 
 esp_err_t claw_automation_history_json(const char *automation_id,
                                        size_t offset,

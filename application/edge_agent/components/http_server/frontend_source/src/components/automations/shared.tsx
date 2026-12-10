@@ -96,14 +96,19 @@ export function executionStateTone(state: AutomationExecutionState): AutomationT
 }
 
 /** Delivery is a separate axis from execution state and never marks a run as
- *  failed. `failed`/`unavailable` deliberately use the warning tone. */
+ *  failed. Terminal misses and in-flight sends deliberately use the warning
+ *  tone. */
 export function deliveryStateTone(state: string): AutomationTone {
   switch (state) {
     case 'delivered':
       return 'good';
     case 'stored':
       return 'neutral';
+    case 'pending':
+    case 'sending':
     case 'failed':
+    case 'not_sent':
+    case 'unknown':
     case 'unavailable':
       return 'warn';
     case 'skipped':

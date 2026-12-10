@@ -102,3 +102,36 @@ Covered policy:
   notifications keep the previous baseline;
 - persisted state names round-trip, and legacy `unavailable` parses as
   `not_sent`.
+
+## AUTO-05 explicit user delivery retry
+
+```bash
+python3 run_automation_delivery_retry_tests.py
+```
+
+The runner compiles the production pure units
+`src/claw_automation_delivery_retry.c` and `src/claw_automation_delivery.c`
+with the table-driven host test; storage and transport are scripted adapters.
+No ESP-IDF, FreeRTOS, cJSON, Agent Core or real DATA directory is required.
+AddressSanitizer, UndefinedBehaviorSanitizer and warnings-as-errors are enabled.
+
+Covered contract:
+
+- only an authenticated admin/owner request with explicit confirmation can
+  start a retry;
+- only a terminal execution with delivery `not_sent` plus explicit pre-send
+  provenance or `failed` plus explicit attempted provenance is eligible;
+  `unknown`, `sending`, `delivered`, `stored`, `skipped`, `pending` and legacy
+  records without an explicit provenance field are refused;
+- the new `sending` provenance is written before the transport call; a failed
+  provenance write never calls the transport;
+- one confirmed retry per terminal execution; a duplicate request is `expired`
+  as `attempt_limit`, and a newer terminal execution is `expired` as
+  `superseded`;
+- missing execution, missing stored text/channel/destination, unavailable
+  transport and an inconsistent `notified` marker are refused before send;
+- accepted/rejected/ambiguous/unattempted transport outcomes settle as
+  `delivered`/`failed`/`unknown`/`not_sent` and are reported as
+  accepted/refused/unknown (expired is only for no-send denials);
+- the retry reuses the loaded stored record; no Agent/execution callback exists
+  in the adapter surface and the execution state/result is not advanced.

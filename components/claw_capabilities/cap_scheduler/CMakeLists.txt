@@ -6,6 +6,8 @@ set(srcs
     "src/claw_automation_acceptance.c"
     "src/claw_automation_cap.c"
     "src/claw_automation_delivery.c"
+    "src/claw_automation_delivery_retry.c"
+    "src/claw_automation_delivery_retry_io.c"
     "src/claw_automation_draft.c"
     "src/claw_automation_link.c"
     "src/claw_automation_retry.c"

@@ -172,6 +172,37 @@ Missed notifications stay visible in the execution record through
 provenance). Cancelled and skipped executions keep their existing notification
 policy, and Web delivery still records `stored` without a transport call.
 
+### Explicit user delivery retry
+
+The manager never retries delivery automatically. A bootstrap reconciliation or
+a user may see `not_sent`/`failed`, but only one *confirmed* user retry is
+allowed for the latest terminal execution:
+
+* eligible only for `not_sent` with explicit pre-send provenance
+  (`delivery_attempted=false`) or `failed` with explicit attempted provenance
+  (`delivery_attempted=true`); `unknown`, `sending`, `delivered`, `stored`,
+  `skipped`, `pending` and legacy records without an explicit provenance field
+  are refused;
+* the execution journal stores the exact prepared notification text plus the
+  original channel/destination in `delivery_text`, `delivery_channel` and
+  `delivery_chat_id`; the retry reuses those bytes and never rebuilds them from
+  a newer definition;
+* before the transport call the adapter persists `delivery=sending`,
+  `delivery_attempted=true` and increments `delivery_retries`; a failed write
+  means no send. `delivery_retries` is bounded to one, so duplicate requests
+  are `expired/attempt_limit`. A retry whose transport reports `unattempted`
+  (a local rejection) settles `not_sent` but still consumes the one retry, so
+  it cannot loop;
+* the transport outcome settles as `delivered`/`failed`/`unknown`/`not_sent`
+  and is reported as `accepted`/`refused`/`unknown` (an `expired` outcome means
+  no send was attempted because the record was superseded or the budget was
+  used);
+* the Agent is never re-run and the execution state/result is never replayed or
+  advanced; the comparison baseline is untouched, so a later `on_change` run
+  may notify the same change again (duplicate is preferred to suppression);
+* historical records without stored text/channel metadata are not retried
+  (fail closed) even if their delivery state looks eligible.
+
 ## Security
 
 Autonomous Agent runs are authorized by the shared deny-by-default capability
@@ -264,6 +295,7 @@ are registered in `http_server_automation_api.c`.
 | `POST /api/automations/action` | `enable`, `disable`, `pause`, `resume`, `run`, `cancel` |
 | `GET /api/automations/history?id&offset&limit` | execution page, newest first |
 | `GET /api/automations/execution?id=` | one execution with result |
+| `POST /api/automations/delivery-retry` | `{id, execution_id?, confirm:true}`; one confirmed retry of the latest terminal execution's stored notification |
 | `POST /api/automations/preview` | next five run times for a definition (or `id`) |
 | `GET /api/automations/summary` | counters, next run, queue depth, storage |
 | `GET /api/automations/settings` | scheduler state, TZ, time validity, limits, retention |
@@ -271,6 +303,15 @@ are registered in `http_server_automation_api.c`.
 
 Requests are limited to 24 KiB; Run Now returns the execution id without waiting
 for the LLM; conflicting updates use the stored revision.
+
+`POST /api/automations/delivery-retry` requires `confirm:true` (the shared Web UI
+confirmation dialog) and reports a structured outcome even when the retry is
+denied: `{ok, outcome, reason, delivery, execution_id, retries_used,
+retries_remaining, journal_updated}`. `outcome` is `accepted`, `refused`,
+`expired` or `unknown`; the mandatory `execution_id` binding from the UI turns a
+superseded record into `expired/superseded` instead of retrying a newer run.
+The endpoint is authenticated by `http_server_auth_require`; there is no
+capability/Agent path to this operation.
 
 ## Web UI
 
@@ -474,7 +515,7 @@ Device (ESP32-S3 N16R8, `ota_1`), previous build; not a current release sign-off
 
 * Per-request output caps, per-task exclusive tool lists and bounded transient retry mechanisms exist; complete/partial outcome, uncertain replay and full Lua delegated-context authorization coverage are not yet release-validated on device (CORE-02/05, AUTO-03). The deny-by-default autonomous policy, fail-closed definition validation and non-overridable Lua caller provenance are implemented and host-tested. AUTO-06 draft preview and exact-draft confirmation are implemented and host-validated; device validation remains pending.
 * `misfire: run_once` recovery exists but is experimental; the historical catch-up device test did not succeed (AUTO-01/02).
-* Durable occurrence acceptance and definition/scheduler reconciliation remain open (AUTO-01/02). The capability-update lifetime (AUTO-04) and explicit delivery journal (AUTO-05) have scoped implementations but still need their acceptance regressions; the delivery journal is not proof of real transport acceptance.
+* Durable occurrence acceptance and definition/scheduler reconciliation remain open (AUTO-01/02). The capability-update lifetime (AUTO-04) and explicit delivery journal plus one confirmed user retry (AUTO-05) have scoped implementations and host regressions, but real Telegram transport acceptance, device HTTP/WS behaviour and the historical-history metadata migration remain unverified. Records written before `delivery_text`/`delivery_channel` were stored cannot be retried; this fails closed.
 * Actual current full build, runtime regression and board validation remain pending. See the audit and TODO rather than treating historical tests as current guarantees.
 * History list is capped by the 512 KiB budget; execution detail keeps a 2 KiB
   result.

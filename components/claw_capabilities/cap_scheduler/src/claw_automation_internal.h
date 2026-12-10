@@ -36,6 +36,10 @@ extern claw_automation_runtime_t s_automation;
 
 const char *claw_automation_root(void);
 
+/* Manager mutex accessors for the explicit delivery-retry adapter. */
+void claw_automation_manager_lock(void);
+void claw_automation_manager_unlock(void);
+
 /* ---- storage ---------------------------------------------------------- */
 esp_err_t claw_automation_store_init(const char *root_dir);
 esp_err_t claw_automation_store_load_def(const char *id,
@@ -69,6 +73,31 @@ esp_err_t claw_automation_store_history_json(const char *automation_id,
                                              size_t limit,
                                              char **out_json);
 esp_err_t claw_automation_store_execution_json(const char *exec_id, char **out_json);
+/**
+ * Raw JSON of the latest *terminal* execution for one automation, newest
+ * first. Queued/running records are skipped. Used by the explicit delivery
+ * retry adapter; no state is modified.
+ */
+esp_err_t claw_automation_store_latest_terminal_execution_json(
+    const char *automation_id,
+    char **out_json);
+/** Replace one execution journal file with @p root (atomic journaled write). */
+esp_err_t claw_automation_store_update_execution_json(const char *automation_id,
+                                                      const char *exec_id,
+                                                      cJSON *root);
+/**
+ * Persist the terminal outcome of one user delivery retry and refresh the
+ * compact `last_execution` snapshot when it still points at this execution.
+ * Only delivery fields are changed; execution state/result are preserved.
+ */
+esp_err_t claw_automation_store_settle_delivery_retry(
+    const char *automation_id,
+    const char *exec_id,
+    claw_automation_delivery_state_t state,
+    bool attempted,
+    uint32_t retries);
+/** True when a persisted execution JSON is eligible for one user retry. */
+bool claw_automation_execution_json_retryable(cJSON *root);
 esp_err_t claw_automation_store_summary_json(char **out_json);
 esp_err_t claw_automation_store_prune(void);
 esp_err_t claw_automation_store_prune_limit(size_t total_limit);

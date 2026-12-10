@@ -174,6 +174,19 @@ static void automation_unlock(void)
     }
 }
 
+/* Narrow internal accessors for the explicit delivery-retry adapter. The
+ * adapter must serialize journal reads/writes with execution publication
+ * without exposing the manager lock in a public header. */
+void claw_automation_manager_lock(void)
+{
+    automation_lock();
+}
+
+void claw_automation_manager_unlock(void)
+{
+    automation_unlock();
+}
+
 static bool automation_storage_available(void);
 static void automation_handle_misfire(void);
 static void automation_reconcile_transactions(void);
@@ -556,6 +569,19 @@ static claw_automation_delivery_source_t delivery_source_for(
     }
 }
 
+static const char *delivery_channel_name(claw_automation_delivery_channel_t channel)
+{
+    switch (channel) {
+    case CLAW_AUTOMATION_DELIVERY_WEB:
+        return "web";
+    case CLAW_AUTOMATION_DELIVERY_NONE:
+        return "none";
+    case CLAW_AUTOMATION_DELIVERY_TELEGRAM:
+    default:
+        return "telegram";
+    }
+}
+
 static bool delivery_transport_available(void)
 {
     return s_automation.delivery_ex_fn || s_automation.delivery_fn;
@@ -613,20 +639,30 @@ static bool persist_delivery_result(const claw_automation_def_t *def,
                                     bool notify,
                                     claw_automation_delivery_state_t *out_state)
 {
+    claw_automation_delivery_source_t source = delivery_source_for(def);
     claw_automation_delivery_plan_t plan = claw_automation_delivery_plan(
-        notify, delivery_source_for(def), delivery_transport_available());
+        notify, source, delivery_transport_available());
     char *message = NULL;
     esp_err_t save_err;
 
-    if (plan == CLAW_AUTOMATION_DELIVERY_PLAN_SEND) {
+    /* Persist the exact prepared notification and its original destination
+     * with the result, even when the transport is currently unavailable. The
+     * explicit user retry later reuses these stored bytes and never rebuilds
+     * the text from a newer definition. */
+    if (notify && source == CLAW_AUTOMATION_DELIVERY_SOURCE_EXTERNAL) {
         message = calloc(1, AUTOMATION_DELIVERY_MESSAGE_MAX);
-
-        if (!message) {
-            plan = CLAW_AUTOMATION_DELIVERY_PLAN_NOT_SENT;
-        } else {
+        if (message) {
             snprintf(message, AUTOMATION_DELIVERY_MESSAGE_MAX, "[%s]\n%s",
                      def->name, exec->summary[0] ? exec->summary : "");
+            strlcpy(exec->delivery_text, message, sizeof(exec->delivery_text));
+            strlcpy(exec->delivery_channel, delivery_channel_name(def->channel),
+                    sizeof(exec->delivery_channel));
+            strlcpy(exec->delivery_chat_id, def->chat_id,
+                    sizeof(exec->delivery_chat_id));
         }
+    }
+    if (plan == CLAW_AUTOMATION_DELIVERY_PLAN_SEND && !message) {
+        plan = CLAW_AUTOMATION_DELIVERY_PLAN_NOT_SENT;
     }
     set_delivery_state(exec,
                        claw_automation_delivery_initial_state(plan), false);

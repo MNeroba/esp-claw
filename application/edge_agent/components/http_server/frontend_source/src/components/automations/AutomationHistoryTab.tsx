@@ -517,6 +517,7 @@ export const AutomationHistoryTab: Component<HistoryTabProps> = (props) => {
         seed={detail().seed}
         onClose={closeDetail}
         onCancelled={() => void loadHistory(true, true)}
+        onDeliveryRetried={() => void loadHistory(true, true)}
       />
     </div>
   );
