@@ -42,6 +42,9 @@ typedef struct {
     claw_memory_llm_config_t llm;
     bool enable_async_extract_stage_note;
     uint32_t recent_messages;
+    uint32_t context_target_tokens;
+    uint32_t summary_budget;
+    bool auto_compaction;
 } claw_memory_config_t;
 
 typedef struct {

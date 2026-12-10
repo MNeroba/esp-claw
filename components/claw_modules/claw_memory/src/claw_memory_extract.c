@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "claw_memory_internal.h"
+#include "llm/claw_llm_reservation.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -39,6 +40,7 @@ static esp_err_t claw_memory_llm_chat_with_runtime(claw_llm_runtime_t *runtime,
                                                    const char *session_id,
                                                    const char *system_prompt,
                                                    const char *user_text,
+                                                   volatile bool *abort_flag,
                                                    char **out_text,
                                                    char **out_error_message)
 {
@@ -71,9 +73,17 @@ static esp_err_t claw_memory_llm_chat_with_runtime(claw_llm_runtime_t *runtime,
         return ESP_ERR_NO_MEM;
     }
 
-    cJSON_AddStringToObject(user_msg, "role", "user");
-    cJSON_AddStringToObject(user_msg, "content", user_text);
-    cJSON_AddItemToArray(messages, user_msg);
+    if (!cJSON_AddStringToObject(user_msg, "role", "user") ||
+        !cJSON_AddStringToObject(user_msg, "content", user_text) ||
+        !cJSON_AddItemToArray(messages, user_msg)) {
+        cJSON_Delete(user_msg);
+        cJSON_Delete(messages);
+        return ESP_ERR_NO_MEM;
+    }
+    if ((abort_flag && *abort_flag) || claw_llm_heavy_acquire(0) != ESP_OK) {
+        cJSON_Delete(messages);
+        return ESP_ERR_TIMEOUT;
+    }
 
     err = claw_llm_runtime_chat(runtime,
                                 &(claw_llm_chat_request_t) {
@@ -82,13 +92,19 @@ static esp_err_t claw_memory_llm_chat_with_runtime(claw_llm_runtime_t *runtime,
                                     .tools_json = NULL,
                                     .session_id = session_id,
                                     .max_output_tokens = 512,
+                                    .abort_flag = abort_flag,
                                 },
                                 &response,
                                 out_error_message);
+    claw_llm_heavy_release();
     cJSON_Delete(messages);
     if (err != ESP_OK) {
         claw_llm_response_free(&response);
         return err;
+    }
+    if (response.incomplete || response.cancelled || (abort_flag && *abort_flag) || !response.text) {
+        claw_llm_response_free(&response);
+        return ESP_ERR_INVALID_RESPONSE;
     }
     if (response.tool_call_count > 0) {
         claw_llm_response_free(&response);
@@ -611,6 +627,7 @@ static esp_err_t claw_memory_store_extracted_candidate(cJSON *candidate,
 esp_err_t claw_memory_auto_extract_prepare_with_runtime(claw_llm_runtime_t *runtime,
                                                         const char *session_id,
                                                         const char *user_text,
+                                                        volatile bool *abort_flag,
                                                         claw_memory_message_intent_t *out_message_intent,
                                                         char **out_llm_text)
 {
@@ -678,6 +695,7 @@ esp_err_t claw_memory_auto_extract_prepare_with_runtime(claw_llm_runtime_t *runt
                                           extraction_session,
                                           system_prompt,
                                           prompt,
+                                          abort_flag,
                                           &llm_text,
                                           &error_message) != ESP_OK) {
         ESP_LOGW(TAG,

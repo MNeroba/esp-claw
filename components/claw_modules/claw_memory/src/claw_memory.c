@@ -329,6 +329,12 @@ esp_err_t claw_memory_init(const claw_memory_config_t *config)
     s_memory.backend_format = claw_memory_backend_format_from_type(config->llm.backend_type);
     s_memory.next_memory_seq = claw_memory_now_sec() % 10000U;
     s_memory.recent_messages = config->recent_messages ? config->recent_messages : 12;
+    if (s_memory.recent_messages > 48) s_memory.recent_messages = 48;
+    s_memory.context_target_tokens = config->context_target_tokens <= 131072U ?
+                                     config->context_target_tokens : 16384U;
+    s_memory.summary_budget = config->summary_budget >= 128 && config->summary_budget <= 1024 ?
+                              config->summary_budget : 512U;
+    s_memory.auto_compaction = config->auto_compaction;
 
     if (claw_memory_join_path(s_memory.markdown_path,
                               sizeof(s_memory.markdown_path),

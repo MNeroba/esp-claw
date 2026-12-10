@@ -729,6 +729,8 @@ static esp_err_t init_memory(const app_claw_config_t *config, const app_claw_sto
             .image_remote_url_only = app_claw_bool_is_true(config->llm_image_remote_url_only),
         },
         .recent_messages = (uint32_t)strtoul(config->recent_messages, NULL, 10),
+        .summary_budget = (uint32_t)strtoul(config->summary_budget, NULL, 10),
+        .auto_compaction = app_claw_bool_is_true(config->auto_compaction),
 #if CONFIG_APP_CLAW_MEMORY_MODE_FULL
         .enable_async_extract_stage_note = config->memory_mode[0] == '\0' ||
                                            (strcmp(config->memory_mode, "off") != 0 &&
@@ -737,6 +739,9 @@ static esp_err_t init_memory(const app_claw_config_t *config, const app_claw_sto
         .enable_async_extract_stage_note = false,
 #endif
     };
+    if (!claw_context_budget_parse(config->context_target_tokens, &memory_config.context_target_tokens)) {
+        memory_config.context_target_tokens = CLAW_CONTEXT_TARGET_DEFAULT;
+    }
     esp_err_t err = claw_memory_init(&memory_config);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to init claw_memory: %s", esp_err_to_name(err));

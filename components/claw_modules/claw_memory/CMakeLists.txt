@@ -7,6 +7,7 @@ idf_component_register(
         "src/claw_memory_pinned.c"
         "src/claw_memory_profile.c"
         "src/claw_memory_session.c"
+        "src/claw_history_checkpoint.c"
         "src/claw_memory_storage.c"
         "src/claw_memory_utils.c"
     INCLUDE_DIRS
@@ -14,4 +15,5 @@ idf_component_register(
     REQUIRES
         claw_cap
         claw_core
+        mbedtls
 )

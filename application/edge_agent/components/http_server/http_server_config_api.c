@@ -444,6 +444,25 @@ static esp_err_t config_post_handler(httpd_req_t *req)
             free(config);
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid or unsupported MCP policy");
         }
+        if (item && strcmp(field->name, "summary_budget") == 0) {
+            const char *value = cJSON_GetStringValue(item);
+            unsigned number = 0;
+            if (value && value[0] && strlen(value) <= 4) {
+                for (const char *p = value; *p; ++p) {
+                    if (*p < '0' || *p > '9') { number = 0; break; }
+                    number = number * 10U + (unsigned)(*p - '0');
+                }
+            }
+            if (number < 128 || number > 1024) {
+                cJSON_Delete(root); free(config);
+                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Summary budget must be 128-1024");
+            }
+        }
+        if (item && strcmp(field->name, "auto_compaction") == 0 &&
+                (!cJSON_IsString(item) || !is_boolean_string(item->valuestring))) {
+            cJSON_Delete(root); free(config);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid auto compaction setting");
+        }
         if (item && strcmp(field->name, "context_target_tokens") == 0) {
             uint32_t target;
             if (!cJSON_IsString(item) || !claw_context_budget_parse(item->valuestring, &target)) {

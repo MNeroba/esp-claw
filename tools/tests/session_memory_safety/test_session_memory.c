@@ -24,6 +24,7 @@ typedef struct { int unused; } claw_core_request_t;
 static struct {
     bool initialized;
     bool history_lock;
+    uint32_t context_target_tokens;
     char session_root_dir[192];
     size_t max_message_chars;
     claw_memory_backend_format_t backend_format;

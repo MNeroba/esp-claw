@@ -24,6 +24,7 @@ type MemoryPath = (typeof FILES)[keyof typeof FILES];
 const paths = Object.values(FILES);
 const recentMessageOptions = ['6', '12', '20'];
 const contextBudgetOptions = ['0', '4096', '8192', '16384', '32768', '65536', '131072'];
+const summaryBudgetOptions = ['128', '256', '512', '768', '1024'];
 
 type MemoryFile = {
   loaded: boolean;
@@ -41,6 +42,8 @@ type MemoryForm = {
   memory_mode: string;
   recent_messages: string;
   context_target_tokens: string;
+  auto_compaction: string;
+  summary_budget: string;
   session_retention_days: string;
 };
 
@@ -53,6 +56,8 @@ export const MemoryPage: Component = () => {
       memory_mode: config.memory_mode || 'smart',
       recent_messages: config.recent_messages || '12',
       context_target_tokens: config.context_target_tokens || '16384',
+      auto_compaction: config.auto_compaction === 'false' ? 'false' : 'true',
+      summary_budget: config.summary_budget || '1024',
       session_retention_days: config.session_retention_days || '0',
     }),
     fromForm: (form) => ({ ...form }),
@@ -240,6 +245,28 @@ export const MemoryPage: Component = () => {
               <For each={contextBudgetOptions}>
                 {(n) => <option value={n}>{n === '0' ? t('memoryContextBudgetOff') : n}</option>}
               </For>
+            </SelectInput>
+          </div>
+          <div class="grid gap-3 max-w-xl pt-3">
+            <SelectInput
+              label={t('memoryAutoCompaction')}
+              hint={t('memoryAutoCompactionHint')}
+              value={tab.form.auto_compaction}
+              onChange={(event) => tab.setForm('auto_compaction', event.currentTarget.value)}
+            >
+              <option value="true">{t('memoryAutoCompactionOn')}</option>
+              <option value="false">{t('memoryAutoCompactionOff')}</option>
+            </SelectInput>
+            <SelectInput
+              label={t('memorySummaryBudget')}
+              hint={t('memorySummaryBudgetHint')}
+              value={tab.form.summary_budget}
+              onChange={(event) => tab.setForm('summary_budget', event.currentTarget.value)}
+            >
+              <Show when={!summaryBudgetOptions.includes(tab.form.summary_budget)}>
+                <option value={tab.form.summary_budget}>{tab.form.summary_budget}</option>
+              </Show>
+              <For each={summaryBudgetOptions}>{(n) => <option value={n}>{n}</option>}</For>
             </SelectInput>
           </div>
         </StaticConfigBlock>

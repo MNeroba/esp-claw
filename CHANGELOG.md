@@ -2,6 +2,18 @@
 
 ## 2026-12-10
 
+### Incremental session summaries
+
+* Add bounded, semantic incremental summaries through the existing Smart memory
+  worker and model, with verified raw-history coverage and alternating SHA-256
+  checkpoint slots. Ignore unverified legacy markers; preserve raw history.
+* Adapt history windows to the configured context target, preserve whole turns,
+  request auxiliary cancellation on interactive ingress and expose summary
+  settings in both UI languages. Extra provider usage is possible.
+* Isolated checkpoint host tests passed (ASan/UBSan, OpenSSL hash adapter).
+  Full worker/firmware/frontend and device checks remain pending; embedded gzip
+  unchanged. See docs/development/session-summary.md.
+
 ### Estimated context budget
 
 * Enforce the existing context target in the production chat path under the LLM

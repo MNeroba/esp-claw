@@ -43,9 +43,12 @@ esp_err_t claw_core_append_user_message(cJSON *messages, const char *text)
         return ESP_ERR_NO_MEM;
     }
 
-    cJSON_AddStringToObject(user_msg, "role", "user");
-    cJSON_AddStringToObject(user_msg, "content", text);
-    cJSON_AddItemToArray(messages, user_msg);
+    if (!cJSON_AddStringToObject(user_msg, "role", "user") ||
+        !cJSON_AddStringToObject(user_msg, "content", text) ||
+        !cJSON_AddItemToArray(messages, user_msg)) {
+        cJSON_Delete(user_msg);
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }
 
@@ -92,7 +95,10 @@ static esp_err_t append_message_array(cJSON *messages, const cJSON *items)
         if (!dup) {
             return ESP_ERR_NO_MEM;
         }
-        cJSON_AddItemToArray(messages, dup);
+        if (!cJSON_AddItemToArray(messages, dup)) {
+            cJSON_Delete(dup);
+            return ESP_ERR_NO_MEM;
+        }
     }
 
     return ESP_OK;
@@ -581,9 +587,9 @@ esp_err_t claw_core_build_iteration_context(claw_core_state_t *core,
         goto cleanup;
     }
 
-    /* Ensure the image-bearing message immediately precedes runtime messages.
-     * Persisted history can truncate the current user's text. */
-    if (request->view.image_input_json && !inject_active_user) {
+    /* Persisted history can truncate the active user text, even without
+     * an attachment. Always preserve the full request before runtime tools. */
+    if (!inject_active_user) {
         cJSON *last = cJSON_GetArrayItem(messages, cJSON_GetArraySize(messages) - 1);
         const char *role = cJSON_GetStringValue(cJSON_GetObjectItem(last, "role"));
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(last, "content"));

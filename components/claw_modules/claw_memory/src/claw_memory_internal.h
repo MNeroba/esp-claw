@@ -18,7 +18,7 @@
 
 #define CLAW_MEMORY_DEFAULT_MAX_MESSAGE_CHARS    4096
 #define CLAW_MEMORY_DEFAULT_MAX_TOOL_ITERATIONS  10
-#define CLAW_MEMORY_COMPACT_SUMMARY_MAX 900
+#define CLAW_MEMORY_COMPACT_SUMMARY_MAX 2049
 #define CLAW_MEMORY_MAX_PATH                     192
 #define CLAW_MEMORY_MAX_SUMMARIES                3
 #define CLAW_MEMORY_MAX_LABEL_CHARS              8
@@ -62,6 +62,9 @@ typedef struct {
     uint32_t write_changes_since_compact;
     uint32_t next_memory_seq;
     uint32_t recent_messages;
+    uint32_t context_target_tokens;
+    uint32_t summary_budget;
+    bool auto_compaction;
     /* Bumped whenever stored items change, so context providers can cache. */
     uint32_t items_generation;
     uint32_t write_revision;
@@ -127,6 +130,7 @@ esp_err_t claw_memory_join_path(char *dst, size_t dst_size, const char *dir, con
 esp_err_t claw_memory_auto_extract_prepare_with_runtime(claw_llm_runtime_t *runtime,
                                                         const char *session_id,
                                                         const char *user_text,
+                                                        volatile bool *abort_flag,
                                                         claw_memory_message_intent_t *out_message_intent,
                                                         char **out_llm_text);
 esp_err_t claw_memory_auto_extract_apply_result(const char *llm_text,
