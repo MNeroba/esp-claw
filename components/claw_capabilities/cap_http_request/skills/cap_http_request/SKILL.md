@@ -36,7 +36,7 @@ Use this skill when the task needs a direct HTTP or HTTPS request to a known end
   "body": "",
   "timeout_ms": 15000,
   "max_body_bytes": 16384,
-  "save_path": "/spiffs/download.bin",
+  "save_path": "<DATA_ROOT>/download.bin",
   "max_file_bytes": 1048576
 }
 ```
@@ -44,9 +44,10 @@ Use this skill when the task needs a direct HTTP or HTTPS request to a known end
 - `url` is required and must start with `http://` or `https://`.
 - `method` defaults to `GET`.
 - `body` is only valid for methods that accept a request body.
-- `save_path` is optional. When present, the response body is streamed directly to this file and is not returned in memory.
+- `save_path` is optional. Resolve `<DATA_ROOT>` in these examples to the actual authorized writable DATA root and use an existing parent directory. The response is staged and published only after the complete body and file checks succeed. GET requires final HTTP 200; other body-bearing methods accept complete 2xx except 206. HEAD does not accept `save_path`.
 - `max_body_bytes` applies only when returning the response body as text.
-- `max_file_bytes` is optional and applies only when `save_path` is present.
+- `max_file_bytes` is optional and applies only when `save_path` is present; exceeding the limit fails without publishing a partial file.
+- On a failed file save, do not delete the destination or automatically retry an uncertain publication. Inspect retained transaction files and verify the destination first.
 - Redirects are allowed only when the redirect target also matches the allowlist.
 
 ## Output shape
@@ -62,7 +63,8 @@ Use this skill when the task needs a direct HTTP or HTTPS request to a known end
   - `Error: host '...' is not in allowlist`
   - `Error: method must be GET/POST/PUT/PATCH/DELETE/HEAD`
   - `Error: save_path must be a non-empty string`
-  - `Error: failed to open save_path`
+  - `Error: cannot stage save_path; check destination and recovery files`
+  - `Error: failed to finalize save_path; check destination and recovery files before retrying`
   - `Error: http request failed (...)`
 
 ## Examples
@@ -87,7 +89,7 @@ Use this skill when the task needs a direct HTTP or HTTPS request to a known end
 ```json
 {
   "url": "https://example.com/file.bin",
-  "save_path": "/spiffs/file.bin",
+  "save_path": "<DATA_ROOT>/file.bin",
   "max_file_bytes": 10485760
 }
 ```

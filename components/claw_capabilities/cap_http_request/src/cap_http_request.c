@@ -14,6 +14,7 @@
 
 #include "cJSON.h"
 #include "claw_cap.h"
+#include "claw_utils_file.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -32,10 +33,12 @@ typedef struct {
     size_t len;
     size_t cap;
     size_t max_len;
-    FILE *file;
+    claw_utils_file_txn_t file_txn;
     size_t file_bytes;
     size_t max_file_bytes;
     bool file_write_failed;
+    bool save_requires_200;
+    bool redirect_failed;
     bool truncated;
     bool check_redirect_allowlist;
     char redirect_location[CAP_HTTP_REQUEST_REDIRECT_URL_MAX];
@@ -52,6 +55,14 @@ static bool cap_http_request_extract_redirect_host(const char *location,
                                                    esp_http_client_handle_t client,
                                                    char *host, size_t host_size);
 static bool cap_http_request_host_allowed(const char *host);
+
+/* Saving a GET result is a full download, not a range or error response.
+ * Other body-bearing methods may return a complete successful 2xx body. */
+static bool cap_http_request_save_status_allowed(const cap_http_request_buf_t *buf, int status)
+{
+    return buf->save_requires_200 ? status == 200 :
+           (status >= 200 && status < 300 && status != 206);
+}
 
 static esp_err_t cap_http_request_event_handler(esp_http_client_event_t *event)
 {
@@ -82,11 +93,14 @@ static esp_err_t cap_http_request_event_handler(esp_http_client_event_t *event)
                             host, sizeof(host)) ||
                     !cap_http_request_host_allowed(host)) {
                 ESP_LOGW(TAG, "Redirect to '%s' blocked by allowlist", buf->redirect_location);
+                buf->redirect_failed = true;
                 return ESP_FAIL;
             }
             ESP_LOGI(TAG, "Redirect to host '%s' allowed by allowlist", host);
             buf->redirect_location[0] = '\0';
-            return esp_http_client_set_redirection(event->client);
+            esp_err_t err = esp_http_client_set_redirection(event->client);
+            if (err != ESP_OK) buf->redirect_failed = true;
+            return err;
         }
         break;
 
@@ -96,24 +110,23 @@ static esp_err_t cap_http_request_event_handler(esp_http_client_event_t *event)
         }
         append_len = (size_t)event->data_len;
 
-        if (buf->file) {
-            size_t write_len = append_len;
-
-            if (buf->max_file_bytes > 0) {
-                if (buf->file_bytes >= buf->max_file_bytes) {
-                    buf->truncated = true;
-                    break;
-                }
-                if (write_len > buf->max_file_bytes - buf->file_bytes) {
-                    write_len = buf->max_file_bytes - buf->file_bytes;
-                    buf->truncated = true;
-                }
+        if (buf->file_txn) {
+            /* The SDK may dispatch bodies from redirects/auth challenges, and
+             * may ignore this callback's return code. Keep failures sticky. */
+            if (buf->file_write_failed || buf->truncated || buf->redirect_failed) return ESP_FAIL;
+            if (!cap_http_request_save_status_allowed(buf, esp_http_client_get_status_code(event->client))) {
+                break;
             }
-            if (write_len > 0 && fwrite(event->data, 1, write_len, buf->file) != write_len) {
+            if (append_len > SIZE_MAX - buf->file_bytes ||
+                    (buf->max_file_bytes && append_len > buf->max_file_bytes - buf->file_bytes)) {
+                buf->truncated = true;
+                return ESP_ERR_INVALID_SIZE;
+            }
+            if (claw_utils_file_txn_write(buf->file_txn, event->data, append_len) != ESP_OK) {
                 buf->file_write_failed = true;
                 return ESP_FAIL;
             }
-            buf->file_bytes += write_len;
+            buf->file_bytes += append_len;
             break;
         }
 
@@ -405,8 +418,6 @@ static esp_err_t cap_http_request_execute(const char *input_json,
     int max_body_bytes = CAP_HTTP_REQUEST_MAX_BODY_DEFAULT;
     int max_file_bytes = 0;
     const char *save_path = NULL;
-    char *save_path_copy = NULL;
-    char *tmp_save_path = NULL;
     char host[128] = {0};
 
     (void)ctx;
@@ -495,18 +506,15 @@ static esp_err_t cap_http_request_execute(const char *input_json,
             return ESP_ERR_INVALID_ARG;
         }
         save_path = save_path_item->valuestring;
-        save_path_copy = strdup(save_path);
-        if (!save_path_copy) {
+        if (method == HTTP_METHOD_HEAD) {
             cJSON_Delete(input);
-            snprintf(output, output_size, "Error: out of memory");
-            return ESP_ERR_NO_MEM;
+            snprintf(output, output_size, "Error: HEAD does not accept save_path");
+            return ESP_ERR_INVALID_ARG;
         }
     }
     if (max_file_item) {
         if (!save_path) {
             cJSON_Delete(input);
-            free(tmp_save_path);
-            free(save_path_copy);
             snprintf(output, output_size, "Error: max_file_bytes requires save_path");
             return ESP_ERR_INVALID_ARG;
         }
@@ -514,8 +522,6 @@ static esp_err_t cap_http_request_execute(const char *input_json,
                 max_file_item->valueint <= 0 ||
                 max_file_item->valueint > CAP_HTTP_REQUEST_MAX_FILE_LIMIT) {
             cJSON_Delete(input);
-            free(tmp_save_path);
-            free(save_path_copy);
             snprintf(output,
                      output_size,
                      "Error: max_file_bytes must be an integer in [1, %d]",
@@ -526,15 +532,11 @@ static esp_err_t cap_http_request_execute(const char *input_json,
     }
     if (body_item && !cJSON_IsString(body_item)) {
         cJSON_Delete(input);
-        free(tmp_save_path);
-        free(save_path_copy);
         snprintf(output, output_size, "Error: body must be a string");
         return ESP_ERR_INVALID_ARG;
     }
     if (headers_item && !cJSON_IsObject(headers_item)) {
         cJSON_Delete(input);
-        free(tmp_save_path);
-        free(save_path_copy);
         snprintf(output, output_size, "Error: headers must be an object");
         return ESP_ERR_INVALID_ARG;
     }
@@ -543,33 +545,19 @@ static esp_err_t cap_http_request_execute(const char *input_json,
             body_item->valuestring &&
             body_item->valuestring[0]) {
         cJSON_Delete(input);
-        free(tmp_save_path);
-        free(save_path_copy);
         snprintf(output, output_size, "Error: GET/HEAD does not accept body");
         return ESP_ERR_INVALID_ARG;
     }
 
-    if (save_path_copy) {
-        size_t tmp_path_len = strlen(save_path_copy) + sizeof(".tmp");
-
-        tmp_save_path = malloc(tmp_path_len);
-        if (!tmp_save_path) {
+    if (save_path) {
+        err = claw_utils_file_txn_begin(save_path, &buf.file_txn);
+        if (err != ESP_OK) {
             cJSON_Delete(input);
-            free(save_path_copy);
-            snprintf(output, output_size, "Error: out of memory");
-            return ESP_ERR_NO_MEM;
-        }
-        snprintf(tmp_save_path, tmp_path_len, "%s.tmp", save_path_copy);
-
-        buf.file = fopen(tmp_save_path, "wb");
-        if (!buf.file) {
-            cJSON_Delete(input);
-            free(tmp_save_path);
-            free(save_path_copy);
-            snprintf(output, output_size, "Error: failed to open save_path");
-            return ESP_FAIL;
+            snprintf(output, output_size, "Error: cannot stage save_path; check destination and recovery files");
+            return err;
         }
         buf.max_file_bytes = (size_t)max_file_bytes;
+        buf.save_requires_200 = method == HTTP_METHOD_GET;
     } else {
         buf.cap = ((size_t)max_body_bytes + 1 < 4096) ? (size_t)max_body_bytes + 1 : 4096;
         buf.data = calloc(1, buf.cap);
@@ -592,90 +580,84 @@ static esp_err_t cap_http_request_execute(const char *input_json,
 
     client = esp_http_client_init(&config);
     if (!client) {
-        cJSON_Delete(input);
-        if (buf.file) {
-            fclose(buf.file);
-        }
-        if (tmp_save_path) {
-            remove(tmp_save_path);
-        }
+        claw_utils_file_txn_abort(buf.file_txn);
         free(buf.data);
-        free(tmp_save_path);
-        free(save_path_copy);
+        cJSON_Delete(input);
         snprintf(output, output_size, "Error: failed to init HTTP client");
         return ESP_FAIL;
     }
 
-    esp_http_client_set_method(client, method);
-    if (headers_item) {
+    err = esp_http_client_set_method(client, method);
+    if (err == ESP_OK && headers_item) {
         cJSON *header = NULL;
 
         cJSON_ArrayForEach(header, headers_item) {
             if (header->string && cJSON_IsString(header) && header->valuestring) {
-                esp_http_client_set_header(client, header->string, header->valuestring);
+                err = esp_http_client_set_header(client, header->string, header->valuestring);
+                if (err != ESP_OK) break;
             }
         }
     }
-    if (body_item && body_item->valuestring) {
-        esp_http_client_set_post_field(client, body_item->valuestring, strlen(body_item->valuestring));
+    if (err == ESP_OK && body_item && body_item->valuestring) {
+        err = esp_http_client_set_post_field(client, body_item->valuestring, strlen(body_item->valuestring));
     }
 
-    err = esp_http_client_perform(client);
-    status = esp_http_client_get_status_code(client);
-    esp_http_client_cleanup(client);
-    cJSON_Delete(input);
-    if (buf.file && fclose(buf.file) != 0 && err == ESP_OK) {
-        buf.file_write_failed = true;
-        err = ESP_FAIL;
+    const char *failure = "http request failed";
+    if (err == ESP_OK) {
+        err = esp_http_client_perform(client);
+        status = esp_http_client_get_status_code(client);
     }
-    buf.file = NULL;
+    if (buf.file_txn) {
+        if (buf.file_write_failed) {
+            err = ESP_FAIL;
+            failure = "failed to write response file";
+        } else if (buf.truncated) {
+            err = ESP_ERR_INVALID_SIZE;
+            failure = "response file exceeds size limit";
+        } else if (buf.redirect_failed) {
+            err = ESP_FAIL;
+            failure = "redirect rejected";
+        } else if (err == ESP_OK) {
+            int64_t length = esp_http_client_get_content_length(client);
+            if (!cap_http_request_save_status_allowed(&buf, status)) {
+                err = ESP_FAIL;
+                failure = "HTTP status not eligible for save_path";
+            } else if (!esp_http_client_is_complete_data_received(client) ||
+                       (!esp_http_client_is_chunked_response(client) &&
+                        (length < 0 || (uint64_t)length != (uint64_t)buf.file_bytes))) {
+                err = ESP_FAIL;
+                failure = "incomplete response file";
+            }
+        }
+    }
+    esp_err_t cleanup_err = esp_http_client_cleanup(client);
+    if (err == ESP_OK && cleanup_err != ESP_OK) err = cleanup_err;
 
     if (err != ESP_OK) {
-        if (tmp_save_path) {
-            remove(tmp_save_path);
-        }
+        claw_utils_file_txn_abort(buf.file_txn);
         free(buf.data);
-        snprintf(output,
-                 output_size,
-                 "Error: %s (%s)",
-                 buf.file_write_failed ? "failed to write response file" : "http request failed",
-                 esp_err_to_name(err));
-        free(tmp_save_path);
-        free(save_path_copy);
+        snprintf(output, output_size, "Error: %s (%s; HTTP %d)",
+                 failure, esp_err_to_name(err), status);
+        cJSON_Delete(input);
         return err;
     }
 
-    if (save_path_copy) {
-        if (rename(tmp_save_path, save_path_copy) != 0) {
-            remove(save_path_copy);
-            if (rename(tmp_save_path, save_path_copy) != 0) {
-                remove(tmp_save_path);
-                free(buf.data);
-                free(tmp_save_path);
-                free(save_path_copy);
-                snprintf(output, output_size, "Error: failed to finalize save_path");
-                return ESP_FAIL;
-            }
+    if (save_path) {
+        err = claw_utils_file_txn_commit(buf.file_txn);
+        if (err != ESP_OK) {
+            snprintf(output, output_size,
+                     "Error: failed to finalize save_path; check destination and recovery files before retrying");
+        } else {
+            snprintf(output, output_size,
+                     "HTTP %d\nSaved response body to %s (%zu bytes)", status, save_path, buf.file_bytes);
         }
-        snprintf(output,
-                 output_size,
-                 "HTTP %d%s\nSaved response body to %s (%zu bytes)",
-                 status,
-                 buf.truncated ? " (file truncated)" : "",
-                 save_path_copy,
-                 buf.file_bytes);
     } else {
-        snprintf(output,
-                 output_size,
-                 "HTTP %d%s\n%s",
-                 status,
-                 buf.truncated ? " (body truncated)" : "",
-                 buf.data ? buf.data : "");
+        snprintf(output, output_size, "HTTP %d%s\n%s",
+                 status, buf.truncated ? " (body truncated)" : "", buf.data ? buf.data : "");
     }
     free(buf.data);
-    free(tmp_save_path);
-    free(save_path_copy);
-    return ESP_OK;
+    cJSON_Delete(input);
+    return err;
 }
 
 static const claw_cap_descriptor_t s_http_request_descriptors[] = {

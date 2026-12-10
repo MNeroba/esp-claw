@@ -6,5 +6,6 @@ idf_component_register(
     REQUIRES
         cap_lua
         claw_core
+        claw_utils
         nvs_flash
 )

@@ -15,7 +15,7 @@ Skill: <LinkToSource relativePath="components/claw_capabilities/cap_http_request
 `cap_http_request` exposes a generic `http_request` tool to the LLM, allowing the Agent to call external HTTP/HTTPS APIs directly. To prevent the LLM from accessing arbitrary network resources, every request must pass the **domain allowlist** check.
 
 <Aside type="caution">
-  If `http_allowlist` is not configured, all HTTP requests are rejected. The allowlist is set through the NVS config key `http_allowlist`, using a comma-separated list of domains.
+  If `search_http_allowlist` is empty, all HTTP requests are rejected. Configure the comma-separated domain allowlist in the device settings.
 </Aside>
 
 ## Tool description
@@ -32,23 +32,29 @@ Skill: <LinkToSource relativePath="components/claw_capabilities/cap_http_request
 | `method` | string | | HTTP method, default `GET`. Options: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` |
 | `headers` | object | | Custom request headers as key-value pairs |
 | `body` | string | | Request body |
-| `save_path` | string | | Save the response body to the specified file path, useful for large downloads |
+| `save_path` | string | | Stage and publish a complete eligible response body; resolve the destination under the configured writable DATA root |
 | `timeout_ms` | integer | | Timeout (1-120000ms), default 15000ms |
 | `max_body_bytes` | integer | | In-memory response body buffer limit (1-65535), default 16384 |
-| `max_file_bytes` | integer | | File write limit in `save_path` mode (1-2147483647) |
+| `max_file_bytes` | integer | | File write limit in `save_path` mode (1-2147483647); exceeding it fails the file save |
 
 ### Return value
 
-Returns a JSON object containing:
-- `status`: HTTP status code
-- `body`: response body text when `save_path` is not specified
-- `saved_path` / `saved_bytes`: saved file path and byte count when `save_path` is specified
-- `truncated`: whether the response was truncated
-- `error`: error message when the request fails
+The tool returns plain text. Without `save_path`, the first line is `HTTP <status>`, optionally with `(body truncated)`, followed by the response body. An HTTP error status can still be returned in text mode; the caller must inspect the status.
+
+With `save_path`, success is reported only after file publication:
+
+```text
+HTTP 200
+Saved response body to <path> (<bytes> bytes)
+```
+
+GET downloads require a complete final HTTP 200. Other body-bearing methods accept complete final 2xx responses except 206. HEAD with `save_path` is rejected. Redirection and authentication challenge bodies are not included in the file. Transport, file-size limit, incomplete-response, or filesystem errors fail the operation rather than publishing a truncated/error response as a file.
+
+The destination's parent directory must exist. Keep the existing file until the staged response has passed the publication checks. If an outcome is uncertain, inspect the target and retained transaction directory (target path plus `.claw-txn`) before retrying. Do not remove the destination on a failed capability result. This staged writer is not a verified FATFS power-loss guarantee or a general filesystem sandbox.
 
 ## Allowlist mechanism
 
-The allowlist is stored in the NVS config key `http_allowlist` as comma-separated domains:
+The `search_http_allowlist` setting is a comma-separated list of domains (persisted by application configuration):
 
 ```
 api.openai.com,httpbin.org,example.com
@@ -56,7 +62,7 @@ api.openai.com,httpbin.org,example.com
 
 Validation rules:
 - Extract the hostname from the request URL and match each allowlisted domain case-insensitively
-- Support subdomain matching: allowlisting `example.com` permits `api.example.com`
+- Bare `example.com` matches that host; `*.example.com` or `.example.com` also matches subdomains
 - HTTP redirect targets must also pass the allowlist check
 - Maximum allowlist length is 320 characters
 

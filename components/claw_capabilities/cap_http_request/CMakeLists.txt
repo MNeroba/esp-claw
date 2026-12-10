@@ -5,6 +5,7 @@ idf_component_register(
         "include"
     REQUIRES
         claw_cap
+        claw_utils
         esp_http_client
         http_reuse
 )

@@ -17,6 +17,7 @@
 #include "lauxlib.h"
 #include "cap_lua.h"
 #include "claw_paths.h"
+#include "claw_utils_file.h"
 #include "nvs.h"
 
 #define LUA_STORAGE_NVS_NAMESPACE "lua_apps"
@@ -188,22 +189,17 @@ static int lua_module_storage_mkdir(lua_State *L)
 
 static int lua_module_storage_write_file(lua_State *L)
 {
-    const char *path = luaL_checkstring(L, 1);
+    size_t path_len = 0;
+    const char *path = luaL_checklstring(L, 1, &path_len);
+    luaL_argcheck(L, strlen(path) == path_len, 1, "path contains a NUL byte");
     size_t content_len = 0;
     const char *content = luaL_checklstring(L, 2, &content_len);
-    FILE *file = NULL;
-
-    file = fopen(path, "w");
-    if (!file) {
-        return luaL_error(L, "cannot open file for writing: %s", path);
+    esp_err_t err = claw_utils_file_write_atomic(path, content, content_len);
+    if (err != ESP_OK) {
+        return luaL_error(L, "write not confirmed for %s (%s); check destination and recovery files before retrying",
+                          path, esp_err_to_name(err));
     }
 
-    if (fwrite(content, 1, content_len, file) != content_len) {
-        fclose(file);
-        return luaL_error(L, "short write to %s", path);
-    }
-
-    fclose(file);
     lua_pushboolean(L, 1);
     return 1;
 }
