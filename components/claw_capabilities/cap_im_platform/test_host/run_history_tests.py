@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -69,8 +70,7 @@ def main():
                HERE.parent / "src/cap_im_tg_history.c",
                HERE.parent / "src/cap_im_tg_kb.c",
                HERE.parent / "src/cap_im_tg_i18n.c",
-               MODULES / "claw_utils/src/claw_utils_string.c",
-               args.cjson_dir / "cJSON.c"]
+               MODULES / "claw_utils/src/claw_utils_string.c"]
     with tempfile.TemporaryDirectory(prefix="claw-tg-history-") as temporary:
         build = Path(temporary)
         registry = (HERE.parent / "src/cap_im_tg_registry.c").read_text()
@@ -87,7 +87,13 @@ def main():
                    "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
                    "-include", str(SHIMS / "host_compat.h")]
         command += ["-I" + str(path) for path in [build, *includes]]
-        command += [str(path) for path in sources] + ["-lm", "-o", str(binary)]
+        # Suppress the Apple SDK's sprintf(3) deprecation only for the vendored
+        # cJSON source; test and production code stay warnings-as-errors.
+        cjson_object = build / "cJSON.o"
+        cjson_flags = command + (["-Wno-deprecated-declarations"] if sys.platform == "darwin" else [])
+        subprocess.run(cjson_flags + ["-c", str(args.cjson_dir / "cJSON.c"),
+                                      "-o", str(cjson_object)], check=True)
+        command += [str(path) for path in sources] + [str(cjson_object), "-lm", "-o", str(binary)]
         subprocess.run(command, check=True)
         subprocess.run([str(binary)], check=True)
 

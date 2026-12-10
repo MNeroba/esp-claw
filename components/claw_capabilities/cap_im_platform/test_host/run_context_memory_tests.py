@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -55,9 +56,16 @@ def main():
                    "-Werror", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
                    "-include", str(SHIMS / "host_compat.h"), "-I" + str(build)]
         command += ["-I" + str(path) for path in includes]
+        # Apple SDK headers deprecate sprintf(3); keep that third-party notice
+        # out of the project's -Werror without masking warnings in test or
+        # production sources.
+        cjson_object = build / "cJSON.o"
+        cjson_flags = command + (["-Wno-deprecated-declarations"] if sys.platform == "darwin" else [])
+        subprocess.run(cjson_flags + ["-c", str(args.cjson_dir / "cJSON.c"),
+                                      "-o", str(cjson_object)], check=True)
         command += [str(HERE / "test_context_memory.c"),
                     str(HERE.parent / "src/cap_im_tg_i18n.c"),
-                    str(args.cjson_dir / "cJSON.c"), "-lm", "-o", str(binary)]
+                    str(cjson_object), "-lm", "-o", str(binary)]
         subprocess.run(command, check=True)
         subprocess.run([str(binary)], check=True)
 

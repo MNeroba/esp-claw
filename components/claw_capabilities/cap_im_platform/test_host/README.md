@@ -173,3 +173,10 @@ the runner itself retains normal sanitizer defaults.
 All six runners use ASan/UBSan and warnings as errors. They exercise deterministic
 host scenarios, not real FreeRTOS scheduling, Telegram delivery, Wi-Fi or hardware
 heap/stack measurements.
+
+The cJSON-using runners compile the vendored `cJSON.c` as a separate object. On
+macOS only that object is compiled with `-Wno-deprecated-declarations`, because
+the SDK headers deprecate `sprintf(3)`; the Telegram production code and test
+sources remain under `-Werror`. The context/help export test constructs its
+multi-message fixture through a named constant rather than adjacent string
+literals inside the page array initializer.

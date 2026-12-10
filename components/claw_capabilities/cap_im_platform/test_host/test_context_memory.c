@@ -287,13 +287,15 @@ static char *long_page(size_t text_bytes, bool unicode)
 
 static void test_export(void)
 {
+    static const char mixed_page[] =
+        "{\"messages\":[{\"role\":\"user\",\"text\":\"Рига — 09.12.2026 🙂\\n**проверка**\"},"
+        "{\"role\":\"tool\",\"text\":\"A\\nB\"},{\"text\":\"No role\"},{\"role\":7,\"text\":\"Last\"}]}";
     static const char *const pages[] = {
         "{}", "{\"messages\":null}", "{\"messages\":{}}", "{\"messages\":[]}",
         "{\"messages\":[{},null,{\"text\":null},{\"text\":3}]}",
         "{\"messages\":[{\"role\":\"user\",\"text\":\"\"}]}",
         "{\"messages\":[{\"role\":\"user\",\"text\":\"Hi\"},{\"role\":\"assistant\",\"text\":\"Hello\"}]}",
-        "{\"messages\":[{\"role\":\"user\",\"text\":\"Рига — 09.12.2026 🙂\\n**проверка**\"},"
-        "{\"role\":\"tool\",\"text\":\"A\\nB\"},{\"text\":\"No role\"},{\"role\":7,\"text\":\"Last\"}]}",
+        mixed_page,
     };
     for (int lang = CAP_IM_TG_LANG_EN; lang <= CAP_IM_TG_LANG_RU; lang++) {
         for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {

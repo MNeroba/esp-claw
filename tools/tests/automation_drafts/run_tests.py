@@ -59,14 +59,21 @@ def main():
         parser.error("--cjson-dir must contain cJSON.c and cJSON.h (or use --upload-only)")
     flags = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-Wall",
              "-Wextra", "-Werror", "-fno-omit-frame-pointer"]
-    if sys.platform == "darwin":
-        flags.append("-Wno-deprecated-declarations")
     if args.sanitize:
         flags.append("-fsanitize=address,undefined")
         if sys.platform != "darwin":
             flags.append("-no-pie")
     with tempfile.TemporaryDirectory(prefix="claw-automation-drafts-") as directory:
         temp = Path(directory)
+        cjson_object = None
+        if not args.upload_only:
+            # Apple SDK headers deprecate sprintf(3). Suppress that third-party
+            # notice only while compiling the vendored cJSON translation unit
+            # so project and test sources remain warnings-as-errors.
+            cjson_object = temp / "cJSON.o"
+            cjson_flags = flags + (["-Wno-deprecated-declarations"] if sys.platform == "darwin" else [])
+            subprocess.run(cjson_flags + ["-I" + str(cjson), "-c", str(cjson / "cJSON.c"),
+                                          "-o", str(cjson_object)], check=True)
         (temp / "freertos").mkdir()
         (temp / "freertos/FreeRTOS.h").write_text(
             "#pragma once\ntypedef unsigned int UBaseType_t;\ntypedef int BaseType_t;\n")
@@ -79,7 +86,9 @@ def main():
         (temp / "esp_log.h").write_text("#pragma once\n#include <stdio.h>\n"
             "#define ESP_LOGW(tag, ...) do { (void)(tag); if (0) fprintf(stderr, __VA_ARGS__); } while (0)\n"
             "#define ESP_LOGE ESP_LOGW\n")
-        fragments = {"upload.inc": (FILES, ["files_upload_handler"])}
+        fragments = {"upload.inc": (FILES, ["files_mutation_conflicts",
+                                            "files_send_pinned_conflict",
+                                            "files_upload_handler"])}
         if not args.upload_only:
             fragments.update({
                 "cap.inc": (SCHED / "claw_automation_cap.c",
@@ -106,23 +115,42 @@ def main():
         for file, (source, names) in fragments.items():
             (temp / file).write_text(definitions(source, names))
         tests = []
-        if not args.skip_upload:
-            tests.append(("test_upload", [str(UTILS / "src/claw_utils_file.c")],
-                          ["-I" + str(UTILS / "include")],
-                          ["-Wl,--wrap=" + name for name in ("calloc", "fwrite", "fflush", "fsync", "fclose", "rename", "unlink", "stat", "open", "fdopen")]))
         if not args.upload_only:
             tests = [
                 ("test_preview", [], ["-I" + str(SCHED_INCLUDE), "-I" + str(cjson)], []),
-                ("test_drafts", [str(cjson / "cJSON.c")], ["-I" + str(cjson)], []),
-                ("test_confirm", [str(cjson / "cJSON.c")], ["-I" + str(cjson)], []),
+                ("test_drafts", [str(cjson_object)], ["-I" + str(cjson)], []),
+                ("test_confirm", [str(cjson_object)], ["-I" + str(cjson)], []),
                 ("test_store_delete", [], [], []),
-            ] + tests
+            ]
         for test, sources, includes, linker in tests:
             executable = temp / test
             subprocess.run(flags + ["-I" + str(temp)] + includes +
                            [str(HERE / (test + ".c"))] + sources + linker +
                            ["-lm", "-o", str(executable)], check=True)
             subprocess.run([str(executable)], check=True)
+
+        if not args.skip_upload:
+            upload_sources = [HERE / "test_upload.c", UTILS / "src/claw_utils_file.c"]
+            upload_flags = flags + ["-I" + str(temp), "-I" + str(UTILS / "include")]
+            if sys.platform == "darwin":
+                # This subtest interposes libc calls with GNU ld --wrap, which
+                # Apple ld does not implement. Compile every translation unit
+                # instead so extraction drift still fails the harness, then
+                # report the runtime skip explicitly.
+                for source in upload_sources:
+                    subprocess.run(upload_flags + ["-c", str(source),
+                                                   "-o", str(temp / (source.stem + ".o"))],
+                                   check=True)
+                print("SKIP: test_upload requires GNU ld --wrap (Linux-only); "
+                      "extracted upload handler compile check PASSED", flush=True)
+            else:
+                linker = ["-Wl,--wrap=" + name for name in (
+                    "calloc", "fwrite", "fflush", "fsync", "fclose", "rename",
+                    "unlink", "stat", "open", "fdopen")]
+                executable = temp / "test_upload"
+                subprocess.run(upload_flags + [str(path) for path in upload_sources] +
+                               linker + ["-lm", "-o", str(executable)], check=True)
+                subprocess.run([str(executable)], check=True)
 
 
 if __name__ == "__main__":

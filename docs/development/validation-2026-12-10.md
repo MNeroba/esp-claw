@@ -40,3 +40,32 @@ fixed in `276bf550`.
 Physical board boot/flash/OTA/NVS/GPIO38/BLE/Wi-Fi, Telegram live transport, FATFS
 power-loss injection, and the full RU/EN browser matrix remain hardware/blocked
 gates. This snapshot is host/build evidence only.
+
+## Host-harness follow-up — 2026-12-11
+
+The baseline harness gaps above were addressed in test runners and stubs only;
+no firmware code was changed.
+
+- `llm_memory_lifetime`: added the missing `freertos/event_groups.h` type stub
+  and linked the production `claw_utils_file_pin.c` now referenced by media
+  preparation. cJSON is compiled as a separate object. Sanitized run **PASS**.
+- `automation_drafts`: the upload extraction now includes
+  `files_mutation_conflicts` and `files_send_pinned_conflict` (with host stubs
+  for the pin check and response status). The four draft tests **PASS**; the
+  upload subtest compile-checks the extracted handler and reports **SKIP** on
+  macOS because Apple ld does not implement GNU `--wrap`. It remains Linux-only
+  for runtime fault injection.
+- `cap_im_context_memory`: fixed the adjacent-string-literal warning with a
+  named fixture constant and scoped cJSON deprecation suppression to the cJSON
+  object; **PASS**.
+- Telegram `history`, `http_transport`, `ingress` and `progress_session`
+  runners compile cJSON separately; all **PASS**.
+- `attachment_pins`, `physical_estimate` and `mcp_policy` use the same
+  cJSON-object scoping (OpenSSL's deprecated SHA-256 surface is localized to the
+  attachment-pins test adapter); all **PASS**. The attachment-pins syntax check
+  also resolves the HTTP server's new internal attachment header directory.
+- `automation_update_lifetime` already used separate cJSON compilation and
+  remains **PASS**.
+
+The GNU `--wrap`/`-no-pie`/`--gc-sections` suites listed under "Not executable
+on this host" were not changed and remain documented as Linux/GNU-only.

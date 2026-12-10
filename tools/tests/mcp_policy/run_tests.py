@@ -10,6 +10,7 @@ import ctypes.util
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -60,18 +61,23 @@ const char *esp_err_to_name(int code);
 '''
 
 
-def cjson_args(work):
+def cjson_args(work, cc, flags):
     """Return compiler arguments providing cJSON for the host binaries."""
     idf = os.environ.get('IDF_PATH')
-    if idf:
-        sdk = Path(idf) / 'components/json/cJSON'
-        if (sdk / 'cJSON.c').is_file():
-            return ['-I', str(sdk), str(sdk / 'cJSON.c')]
-
-    managed = (ROOT / 'application/edge_agent/managed_components/'
-               'espressif__cjson/cJSON')
-    if (managed / 'cJSON.c').is_file():
-        return ['-I', str(managed), str(managed / 'cJSON.c')]
+    sdk = Path(idf) / 'components/json/cJSON' if idf else None
+    source = sdk if sdk and (sdk / 'cJSON.c').is_file() else None
+    if source is None:
+        managed = (ROOT / 'application/edge_agent/managed_components/'
+                   'espressif__cjson/cJSON')
+        source = managed if (managed / 'cJSON.c').is_file() else None
+    if source is not None:
+        # Apple SDK headers deprecate sprintf(3); suppress that third-party
+        # notice only while compiling the vendored cJSON translation unit.
+        cjson_object = work / 'cJSON.o'
+        cjson_flags = flags + (['-Wno-deprecated-declarations'] if sys.platform == 'darwin' else [])
+        subprocess.run([cc, *cjson_flags, '-I', str(source), '-c', str(source / 'cJSON.c'),
+                                      '-o', str(cjson_object)], check=True)
+        return ['-I', str(source), str(cjson_object)]
 
     library = ctypes.util.find_library('cjson')
     if not library:
@@ -96,10 +102,6 @@ def main():
     cc = os.environ.get('CC', 'cc')
     flags = ['-std=gnu11', '-Wall', '-Wextra', '-Werror', '-g',
              '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
-             # The bundled cJSON source uses sprintf(); current macOS SDKs
-             # mark it deprecated. Do not turn that third-party notice into a
-             # failure of the MCP code under test.
-             '-Wno-deprecated-declarations',
              '-I', str(CLIENT / 'include'),
              '-I', str(CLIENT / 'src/priv_include')]
     policy = str(CLIENT / 'src/cap_mcp_policy.c')
@@ -114,7 +116,7 @@ def main():
         stub.mkdir()
         (stub / 'esp_err.h').write_text(ESP_ERR_STUB, encoding='utf-8')
         stub_flags = ['-I', str(stub)]
-        cjson = cjson_args(work)
+        cjson = cjson_args(work, cc, flags)
 
         def build_run(binary, sources, extra=()):
             command = [cc, *flags, '-I', str(work), *stub_flags, *extra,

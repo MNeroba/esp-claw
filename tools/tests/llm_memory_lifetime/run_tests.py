@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 
@@ -52,13 +53,20 @@ def main() -> None:
                  ("claw_endpoint", "claw_utils", "claw_http", "claw_core", "claw_cap")]
     common = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-Wall", "-Wextra",
               "-Werror", "-Wno-unused-parameter", "-Wno-macro-redefined",
-              "-Wno-deprecated-declarations", "-fno-omit-frame-pointer",
+              "-fno-omit-frame-pointer",
               "-include", str(ENDPOINT / "include/host_compat.h")]
     if args.sanitize:
         common += ["-fsanitize=address,undefined"]
     common += ["-I" + str(path) for path in includes]
     with tempfile.TemporaryDirectory(prefix="claw-llm-lifetime-") as temporary:
         temp = Path(temporary)
+        # Apple SDK headers deprecate sprintf(3). Suppress that third-party
+        # notice only while compiling the vendored cJSON translation unit so
+        # the test and production sources stay under the project's -Werror.
+        cjson_object = temp / "cJSON.o"
+        cjson_flags = common + (["-Wno-deprecated-declarations"] if sys.platform == "darwin" else [])
+        subprocess.run(cjson_flags + ["-c", str(cjson / "cJSON.c"),
+                                      "-o", str(cjson_object)], check=True)
         context = MODULES / "claw_core/src/claw_core_context.c"
         cap = MODULES / "claw_cap/src/claw_cap.c"
         backend = MODULES / "claw_core/src/llm/backends/claw_llm_backend_openai_compatible.c"
@@ -101,12 +109,12 @@ def main() -> None:
             generated.write(description_limit[0] + "\n" + code)
         json_binary = temp / "test_json_lifetime"
         subprocess.run(common + ["-I" + str(temp), str(HERE / "test_json_lifetime.c"),
-                       str(cjson / "cJSON.c"), "-lm", "-o", str(json_binary)], check=True)
+                       str(cjson_object), "-lm", "-o", str(json_binary)], check=True)
         subprocess.run([str(json_binary)], check=True)
 
         tool_binary = temp / "test_tool_outcome"
         subprocess.run(common + ["-I" + str(temp), str(HERE / "test_tool_outcome.c"),
-                       str(cjson / "cJSON.c"), "-lm", "-o", str(tool_binary)], check=True)
+                       str(cjson_object), "-lm", "-o", str(tool_binary)], check=True)
         subprocess.run([str(tool_binary)], check=True)
 
         sources = [HERE / "test_transport.c", ENDPOINT / "host_crypto.c",
@@ -114,12 +122,13 @@ def main() -> None:
                    MODULES / "claw_endpoint/src/claw_endpoint.c",
                    MODULES / "claw_endpoint/src/claw_endpoint_static.c",
                    MODULES / "claw_utils/src/claw_utils_string.c",
+                   MODULES / "claw_utils/src/claw_utils_file_pin.c",
                    MODULES / "claw_http/src/claw_http.c",
                    MODULES / "claw_core/src/claw_paths.c",
                    MODULES / "claw_core/src/llm/claw_llm_runtime.c",
                    MODULES / "claw_core/src/llm/media/claw_media_pipeline.c",
                    *sorted((MODULES / "claw_core/src/llm/backends").glob("*.c")),
-                   cjson / "cJSON.c"]
+                   cjson_object]
         transport_binary = temp / "test_transport"
         subprocess.run(common + [str(path) for path in sources] +
                        ["-lm", "-o", str(transport_binary)], check=True)

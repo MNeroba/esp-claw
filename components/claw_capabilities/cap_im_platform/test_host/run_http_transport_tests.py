@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -33,9 +34,16 @@ def main():
         command = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-O1",
                    "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                    "-fno-omit-frame-pointer", "-I" + str(HERE), "-I" + str(SOURCE),
-                   "-I" + str(args.cjson_dir), str(production),
-                   str(SOURCE / "cap_im_tg_markdown.c"), str(HERE / "test_http_transport.c"),
-                   str(args.cjson_dir / "cJSON.c"), "-lm", "-o", str(binary)]
+                   "-I" + str(args.cjson_dir)]
+        # Suppress the Apple SDK's sprintf(3) deprecation only for the vendored
+        # cJSON source; the production transport stays warnings-as-errors.
+        cjson_object = temporary / "cJSON.o"
+        cjson_flags = command + (["-Wno-deprecated-declarations"] if sys.platform == "darwin" else [])
+        subprocess.run(cjson_flags + ["-c", str(args.cjson_dir / "cJSON.c"),
+                                      "-o", str(cjson_object)], check=True)
+        command += [str(production), str(SOURCE / "cap_im_tg_markdown.c"),
+                    str(HERE / "test_http_transport.c"),
+                    str(cjson_object), "-lm", "-o", str(binary)]
         subprocess.run(command, check=True)
         subprocess.run([str(binary)], check=True)
 

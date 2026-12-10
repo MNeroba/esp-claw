@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -54,13 +55,22 @@ def main():
         (build / "ingress_types.h").write_text(types)
         (build / "ingress_helpers.inc").write_text(helpers)
         binary = build / "test_ingress"
-        subprocess.run([
+        command = [
             os.environ.get("CC", "cc"), "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
             "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
             "-I" + str(build), "-I" + str(args.cjson_dir),
-            str(HERE / "test_ingress.c"), str(args.cjson_dir / "cJSON.c"),
+        ]
+        # Suppress the Apple SDK's sprintf(3) deprecation only for the vendored
+        # cJSON source; test code is still compiled with warnings-as-errors.
+        cjson_object = build / "cJSON.o"
+        cjson_flags = command + (["-Wno-deprecated-declarations"] if sys.platform == "darwin" else [])
+        subprocess.run(cjson_flags + ["-c", str(args.cjson_dir / "cJSON.c"),
+                                      "-o", str(cjson_object)], check=True)
+        command += [
+            str(HERE / "test_ingress.c"), str(cjson_object),
             "-lm", "-o", str(binary),
-        ], check=True)
+        ]
+        subprocess.run(command, check=True)
         subprocess.run([str(binary)], check=True)
 
 

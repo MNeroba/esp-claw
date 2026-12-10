@@ -13,6 +13,12 @@ Requires a C compiler and an OpenSSL installation (auto-discovered via
 Homebrew on macOS; override with `OPENSSL_PREFIX`). The bundled cJSON sources
 under `application/edge_agent/managed_components/espressif__cjson` are used.
 
+The vendored cJSON source is compiled as a separate object; on macOS only that
+object gets `-Wno-deprecated-declarations` for the SDK's `sprintf` deprecation.
+OpenSSL 3's deprecated one-shot SHA-256 API is localized to the test adapter in
+`include/mbedtls/sha256.h` with compiler diagnostic pragmas, so test and
+production sources keep the suite's warnings-as-errors policy.
+
 The runner:
 
 1. compiles the real `components/claw_modules/claw_utils/src/claw_utils_file_pin.c`

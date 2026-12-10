@@ -2,7 +2,16 @@
 
 /* Host adapter for the ESP-IDF mbedtls SHA-256 surface. The test-only build
  * links OpenSSL so the production streaming digest is exercised by a real
- * FIPS 180-4 implementation rather than a mock hash. */
+ * FIPS 180-4 implementation rather than a mock hash. OpenSSL 3 deprecates the
+ * one-shot SHA256_* API; keep that third-party notice local to this adapter
+ * instead of disabling deprecation warnings for the whole suite. */
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
 #include <openssl/sha.h>
 #include <stddef.h>
 
@@ -41,3 +50,9 @@ static inline int mbedtls_sha256(const unsigned char *input, size_t size,
 {
     return !is224 && SHA256(input, size, output) ? 0 : -1;
 }
+
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif

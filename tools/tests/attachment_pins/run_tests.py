@@ -121,7 +121,7 @@ def main() -> None:
 
     flags = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-O1",
              "-Wall", "-Wextra", "-Werror", "-fno-omit-frame-pointer",
-             "-Wno-deprecated-declarations", "-D_GNU_SOURCE", "-pthread"]
+             "-D_GNU_SOURCE", "-pthread"]
     if "--sanitize" in sys.argv[1:]:
         flags += ["-fsanitize=address,undefined"]
 
@@ -129,6 +129,12 @@ def main() -> None:
         build = Path(temporary)
         (build / "production.inc").write_text(production_sources())
         binary = build / "test_attachment_pins"
+        # Apple SDK headers deprecate sprintf(3). Suppress that third-party
+        # notice only while compiling the vendored cJSON source.
+        cjson_object = build / "cJSON.o"
+        cjson_flags = flags + (["-Wno-deprecated-declarations"] if sys.platform == "darwin" else [])
+        subprocess.run(cjson_flags + ["-I", str(CJSON), "-c", str(CJSON / "cJSON.c"),
+                                      "-o", str(cjson_object)], check=True)
         command = flags + [
             "-I", str(build),
             "-I", str(HERE / "include"),
@@ -136,7 +142,7 @@ def main() -> None:
             "-I", str(CJSON),
             str(HERE / "test_attachment_pins.c"),
             str(PIN_SOURCE),
-            str(CJSON / "cJSON.c"),
+            str(cjson_object),
         ] + openssl_flags() + ["-lcrypto", "-o", str(binary)]
         subprocess.run(command, check=True)
 
@@ -152,6 +158,7 @@ def main() -> None:
                         "-I", str(build),
                         "-I", str(HERE / "syntax/include"),
                         "-I", str(HERE / "include"),
+                        "-I", str(HTTP_SERVER),
                         "-I", str(CLAW_UTILS / "include"),
                         "-I", str(CJSON),
                         "-I", str(ROOT / "components/claw_modules/claw_core/src"),

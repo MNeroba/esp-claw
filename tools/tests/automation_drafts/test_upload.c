@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "claw_utils_file.h"
+#include "claw_utils_file_pin.h"
 #define HTTP_SERVER_PATH_MAX 256
 #define HTTP_SERVER_UPLOAD_MAX_SIZE 1024
 #define HTTP_SERVER_SCRATCH_SIZE 16
@@ -113,6 +114,11 @@ static int http_server_query_get(httpd_req_t *r,const char *key,char *dst,size_t
 static int http_server_resolve_storage_path(const char *p,char *dst,size_t n) { (void)p; strlcpy(dst,target,n); return ESP_OK; }
 static int httpd_resp_send_err(httpd_req_t *r,int code,const char *m) { (void)r; (void)m; return code; }
 static void httpd_resp_send_500(httpd_req_t *r) { (void)r; }
+static esp_err_t httpd_resp_set_status(httpd_req_t *r,const char *s) { (void)r; (void)s; return ESP_OK; }
+/* The fixture never pins an attachment, so mutation decisions allow the upload. */
+esp_err_t claw_utils_file_pin_check_mutation(const char *path,bool include_descendants) {
+    (void)path; (void)include_descendants; return ESP_OK;
+}
 static char *http_server_alloc_scratch_buffer(void) { return fail_alloc ? NULL : malloc(HTTP_SERVER_SCRATCH_SIZE); }
 static int httpd_req_recv(httpd_req_t *r,char *buf,size_t n) {
     (void)r; ++recv_calls;
