@@ -2,6 +2,21 @@
 
 ## 2026-12-10
 
+### Durable scheduling acceptance and tool-round transactions
+
+* Persist scheduler occurrence ownership before publication; expose
+  owned/published/dispatched/rejected/uncertain states and convert interrupted
+  publications to uncertain at boot without replay.
+* Add managed_revision/link state, coordinate definition CRUD with scheduler
+  sync and rollback, and repair only provable links at startup.
+* Append ASSISTANT_TOOL/TOOL_RESULT batches under a durable round journal;
+  recover/truncate incomplete rounds and quarantine legacy dangling tool calls
+  at load without mutating raw history.
+* Host: acceptance/link suites, 41 round I/O windows, 61 persist-batch cases,
+  93 functions/635 assertions PASS; firmware 2,584,432 B builds.
+* Still open: shared storage transaction, text-only batch journaling, FATFS
+  power-loss, Lua provenance, device validation and VAL/HW gates.
+
 ### User-facing documentation audit (DOC-01)
 
 * Reconcile the EN docs site and both READMEs with current automations, attachment

@@ -1236,3 +1236,11 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - UI-04/PARTIAL: timeout/network/5xx mutations do one bounded authoritative readback and never replay; config/session/automation/file flows return applied/not-applied/unknown with RU/EN messages. 21 host cases PASS; upload/create/update/draft/send flows remain.
 - UI-01: final gzip regenerated (227,730 B), 127+129 checks PASS; firmware build embeds it.
 - STO-03 extra: Lua storage absolute mutation guard added; relative paths, Telegram and durable identity remain open.
+
+### Round 8 implementation slices
+
+- AUTO-01/PARTIAL: occurrence identity and `owned` state are durable before publish; success means durable ownership+publication, not execution/delivery. Rejected/uncertain states and boot conversion are explicit; duplicate occurrence is suppressed. Host acceptance suite PASS.
+- AUTO-02/PARTIAL: additive managed_revision and link states; CRUD uses journal→definition/instruction→verified scheduler sync→commit with rollback; startup repairs only provable links/counters and reports orphans. Host link/mutation suite PASS. A shared storage transaction remains.
+- CORE-03/PARTIAL: tool rounds are pre-serialized and appended under a durable round journal; recovery/truncation and legacy dangling-call quarantine are tested across 41 I/O windows and 61 persist cases. Text-only batches and FATFS power loss remain.
+- DOC-01/DONE: EN docs site and READMEs reconciled; docs build/Astro check/link checks pass. LEG-007 remains partial only for unreferenced *_cn images; site is intentionally EN-only.
+- VAL-01/VAL-02: local builds and many host suites pass, but macOS GNU-linker limits and the offline board still block the complete matrix; no claim of release validation.
