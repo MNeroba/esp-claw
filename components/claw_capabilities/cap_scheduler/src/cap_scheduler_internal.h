@@ -32,6 +32,8 @@ typedef struct {
     int run_count;
     int missed_count;
     esp_err_t last_error_code;
+    /** AUTO-01 durable acceptance record for the latest occurrence. */
+    cap_scheduler_acceptance_t accept;
 } cap_scheduler_entry_t;
 
 typedef struct {

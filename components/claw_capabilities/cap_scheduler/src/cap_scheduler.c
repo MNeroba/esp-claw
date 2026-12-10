@@ -416,15 +416,43 @@ static esp_err_t cap_scheduler_build_payload_json(const cap_scheduler_entry_t *e
     return ESP_OK;
 }
 
+static claw_automation_accept_attempt_t cap_scheduler_attempt_from_error(esp_err_t err)
+{
+    if (err == ESP_OK) {
+        return CLAW_AUTOMATION_ACCEPT_ATTEMPT_OK;
+    }
+    if (err == ESP_ERR_TIMEOUT) {
+        return CLAW_AUTOMATION_ACCEPT_ATTEMPT_TIMEOUT;
+    }
+    return CLAW_AUTOMATION_ACCEPT_ATTEMPT_REJECTED;
+}
+
+/**
+ * Publish one occurrence under the AUTO-01 contract.
+ *
+ * Ordering is the contract: the acceptance record (schedule id, occurrence
+ * time, event id) is persisted before the event router is called. A failed
+ * persistence means the scheduler does not own the run, so nothing is
+ * published. Success therefore means "durably accepted and handed off", not
+ * "executed" or "delivered"; the Automation Manager later reports its durable
+ * queue result through cap_scheduler_note_dispatch().
+ */
 static esp_err_t cap_scheduler_publish_entry_locked(cap_scheduler_entry_t *entry,
                                                     bool immediate,
                                                     int64_t now_ms)
 {
     claw_event_t event = {0};
     char payload_json[CAP_SCHEDULER_PAYLOAD_LEN] = {0};
+    cap_scheduler_acceptance_t previous_accept;
+    cap_scheduler_status_t previous_status;
+    int previous_run_count;
+    int64_t previous_last_fire_ms;
+    esp_err_t previous_last_error;
     esp_err_t err;
     esp_err_t publish_err;
+    esp_err_t persist_err;
     int64_t planned_time_ms;
+    char event_id[CLAW_AUTOMATION_ACCEPT_EVENT_ID_LEN] = {0};
 
     if (!entry || !entry->occupied) {
         return ESP_ERR_INVALID_ARG;
@@ -438,6 +466,23 @@ static esp_err_t cap_scheduler_publish_entry_locked(cap_scheduler_entry_t *entry
         planned_time_ms = now_ms;
     }
 
+    claw_automation_accept_event_id(entry->item.id, planned_time_ms,
+                                    event_id, sizeof(event_id));
+    if (claw_automation_accept_duplicate(entry->accept.state,
+                                         entry->accept.planned_time_ms,
+                                         planned_time_ms)) {
+        /* Re-entering the same occurrence must not publish or count twice.
+         * Keep the schedule moving instead of spinning on the same due slot. */
+        ESP_LOGW(TAG, "duplicate occurrence ignored id=%s planned_time_ms=%" PRId64
+                 " accept_state=%s",
+                 entry->item.id, planned_time_ms,
+                 claw_automation_accept_state_name(entry->accept.state));
+        if (!immediate && entry->status != CAP_SCHEDULER_STATUS_PAUSED) {
+            (void)cap_scheduler_refresh_entry_locked(entry, planned_time_ms);
+        }
+        return ESP_OK;
+    }
+
     ESP_RETURN_ON_ERROR(cap_scheduler_build_payload_json(entry,
                                                          planned_time_ms,
                                                          now_ms,
@@ -446,14 +491,46 @@ static esp_err_t cap_scheduler_publish_entry_locked(cap_scheduler_entry_t *entry
                         TAG,
                         "Failed to build schedule payload");
 
-    snprintf(event.event_id, sizeof(event.event_id), "sch-%08" PRIx32,
-             (uint32_t)(now_ms & 0xffffffffU));
+    previous_accept = entry->accept;
+    previous_status = entry->status;
+    previous_run_count = entry->run_count;
+    previous_last_fire_ms = entry->last_fire_ms;
+    previous_last_error = entry->last_error_code;
+
+    memset(&entry->accept, 0, sizeof(entry->accept));
+    entry->accept.seq = previous_accept.seq + 1;
+    entry->accept.planned_time_ms = planned_time_ms;
+    strlcpy(entry->accept.event_id, event_id, sizeof(entry->accept.event_id));
+    entry->accept.state = claw_automation_accept_prepare(true);
+    entry->accept.error_code = ESP_OK;
+    entry->status = CAP_SCHEDULER_STATUS_RUNNING;
+    entry->last_fire_ms = now_ms;
+    entry->last_error_code = ESP_OK;
+    entry->run_count = previous_run_count + 1;
+
+    persist_err = cap_scheduler_persist_runtime_state_locked();
+    if (persist_err != ESP_OK) {
+        /* No durable ownership, no publication, no counter advance. */
+        entry->accept = previous_accept;
+        entry->status = previous_status;
+        entry->run_count = previous_run_count;
+        entry->last_fire_ms = previous_last_fire_ms;
+        entry->last_error_code = previous_last_error;
+        ESP_LOGE(TAG,
+                 "schedule acceptance not durable id=%s planned_time_ms=%" PRId64
+                 " err=%s; occurrence not published",
+                 entry->item.id, planned_time_ms, esp_err_to_name(persist_err));
+        return persist_err;
+    }
+
+    snprintf(event.event_id, sizeof(event.event_id), "%s", event_id);
     strlcpy(event.source_cap, "cap_scheduler", sizeof(event.source_cap));
     strlcpy(event.event_type, entry->item.event_type, sizeof(event.event_type));
     strlcpy(event.source_channel, entry->item.source_channel, sizeof(event.source_channel));
     strlcpy(event.chat_id, entry->item.chat_id, sizeof(event.chat_id));
     strlcpy(event.message_id, entry->item.event_key, sizeof(event.message_id));
-    snprintf(event.correlation_id, sizeof(event.correlation_id), "%s:%" PRId64, entry->item.id, planned_time_ms);
+    snprintf(event.correlation_id, sizeof(event.correlation_id), "%s:%" PRId64,
+             entry->item.id, planned_time_ms);
     strlcpy(event.content_type, entry->item.content_type, sizeof(event.content_type));
     event.timestamp_ms = now_ms;
     event.text = entry->item.text[0] ? entry->item.text : NULL;
@@ -462,34 +539,46 @@ static esp_err_t cap_scheduler_publish_entry_locked(cap_scheduler_entry_t *entry
         event.session_policy = CLAW_SESSION_POLICY_TRIGGER;
     }
 
-    entry->status = CAP_SCHEDULER_STATUS_RUNNING;
     publish_err = s_cap_scheduler.config.publish_event(&event);
+    entry->accept.state = claw_automation_accept_after_publish(
+                              CLAW_AUTOMATION_ACCEPT_OWNED,
+                              cap_scheduler_attempt_from_error(publish_err));
+    entry->accept.error_code = publish_err;
+
     err = publish_err;
-    entry->last_fire_ms = now_ms;
-    entry->last_error_code = publish_err;
     if (publish_err == ESP_OK) {
         entry->last_success_ms = now_ms;
-        entry->run_count++;
-    }
-
-    if (publish_err == ESP_OK && entry->item.kind == CAP_SCHEDULER_ITEM_ONCE) {
-        entry->next_fire_ms = -1;
-        entry->status = CAP_SCHEDULER_STATUS_COMPLETED;
-    } else if (publish_err == ESP_OK && entry->status != CAP_SCHEDULER_STATUS_PAUSED) {
-        if (!immediate) {
-            err = cap_scheduler_refresh_entry_locked(entry, planned_time_ms);
-        } else {
-            err = cap_scheduler_refresh_entry_locked(entry, now_ms);
+        if (entry->item.kind == CAP_SCHEDULER_ITEM_ONCE) {
+            entry->next_fire_ms = -1;
+            entry->status = claw_automation_accept_once_completed(
+                                entry->accept.state, true) ?
+                            CAP_SCHEDULER_STATUS_COMPLETED : CAP_SCHEDULER_STATUS_ERROR;
+        } else if (entry->status != CAP_SCHEDULER_STATUS_PAUSED) {
+            err = cap_scheduler_refresh_entry_locked(entry,
+                                                     immediate ? now_ms : planned_time_ms);
         }
-    } else if (publish_err != ESP_OK) {
+    } else {
+        /* Publication was rejected or timed out before handoff: the occurrence
+         * is visible as rejected and the run counter is not advanced. The
+         * acceptance identity stays on disk so the failure is observable. */
+        entry->run_count = previous_run_count;
+        entry->last_error_code = publish_err;
         entry->status = CAP_SCHEDULER_STATUS_ERROR;
+        esp_err_t correction = cap_scheduler_persist_runtime_state_locked();
+
+        if (correction != ESP_OK) {
+            ESP_LOGW(TAG,
+                     "could not persist rejection id=%s planned_time_ms=%" PRId64
+                     " err=%s; boot will report it as uncertain",
+                     entry->item.id, planned_time_ms, esp_err_to_name(correction));
+        }
     }
 
     if (publish_err == ESP_OK) {
         ESP_LOGI(TAG,
-                 "schedule triggered id=%s kind=%s immediate=%s planned_time_ms=%" PRId64
+                 "schedule accepted id=%s kind=%s immediate=%s planned_time_ms=%" PRId64
                  " fire_time_ms=%" PRId64 " run_count=%d next_fire_ms=%" PRId64
-                 " event_type=%s event_key=%s",
+                 " accept=%s event_type=%s event_key=%s",
                  entry->item.id,
                  cap_scheduler_kind_to_string_local(entry->item.kind),
                  immediate ? "true" : "false",
@@ -497,18 +586,20 @@ static esp_err_t cap_scheduler_publish_entry_locked(cap_scheduler_entry_t *entry
                  now_ms,
                  entry->run_count,
                  entry->next_fire_ms,
+                 claw_automation_accept_state_name(entry->accept.state),
                  entry->item.event_type,
                  entry->item.event_key);
     } else {
         ESP_LOGW(TAG,
                  "schedule trigger failed id=%s kind=%s immediate=%s planned_time_ms=%" PRId64
-                 " fire_time_ms=%" PRId64 " err=%s event_type=%s event_key=%s",
+                 " fire_time_ms=%" PRId64 " err=%s accept=%s event_type=%s event_key=%s",
                  entry->item.id,
                  cap_scheduler_kind_to_string_local(entry->item.kind),
                  immediate ? "true" : "false",
                  planned_time_ms,
                  now_ms,
                  esp_err_to_name(publish_err),
+                 claw_automation_accept_state_name(entry->accept.state),
                  entry->item.event_type,
                  entry->item.event_key);
     }
@@ -564,6 +655,40 @@ static void cap_scheduler_task(void *arg)
     s_cap_scheduler.started = false;
     s_cap_scheduler.task_handle = NULL;
     claw_task_delete(NULL);
+}
+
+static bool cap_scheduler_reconcile_acceptance_locked(void)
+{
+    bool changed = false;
+
+    for (size_t i = 0; i < s_cap_scheduler.max_items; i++) {
+        cap_scheduler_entry_t *entry = &s_cap_scheduler.entries[i];
+        claw_automation_accept_state_t reconciled;
+
+        if (!entry->occupied) {
+            continue;
+        }
+        reconciled = claw_automation_accept_reconcile_boot(entry->accept.state);
+        if (reconciled == entry->accept.state) {
+            continue;
+        }
+        entry->accept.state = reconciled;
+        entry->accept.error_code = ESP_ERR_INVALID_STATE;
+        if (entry->status == CAP_SCHEDULER_STATUS_COMPLETED &&
+                reconciled == CLAW_AUTOMATION_ACCEPT_UNCERTAIN) {
+            /* A one-shot accepted before the restart was never proven to have
+             * executed. Keep it visible as an error instead of "completed". */
+            entry->status = CAP_SCHEDULER_STATUS_ERROR;
+        }
+        changed = true;
+        ESP_LOGW(TAG,
+                 "acceptance %s for id=%s planned_time_ms=%" PRId64
+                 " was interrupted; reported as uncertain (never replayed)",
+                 claw_automation_accept_state_name(reconciled),
+                 entry->item.id,
+                 entry->accept.planned_time_ms);
+    }
+    return changed;
 }
 
 static esp_err_t cap_scheduler_load_from_disk_locked(bool allow_empty_on_failure)
@@ -657,6 +782,15 @@ static esp_err_t cap_scheduler_load_from_disk_locked(bool allow_empty_on_failure
             ESP_LOGW(TAG, "Failed to refresh schedule %s: %s",
                         s_cap_scheduler.entries[i].item.id,
                         esp_err_to_name(err));
+        }
+    }
+
+    if (cap_scheduler_reconcile_acceptance_locked()) {
+        esp_err_t reconcile_err = cap_scheduler_persist_runtime_state_locked();
+
+        if (reconcile_err != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to persist reconciled acceptance state: %s",
+                     esp_err_to_name(reconcile_err));
         }
     }
 
@@ -1128,6 +1262,20 @@ esp_err_t cap_scheduler_trigger_now(const char *id)
     return err;
 }
 
+static void cap_scheduler_snapshot_from_entry(const cap_scheduler_entry_t *entry,
+                                              cap_scheduler_snapshot_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->item = entry->item;
+    out->status = entry->status;
+    out->next_fire_ms = entry->next_fire_ms;
+    out->last_fire_ms = entry->last_fire_ms;
+    out->last_success_ms = entry->last_success_ms;
+    out->run_count = entry->run_count;
+    out->missed_count = entry->missed_count;
+    out->last_error_code = entry->last_error_code;
+}
+
 esp_err_t cap_scheduler_get_snapshot(const char *id, cap_scheduler_snapshot_t *out)
 {
     ssize_t index;
@@ -1142,17 +1290,98 @@ esp_err_t cap_scheduler_get_snapshot(const char *id, cap_scheduler_snapshot_t *o
         cap_scheduler_unlock();
         return ESP_ERR_NOT_FOUND;
     }
-    memset(out, 0, sizeof(*out));
-    out->item = s_cap_scheduler.entries[index].item;
-    out->status = s_cap_scheduler.entries[index].status;
-    out->next_fire_ms = s_cap_scheduler.entries[index].next_fire_ms;
-    out->last_fire_ms = s_cap_scheduler.entries[index].last_fire_ms;
-    out->last_success_ms = s_cap_scheduler.entries[index].last_success_ms;
-    out->run_count = s_cap_scheduler.entries[index].run_count;
-    out->missed_count = s_cap_scheduler.entries[index].missed_count;
-    out->last_error_code = s_cap_scheduler.entries[index].last_error_code;
+    cap_scheduler_snapshot_from_entry(&s_cap_scheduler.entries[index], out);
     cap_scheduler_unlock();
     return ESP_OK;
+}
+
+esp_err_t cap_scheduler_get_acceptance(const char *id, cap_scheduler_acceptance_t *out)
+{
+    ssize_t index;
+
+    if (!s_cap_scheduler.initialized || !id || !id[0] || !out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    cap_scheduler_lock();
+    index = cap_scheduler_find_entry_index_locked(id);
+    if (index < 0) {
+        cap_scheduler_unlock();
+        return ESP_ERR_NOT_FOUND;
+    }
+    *out = s_cap_scheduler.entries[index].accept;
+    cap_scheduler_unlock();
+    return ESP_OK;
+}
+
+esp_err_t cap_scheduler_note_dispatch(const char *event_id, esp_err_t result)
+{
+    esp_err_t persist_err = ESP_OK;
+    bool matched = false;
+
+    if (!s_cap_scheduler.initialized || !event_id || !event_id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    claw_automation_accept_state_t next =
+        claw_automation_accept_after_dispatch(
+            CLAW_AUTOMATION_ACCEPT_PUBLISHED,
+            cap_scheduler_attempt_from_error(result));
+
+    cap_scheduler_lock();
+    for (size_t i = 0; i < s_cap_scheduler.max_items; i++) {
+        cap_scheduler_entry_t *entry = &s_cap_scheduler.entries[i];
+
+        if (!entry->occupied || !entry->accept.event_id[0] ||
+                strcmp(entry->accept.event_id, event_id) != 0) {
+            continue;
+        }
+        if (entry->accept.state != CLAW_AUTOMATION_ACCEPT_PUBLISHED &&
+                entry->accept.state != CLAW_AUTOMATION_ACCEPT_OWNED) {
+            continue;
+        }
+        entry->accept.state = next;
+        entry->accept.error_code = result;
+        if (next == CLAW_AUTOMATION_ACCEPT_REJECTED &&
+                entry->item.kind == CAP_SCHEDULER_ITEM_ONCE) {
+            entry->next_fire_ms = -1;
+            entry->status = CAP_SCHEDULER_STATUS_ERROR;
+        }
+        matched = true;
+        break;
+    }
+    if (matched) {
+        persist_err = cap_scheduler_persist_runtime_state_locked();
+        if (persist_err != ESP_OK) {
+            ESP_LOGW(TAG, "could not persist dispatch outcome for event %s: %s",
+                     event_id, esp_err_to_name(persist_err));
+        }
+    }
+    cap_scheduler_unlock();
+    return matched ? persist_err : ESP_ERR_NOT_FOUND;
+}
+
+esp_err_t cap_scheduler_for_each_managed(cap_scheduler_managed_visit_fn visit, void *ctx)
+{
+    esp_err_t err = ESP_OK;
+
+    if (!s_cap_scheduler.initialized || !visit) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    cap_scheduler_lock();
+    for (size_t i = 0; i < s_cap_scheduler.max_items; i++) {
+        cap_scheduler_snapshot_t snapshot;
+
+        if (!s_cap_scheduler.entries[i].occupied ||
+                strncmp(s_cap_scheduler.entries[i].item.id, "auto_", 5) != 0) {
+            continue;
+        }
+        cap_scheduler_snapshot_from_entry(&s_cap_scheduler.entries[i], &snapshot);
+        err = visit(&snapshot, ctx);
+        if (err != ESP_OK) {
+            break;
+        }
+    }
+    cap_scheduler_unlock();
+    return err;
 }
 
 esp_err_t cap_scheduler_list_json(char *buf, size_t size)

@@ -12,6 +12,7 @@
 #include "cJSON.h"
 #include "cap_scheduler.h"
 #include "claw_automation.h"
+#include "claw_automation_link.h"
 #include "esp_err.h"
 
 #define CLAW_AUTOMATION_ROOT_MAX   160
@@ -131,5 +132,14 @@ esp_err_t claw_automation_render_draft(const claw_automation_def_t *def,
 /* ---- core ------------------------------------------------------------- */
 esp_err_t claw_automation_sync_scheduler(const claw_automation_def_t *def);
 esp_err_t claw_automation_remove_scheduler(const char *id);
+/**
+ * Read the scheduler side of the definition link without mutating it.
+ * Returns ESP_ERR_NOT_FOUND only when the snapshot itself could not be read.
+ */
+esp_err_t claw_automation_link_probe(const claw_automation_def_t *def,
+                                     claw_automation_link_sched_view_t *out_view);
+/** Classify one present definition against its managed scheduler entry. */
+claw_automation_link_state_t claw_automation_link_state_for(
+    const claw_automation_def_t *def);
 const char *claw_automation_state_name(claw_automation_exec_state_t state);
 const char *claw_automation_type_name(claw_automation_type_t type);

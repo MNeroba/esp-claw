@@ -733,6 +733,10 @@ static void cap_scheduler_parse_item_json(const cJSON *node, cap_scheduler_item_
     if (cJSON_IsNumber(value)) {
         item->max_runs = value->valueint;
     }
+    value = cJSON_GetObjectItemCaseSensitive(node, "managed_revision");
+    if (cJSON_IsNumber(value) && value->valuedouble >= 0) {
+        item->managed_revision = (uint32_t)value->valuedouble;
+    }
 
     cap_scheduler_apply_defaults(item);
 }
@@ -758,6 +762,13 @@ esp_err_t cap_scheduler_entry_to_json(const cap_scheduler_entry_t *entry, bool i
     cJSON_AddNumberToObject(root, "run_count", entry->run_count);
     cJSON_AddNumberToObject(root, "missed_count", entry->missed_count);
     cJSON_AddNumberToObject(root, "last_error_code", entry->last_error_code);
+    cJSON_AddNumberToObject(root, "accept_seq", entry->accept.seq);
+    cJSON_AddNumberToObject(root, "accept_planned_ms",
+                            (double)entry->accept.planned_time_ms);
+    cJSON_AddStringToObject(root, "accept_event_id", entry->accept.event_id);
+    cJSON_AddStringToObject(root, "accept_state",
+                            claw_automation_accept_state_name(entry->accept.state));
+    cJSON_AddNumberToObject(root, "accept_error_code", entry->accept.error_code);
 
     if (include_item) {
         cJSON_AddBoolToObject(root, "enabled", entry->item.enabled);
@@ -775,6 +786,12 @@ esp_err_t cap_scheduler_entry_to_json(const cap_scheduler_entry_t *entry, bool i
         cJSON_AddStringToObject(root, "text", entry->item.text);
         cJSON_AddStringToObject(root, "payload_json", entry->item.payload_json);
         cJSON_AddNumberToObject(root, "max_runs", entry->item.max_runs);
+        if (entry->item.managed_revision > 0) {
+            /* Omitted for legacy/ordinary entries so their files stay
+             * byte-compatible; 0 is read back as "unproven". */
+            cJSON_AddNumberToObject(root, "managed_revision",
+                                    entry->item.managed_revision);
+        }
     }
 
     *out_json = root;
@@ -919,6 +936,13 @@ esp_err_t cap_scheduler_save_items(const char *path, const cap_scheduler_entry_t
         cJSON_DeleteItemFromObject(obj, "run_count");
         cJSON_DeleteItemFromObject(obj, "missed_count");
         cJSON_DeleteItemFromObject(obj, "last_error_code");
+        /* Acceptance is runtime/journal state, not part of the definition
+         * file; keep legacy/automation definitions clean. */
+        cJSON_DeleteItemFromObject(obj, "accept_seq");
+        cJSON_DeleteItemFromObject(obj, "accept_planned_ms");
+        cJSON_DeleteItemFromObject(obj, "accept_event_id");
+        cJSON_DeleteItemFromObject(obj, "accept_state");
+        cJSON_DeleteItemFromObject(obj, "accept_error_code");
         cJSON_AddItemToArray(root, obj);
     }
 
@@ -996,6 +1020,32 @@ esp_err_t cap_scheduler_load_state(const char *path, cap_scheduler_entry_t *entr
             value = cJSON_GetObjectItemCaseSensitive(node, "last_error_code");
             if (cJSON_IsNumber(value)) {
                 entries[i].last_error_code = value->valueint;
+            }
+            value = cJSON_GetObjectItemCaseSensitive(node, "accept_seq");
+            if (cJSON_IsNumber(value) && value->valuedouble >= 0) {
+                entries[i].accept.seq = (uint32_t)value->valuedouble;
+            }
+            value = cJSON_GetObjectItemCaseSensitive(node, "accept_planned_ms");
+            if (cJSON_IsNumber(value)) {
+                entries[i].accept.planned_time_ms = (int64_t)value->valuedouble;
+            }
+            value = cJSON_GetObjectItemCaseSensitive(node, "accept_event_id");
+            if (cJSON_IsString(value) && value->valuestring) {
+                strlcpy(entries[i].accept.event_id, value->valuestring,
+                        sizeof(entries[i].accept.event_id));
+            }
+            value = cJSON_GetObjectItemCaseSensitive(node, "accept_state");
+            if (cJSON_IsString(value) && value->valuestring) {
+                if (!claw_automation_accept_state_parse(value->valuestring,
+                                                        &entries[i].accept.state)) {
+                    /* An unknown persisted state is not guessed: keep NONE and
+                     * let the mismatch be visible. */
+                    entries[i].accept.state = CLAW_AUTOMATION_ACCEPT_NONE;
+                }
+            }
+            value = cJSON_GetObjectItemCaseSensitive(node, "accept_error_code");
+            if (cJSON_IsNumber(value)) {
+                entries[i].accept.error_code = value->valueint;
             }
             break;
         }

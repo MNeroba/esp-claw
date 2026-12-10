@@ -14,6 +14,9 @@
 #include <time.h>
 
 #include "claw_cap_policy.h"
+#include "esp_log.h"
+
+static const char *TAG = "claw_automation_schedule";
 
 static bool parse_hhmm(const char *text, int *hour, int *minute)
 {
@@ -56,6 +59,8 @@ esp_err_t claw_automation_build_scheduler_item(const claw_automation_def_t *def,
     memset(out, 0, sizeof(*out));
     if (def->id[0]) {
         snprintf(out->id, sizeof(out->id), "auto_%s", def->id);
+        /* Additive AUTO-02 linkage marker; legacy files omit it (0). */
+        out->managed_revision = def->revision;
     } else {
         strlcpy(out->id, "automation_preview", sizeof(out->id));
     }
@@ -290,6 +295,74 @@ esp_err_t claw_automation_validate_def(const claw_automation_def_t *def,
     return ESP_OK;
 }
 
+static bool automation_schedule_item_matches(const cap_scheduler_item_t *item,
+                                             const cap_scheduler_snapshot_t *snapshot)
+{
+    return item->kind == snapshot->item.kind &&
+           item->enabled == snapshot->item.enabled &&
+           item->start_at_ms == snapshot->item.start_at_ms &&
+           item->end_at_ms == snapshot->item.end_at_ms &&
+           item->interval_ms == snapshot->item.interval_ms &&
+           item->max_runs == snapshot->item.max_runs &&
+           strcmp(item->cron_expr, snapshot->item.cron_expr) == 0 &&
+           strcmp(item->event_type, snapshot->item.event_type) == 0 &&
+           strcmp(item->event_key, snapshot->item.event_key) == 0 &&
+           strcmp(item->chat_id, snapshot->item.chat_id) == 0 &&
+           strcmp(item->text, snapshot->item.text) == 0;
+}
+
+esp_err_t claw_automation_link_probe(const claw_automation_def_t *def,
+                                     claw_automation_link_sched_view_t *out_view)
+{
+    cap_scheduler_item_t item;
+    cap_scheduler_snapshot_t snapshot;
+    esp_err_t err;
+
+    if (!def || !out_view) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out_view, 0, sizeof(*out_view));
+    err = claw_automation_build_scheduler_item(def, &item);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = cap_scheduler_get_snapshot(item.id, &snapshot);
+    if (err == ESP_ERR_NOT_FOUND) {
+        /* Proven absent, not ambiguous. */
+        out_view->present = false;
+        out_view->readable = true;
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    out_view->present = true;
+    out_view->readable = true;
+    out_view->managed_revision = snapshot.item.managed_revision;
+    out_view->definition_matches = automation_schedule_item_matches(&item, &snapshot);
+    out_view->item_enabled = snapshot.item.enabled;
+    out_view->status_paused = snapshot.status == CAP_SCHEDULER_STATUS_PAUSED;
+    return ESP_OK;
+}
+
+claw_automation_link_state_t claw_automation_link_state_for(
+    const claw_automation_def_t *def)
+{
+    claw_automation_link_def_view_t def_view = {0};
+    claw_automation_link_sched_view_t sched_view = {0};
+
+    if (!def) {
+        return CLAW_AUTOMATION_LINK_UNREADABLE;
+    }
+    def_view.revision = def->revision;
+    def_view.enabled = def->enabled;
+    def_view.paused = def->paused;
+    if (claw_automation_link_probe(def, &sched_view) != ESP_OK) {
+        return CLAW_AUTOMATION_LINK_UNREADABLE;
+    }
+    return claw_automation_link_classify(true, &def_view, &sched_view);
+}
+
 esp_err_t claw_automation_sync_scheduler(const claw_automation_def_t *def)
 {
     cap_scheduler_item_t item;
@@ -308,10 +381,29 @@ esp_err_t claw_automation_sync_scheduler(const claw_automation_def_t *def)
     if (err != ESP_OK) {
         return err;
     }
+    /* Runtime pause state is part of the link. Never discard these errors: an
+     * API success must not leave the definition enabled while the scheduler
+     * stays paused (or disabled while it keeps firing). */
     if (def->paused) {
-        (void)cap_scheduler_pause(item.id);
-    } else if (def->enabled) {
-        (void)cap_scheduler_resume(item.id);
+        err = cap_scheduler_pause(item.id);
+    } else if (!def->enabled) {
+        err = cap_scheduler_enable(item.id, false);
+    } else {
+        err = cap_scheduler_resume(item.id);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "scheduler runtime state sync failed for %s: %s",
+                 item.id, esp_err_to_name(err));
+        return err;
+    }
+    /* Read the durable/in-memory result back and prove the exact link rather
+     * than trusting the write calls. */
+    claw_automation_link_state_t state = claw_automation_link_state_for(def);
+
+    if (state != CLAW_AUTOMATION_LINK_OK) {
+        ESP_LOGE(TAG, "scheduler verification failed for %s: %s",
+                 item.id, claw_automation_link_state_name(state));
+        return ESP_ERR_INVALID_STATE;
     }
     return ESP_OK;
 }

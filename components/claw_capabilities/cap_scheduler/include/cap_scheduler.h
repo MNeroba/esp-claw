@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "claw_automation_acceptance.h"
 #include "claw_event_publisher.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
@@ -60,6 +61,12 @@ typedef struct {
     char text[CAP_SCHEDULER_TEXT_LEN];
     char payload_json[CAP_SCHEDULER_PAYLOAD_LEN];
     int max_runs;
+    /**
+     * Revision of the owning Automation definition this managed entry was
+     * synced from. 0 means a legacy/unjournaled entry and must not be treated
+     * as a proven match. Ordinary (non-automation) schedules keep 0.
+     */
+    uint32_t managed_revision;
 } cap_scheduler_item_t;
 
 typedef struct {
@@ -72,6 +79,21 @@ typedef struct {
     int missed_count;
     esp_err_t last_error_code;
 } cap_scheduler_snapshot_t;
+
+/**
+ * Durable acceptance record of the latest occurrence of one schedule.
+ * `state` is the AUTO-01 contract: OWNED means the scheduler wrote this record
+ * before publishing; PUBLISHED means only the event-router handoff succeeded;
+ * DISPATCHED means the Automation Manager persisted its queued execution;
+ * REJECTED/UNCERTAIN are reported, never retried automatically.
+ */
+typedef struct {
+    uint32_t seq;
+    int64_t planned_time_ms;
+    char event_id[CLAW_AUTOMATION_ACCEPT_EVENT_ID_LEN];
+    claw_automation_accept_state_t state;
+    esp_err_t error_code;
+} cap_scheduler_acceptance_t;
 
 typedef claw_event_publish_fn cap_scheduler_publish_fn;
 
@@ -114,6 +136,27 @@ esp_err_t cap_scheduler_get_capacity(uint32_t *out_used,
                                      uint32_t *out_max,
                                      uint32_t *out_managed);
 esp_err_t cap_scheduler_get_state_json(const char *id, char *buf, size_t size);
+/**
+ * @brief Read the durable acceptance record of the latest occurrence.
+ *
+ * `NONE` means no proof exists (legacy entry or never fired). Do not interpret
+ * a scheduler success as execution: only `PUBLISHED`/`DISPATCHED` satisfy the
+ * acknowledgment contract, and `DISPATCHED` is still not delivery.
+ */
+esp_err_t cap_scheduler_get_acceptance(const char *id, cap_scheduler_acceptance_t *out);
+/**
+ * @brief Report the Automation Manager's durable-queue outcome for an event.
+ *
+ * Matched by the scheduler-generated event id (`sch-...`). `result` is the
+ * manager's durable queue result; `ESP_OK` marks the occurrence DISPATCHED,
+ * any other value marks it REJECTED. Returns ESP_ERR_NOT_FOUND when the event
+ * does not belong to a current acceptance record; nothing is guessed.
+ */
+esp_err_t cap_scheduler_note_dispatch(const char *event_id, esp_err_t result);
+/** Visit managed (`auto_*`) scheduler entries without rendering JSON. */
+typedef esp_err_t (*cap_scheduler_managed_visit_fn)(const cap_scheduler_snapshot_t *snapshot,
+                                                    void *ctx);
+esp_err_t cap_scheduler_for_each_managed(cap_scheduler_managed_visit_fn visit, void *ctx);
 /**
  * @brief Compute the next @p count fire times for an item without storing it.
  *

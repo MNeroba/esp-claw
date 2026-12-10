@@ -143,6 +143,21 @@ static struct {
     volatile bool txn_dirty;
     bool slot_blocked;
     uint32_t next_exec_seq;
+    /* Bounded AUTO-02 reconciliation report (no history, no permanent task). */
+    unsigned link_checked;
+    unsigned link_repaired;
+    unsigned link_diverged;
+    unsigned link_orphans;
+    unsigned link_unreadable;
+    char link_last_id[CLAW_AUTOMATION_ID_LEN];
+    /* Deferred AUTO-01 outcomes: the router task owns its lock while it calls
+     * automation_dispatch, so the scheduler journal is updated by the worker
+     * instead of taking the scheduler lock under the router lock. */
+    struct {
+        char event_id[64];
+        esp_err_t result;
+    } scheduler_notes[CLAW_AUTOMATION_QUEUE_LEN];
+    size_t scheduler_note_count;
 } s_run;
 
 static void automation_lock(void)
@@ -162,7 +177,9 @@ static void automation_unlock(void)
 static bool automation_storage_available(void);
 static void automation_handle_misfire(void);
 static void automation_reconcile_transactions(void);
+static bool automation_reconcile_links_locked(void);
 static void automation_mark_txn_dirty(void);
+static bool queue_remove(const char *exec_id);
 
 static int64_t automation_wall_ms(void)
 {
@@ -240,21 +257,16 @@ static bool queue_pop(automation_queue_item_t *out)
     return ok;
 }
 
-static bool queue_reserve(const automation_queue_item_t *item)
+static bool queue_reserve_locked(const automation_queue_item_t *item)
 {
-    bool ok = false;
-
-    automation_lock();
     if (s_run.active_automation_id[0] &&
             strcmp(s_run.active_automation_id, item->automation_id) == 0) {
-        automation_unlock();
         return false;
     }
     for (size_t i = 0; i < s_run.count; i++) {
         size_t index = (s_run.head + i) % CLAW_AUTOMATION_QUEUE_LEN;
 
         if (strcmp(s_run.queue[index].automation_id, item->automation_id) == 0) {
-            automation_unlock();
             return false;
         }
     }
@@ -263,13 +275,121 @@ static bool queue_reserve(const automation_queue_item_t *item)
 
         s_run.queue[tail] = *item;
         s_run.count++;
-        ok = true;
+        return true;
+    }
+    return false;
+}
+
+static bool queue_has_automation_locked(const char *automation_id)
+{
+    if (!automation_id || !automation_id[0]) {
+        return false;
+    }
+    if (s_run.active_automation_id[0] &&
+            strcmp(s_run.active_automation_id, automation_id) == 0) {
+        return true;
+    }
+    for (size_t i = 0; i < s_run.count; i++) {
+        size_t index = (s_run.head + i) % CLAW_AUTOMATION_QUEUE_LEN;
+
+        if (strcmp(s_run.queue[index].automation_id, automation_id) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Reserve one queue slot and persist the QUEUED execution record before the
+ * worker can observe the item. AUTO-01: the manager acknowledges a run only
+ * after this durable record exists; boot recovery (mark_interrupted) then
+ * reports a queued-but-not-started run as interrupted instead of losing it.
+ *
+ * The automation mutex is held across the record write so the worker cannot
+ * pop a slot whose execution record is not durable yet. The bounded write is
+ * the same one the previous "running" record needed.
+ */
+static esp_err_t queue_reserve_durable(const automation_queue_item_t *item,
+                                       const claw_automation_def_t *def)
+{
+    claw_automation_execution_t exec = {0};
+    esp_err_t err;
+
+    if (!item || !item->automation_id[0] || !item->exec_id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    automation_lock();
+    if (!queue_reserve_locked(item)) {
+        automation_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
+    strlcpy(exec.id, item->exec_id, sizeof(exec.id));
+    strlcpy(exec.automation_id, item->automation_id, sizeof(exec.automation_id));
+    strlcpy(exec.event_id, item->event_id, sizeof(exec.event_id));
+    if (def) {
+        strlcpy(exec.automation_name, def->name, sizeof(exec.automation_name));
+    }
+    exec.scheduled_ms = item->scheduled_ms;
+    exec.state = CLAW_AUTOMATION_STATE_QUEUED;
+    err = claw_automation_store_write_running(&exec);
+    if (err != ESP_OK) {
+        (void)queue_remove(item->exec_id);
+        automation_unlock();
+        ESP_LOGE(TAG, "could not persist queued execution %s: %s",
+                 item->exec_id, esp_err_to_name(err));
+        return err;
     }
     automation_unlock();
-    if (ok && s_run.wake) {
+    if (s_run.wake) {
         xSemaphoreGive(s_run.wake);
     }
-    return ok;
+    return ESP_OK;
+}
+
+static void automation_note_scheduler_dispatch(const char *event_id, esp_err_t result)
+{
+    if (!event_id || !event_id[0]) {
+        return;
+    }
+    automation_lock();
+    if (s_run.scheduler_note_count < CLAW_AUTOMATION_QUEUE_LEN) {
+        size_t slot = s_run.scheduler_note_count++;
+
+        strlcpy(s_run.scheduler_notes[slot].event_id, event_id,
+                sizeof(s_run.scheduler_notes[slot].event_id));
+        s_run.scheduler_notes[slot].result = result;
+    } else {
+        ESP_LOGW(TAG, "scheduler outcome queue full; %s remains accepted-pending",
+                 event_id);
+    }
+    automation_unlock();
+}
+
+/* Runs without the automation mutex: cap_scheduler_note_dispatch takes the
+ * scheduler mutex, and the scheduler task must never be asked for it while the
+ * event-router task holds its own lock. */
+static void automation_flush_scheduler_notes(void)
+{
+    struct {
+        char event_id[64];
+        esp_err_t result;
+    } pending[CLAW_AUTOMATION_QUEUE_LEN];
+    size_t count;
+
+    automation_lock();
+    count = s_run.scheduler_note_count;
+    memcpy(pending, s_run.scheduler_notes, count * sizeof(pending[0]));
+    s_run.scheduler_note_count = 0;
+    automation_unlock();
+    for (size_t i = 0; i < count; i++) {
+        esp_err_t note = cap_scheduler_note_dispatch(pending[i].event_id,
+                                                     pending[i].result);
+
+        if (note != ESP_OK && note != ESP_ERR_NOT_FOUND) {
+            ESP_LOGW(TAG, "could not record scheduler dispatch outcome for %s: %s",
+                     pending[i].event_id, esp_err_to_name(note));
+        }
+    }
 }
 
 static bool queue_remove(const char *exec_id)
@@ -1395,6 +1515,7 @@ static void automation_worker(void *arg)
     for (;;) {
         automation_queue_item_t item;
 
+        automation_flush_scheduler_notes();
         if (s_run.slot_blocked) {
             /* Wait for the exact request that could not be drained before
              * accepting anything else from the queue. */
@@ -1426,6 +1547,99 @@ static esp_err_t load_or_default(const char *id, claw_automation_def_t *def)
     esp_err_t err = claw_automation_store_load_def(id, def, &instruction);
 
     free(instruction);
+    return err;
+}
+
+/* ---- AUTO-02 coordinated mutation hooks -------------------------------- */
+
+static esp_err_t automation_mutation_begin_txn(void *ctx,
+                                               const claw_automation_def_t *def,
+                                               const char *instruction)
+{
+    (void)ctx;
+    cJSON *txn_def = claw_automation_def_to_json(def);
+    esp_err_t err = txn_def ?
+                    claw_automation_store_begin_txn(def->id, txn_def, instruction) :
+                    ESP_ERR_NO_MEM;
+
+    cJSON_Delete(txn_def);
+    return err;
+}
+
+static esp_err_t automation_mutation_commit_txn(void *ctx, const char *id)
+{
+    (void)ctx;
+    return claw_automation_store_commit_txn(id);
+}
+
+static esp_err_t automation_mutation_save_def(void *ctx,
+                                              const claw_automation_def_t *def,
+                                              const char *instruction)
+{
+    (void)ctx;
+    return claw_automation_store_save_def(def, instruction);
+}
+
+static esp_err_t automation_mutation_delete_def(void *ctx, const char *id)
+{
+    (void)ctx;
+    return claw_automation_store_delete_def(id);
+}
+
+static esp_err_t automation_mutation_sync_scheduler(void *ctx,
+                                                    const claw_automation_def_t *def)
+{
+    (void)ctx;
+    return claw_automation_sync_scheduler(def);
+}
+
+static esp_err_t automation_mutation_remove_scheduler(void *ctx, const char *id)
+{
+    (void)ctx;
+    esp_err_t err = claw_automation_remove_scheduler(id);
+
+    /* Already absent is the requested outcome; any other failure leaves the
+     * definition in place so the API never claims a half-applied delete. */
+    return err == ESP_ERR_NOT_FOUND ? ESP_OK : err;
+}
+
+static const claw_automation_mutation_ops_t s_automation_mutation_ops = {
+    .ctx = NULL,
+    .begin_txn = automation_mutation_begin_txn,
+    .commit_txn = automation_mutation_commit_txn,
+    .save_def = automation_mutation_save_def,
+    .delete_def = automation_mutation_delete_def,
+    .sync_scheduler = automation_mutation_sync_scheduler,
+    .remove_scheduler = automation_mutation_remove_scheduler,
+};
+
+static esp_err_t automation_apply_mutation(claw_automation_mutation_t mutation,
+                                           const char *id,
+                                           const claw_automation_def_t *previous,
+                                           const char *previous_instruction,
+                                           const claw_automation_def_t *target,
+                                           const char *instruction)
+{
+    claw_automation_mutation_report_t report = {0};
+    esp_err_t err = claw_automation_link_mutate(&s_automation_mutation_ops, NULL,
+                                                mutation, id,
+                                                previous, previous_instruction,
+                                                target, instruction, &report);
+
+    if (report.journal_open) {
+        /* Boot reconciliation must retry the journal, never guess the state. */
+        automation_mark_txn_dirty();
+    }
+    if (report.rollback_failed) {
+        ESP_LOGE(TAG, "mutation %d for %s could not restore the previous state; "
+                 "journal retained for boot reconciliation", (int)mutation, id);
+    }
+    if (err != ESP_OK) {
+        /* A failed mutation may have written the definition before the
+         * scheduler refused the change. Schedule the complete link scan so the
+         * pair is repaired or reported; the API still returns the error. */
+        automation_mark_txn_dirty();
+    }
     return err;
 }
 
@@ -1500,53 +1714,15 @@ esp_err_t claw_automation_create(const claw_automation_def_t *def,
         return ESP_ERR_INVALID_STATE;
     }
     free(existing);
-    cJSON *txn_def = claw_automation_def_to_json(copy);
-    esp_err_t txn_err = txn_def ? claw_automation_store_begin_txn(copy->id, txn_def,
-                                                                 instruction ? instruction : "") :
-                         ESP_ERR_NO_MEM;
-
-    cJSON_Delete(txn_def);
-    if (txn_err != ESP_OK) {
-        free(copy);
-        automation_unlock();
-        return txn_err;
+    err_code = automation_apply_mutation(CLAW_AUTOMATION_MUTATION_CREATE,
+                                         copy->id, NULL, NULL,
+                                         copy, instruction ? instruction : "");
+    if (err_code == ESP_OK) {
+        strlcpy(out_id, copy->id, out_id_size);
     }
-    automation_mark_txn_dirty();
-    err_code = claw_automation_store_save_def(copy, instruction ? instruction : "");
-    if (err_code != ESP_OK) {
-        esp_err_t cleanup = claw_automation_store_delete_def(copy->id);
-
-        if (cleanup == ESP_OK && claw_automation_store_commit_txn(copy->id) != ESP_OK) {
-            automation_mark_txn_dirty();
-        } else if (cleanup != ESP_OK) {
-            automation_mark_txn_dirty(); /* keep journal for diagnostics/recovery */
-        }
-        free(copy);
-        automation_unlock();
-        return err_code;
-    }
-    err_code = claw_automation_sync_scheduler(copy);
-    if (err_code != ESP_OK) {
-        ESP_LOGW(TAG, "scheduler sync failed, rolling back: %s",
-                 esp_err_to_name(err_code));
-        esp_err_t cleanup = claw_automation_store_delete_def(copy->id);
-
-        if (cleanup == ESP_OK && claw_automation_store_commit_txn(copy->id) != ESP_OK) {
-            automation_mark_txn_dirty();
-        } else if (cleanup != ESP_OK) {
-            automation_mark_txn_dirty();
-        }
-        free(copy);
-        automation_unlock();
-        return err_code;
-    }
-    if (claw_automation_store_commit_txn(copy->id) != ESP_OK) {
-        automation_mark_txn_dirty();
-    }
-    strlcpy(out_id, copy->id, out_id_size);
     free(copy);
     automation_unlock();
-    return ESP_OK;
+    return err_code;
 }
 
 esp_err_t claw_automation_update(const char *id,
@@ -1582,7 +1758,8 @@ esp_err_t claw_automation_update(const char *id,
         automation_unlock();
         return err_code;
     }
-    if (expected_revision != 0 && current->revision != expected_revision) {
+    if (!claw_automation_link_revision_matches(current->revision,
+                                               expected_revision)) {
         free(current_instruction);
         free(current);
         free(copy);
@@ -1603,40 +1780,10 @@ esp_err_t claw_automation_update(const char *id,
         automation_unlock();
         return err_code;
     }
-    cJSON *txn_def = claw_automation_def_to_json(copy);
-    esp_err_t txn_err = txn_def ? claw_automation_store_begin_txn(copy->id, txn_def,
-                                                                 instruction ? instruction : "") :
-                         ESP_ERR_NO_MEM;
-
-    cJSON_Delete(txn_def);
-    if (txn_err != ESP_OK) {
-        free(current_instruction);
-        free(copy);
-        automation_unlock();
-        return txn_err;
-    }
-    automation_mark_txn_dirty();
-    err_code = claw_automation_store_save_def(copy, instruction ? instruction : "");
-    if (err_code == ESP_OK) {
-        err_code = claw_automation_sync_scheduler(copy);
-    }
-    if (err_code != ESP_OK) {
-        /* Restore the previous definition + instruction; never report a
-         * successful update when the scheduler entry is inconsistent. */
-        esp_err_t restore = claw_automation_store_save_def(
-                                &old, current_instruction ? current_instruction : "");
-
-        if (restore == ESP_OK) {
-            if (claw_automation_store_commit_txn(copy->id) != ESP_OK) {
-                automation_mark_txn_dirty();
-            }
-        } else {
-            /* Leave the transaction for boot reconciliation (roll forward). */
-            ESP_LOGE(TAG, "update rollback failed; transaction kept for recovery");
-        }
-    } else if (claw_automation_store_commit_txn(copy->id) != ESP_OK) {
-        automation_mark_txn_dirty();
-    }
+    err_code = automation_apply_mutation(CLAW_AUTOMATION_MUTATION_UPDATE,
+                                         id, &old,
+                                         current_instruction ? current_instruction : "",
+                                         copy, instruction ? instruction : "");
     free(current_instruction);
     free(copy);
     automation_unlock();
@@ -1649,102 +1796,72 @@ esp_err_t claw_automation_remove(const char *id)
         return ESP_ERR_INVALID_ARG;
     }
     automation_lock();
-    /* Remove the journal first: a crash after this point can leave the old
-     * definition, but can never resurrect a deleted automation. */
-    esp_err_t err = claw_automation_store_commit_txn(id);
+    /* Ordering inside the coordinator: scheduler entry -> journal ->
+     * definition. A failure is reported and never leaves a "successful"
+     * delete with a ghost schedule behind. */
+    esp_err_t err = automation_apply_mutation(CLAW_AUTOMATION_MUTATION_DELETE,
+                                              id, NULL, NULL, NULL, NULL);
 
-    if (err == ESP_OK) {
-        (void)claw_automation_remove_scheduler(id);
-        err = claw_automation_store_delete_def(id);
-    }
     automation_mark_txn_dirty();
+    automation_unlock();
+    return err;
+}
+
+static esp_err_t automation_set_flag(const char *id,
+                                     claw_automation_mutation_t mutation,
+                                     bool change_enabled,
+                                     bool enabled,
+                                     bool change_paused,
+                                     bool paused)
+{
+    if (!id || !id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    automation_lock();
+    claw_automation_def_t def;
+    char *instruction = NULL;
+    esp_err_t err = claw_automation_store_load_def(id, &def, &instruction);
+
+    if (err != ESP_OK) {
+        free(instruction);
+        automation_unlock();
+        return err;
+    }
+    claw_automation_def_t old = def;
+
+    if (change_enabled) {
+        def.enabled = enabled;
+    }
+    if (change_paused) {
+        def.paused = paused;
+    }
+    def.revision++;
+    err = automation_apply_mutation(mutation, id, &old,
+                                    instruction ? instruction : "",
+                                    &def, instruction ? instruction : "");
+    free(instruction);
     automation_unlock();
     return err;
 }
 
 esp_err_t claw_automation_set_enabled(const char *id, bool enabled)
 {
-    if (!id || !id[0]) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    automation_lock();
-    claw_automation_def_t def;
-    char *instruction = NULL;
-    esp_err_t err = claw_automation_store_load_def(id, &def, &instruction);
-
-    if (err != ESP_OK) {
-        free(instruction);
-        automation_unlock();
-        return err;
-    }
-    def.enabled = enabled;
-    def.revision++;
-    err = claw_automation_store_save_def(&def, instruction ? instruction : "");
-    if (err == ESP_OK) {
-        (void)claw_automation_sync_scheduler(&def);
-    }
-    automation_mark_txn_dirty();
-    free(instruction);
-    automation_unlock();
-    return err;
+    return automation_set_flag(id,
+                               enabled ? CLAW_AUTOMATION_MUTATION_ENABLE :
+                                         CLAW_AUTOMATION_MUTATION_DISABLE,
+                               true, enabled, false, false);
 }
 
 esp_err_t claw_automation_pause(const char *id)
 {
-    if (!id || !id[0]) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    automation_lock();
-    claw_automation_def_t def;
-    char *instruction = NULL;
-    esp_err_t err = claw_automation_store_load_def(id, &def, &instruction);
-
-    if (err != ESP_OK) {
-        free(instruction);
-        automation_unlock();
-        return err;
-    }
-    def.paused = true;
-    def.revision++;
-    err = claw_automation_store_save_def(&def, instruction ? instruction : "");
-    if (err == ESP_OK) {
-        char sched_id[CAP_SCHEDULER_ID_LEN];
-
-        snprintf(sched_id, sizeof(sched_id), "auto_%s", id);
-        (void)cap_scheduler_pause(sched_id);
-    }
-    automation_mark_txn_dirty();
-    free(instruction);
-    automation_unlock();
-    return err;
+    return automation_set_flag(id, CLAW_AUTOMATION_MUTATION_PAUSE,
+                               false, true, true, true);
 }
 
 esp_err_t claw_automation_resume(const char *id)
 {
-    if (!id || !id[0]) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    automation_lock();
-    claw_automation_def_t def;
-    char *instruction = NULL;
-    esp_err_t err = claw_automation_store_load_def(id, &def, &instruction);
-
-    if (err != ESP_OK) {
-        free(instruction);
-        automation_unlock();
-        return err;
-    }
-    def.paused = false;
-    def.enabled = true;
-    def.revision++;
-    err = claw_automation_store_save_def(&def, instruction ? instruction : "");
-    if (err == ESP_OK) {
-        (void)claw_automation_sync_scheduler(&def);
-    }
-    automation_mark_txn_dirty();
-    free(instruction);
-    automation_unlock();
-    return err;
+    return automation_set_flag(id, CLAW_AUTOMATION_MUTATION_RESUME,
+                               true, true, true, false);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1759,14 +1876,31 @@ esp_err_t claw_automation_dispatch(const char *automation_id, const char *event_
     if (!automation_id || !automation_id[0]) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (load_or_default(automation_id, &def) != ESP_OK) {
-        return ESP_ERR_NOT_FOUND;
-    }
-    if (!def.enabled || def.paused) {
-        return ESP_ERR_INVALID_STATE;
-    }
     if (!s_run.misfire_checked) {
         automation_handle_misfire();
+    }
+    automation_lock();
+    if (load_or_default(automation_id, &def) != ESP_OK) {
+        automation_unlock();
+        /* Fail closed and make the scheduler acceptance record show that the
+         * event was not executed (orphan/removed definition). */
+        automation_note_scheduler_dispatch(event_id, ESP_ERR_NOT_FOUND);
+        return ESP_ERR_NOT_FOUND;
+    }
+    claw_automation_link_state_t link_state = claw_automation_link_state_for(&def);
+    bool duplicate = queue_has_automation_locked(automation_id);
+    claw_automation_link_dispatch_decision_t decision =
+        claw_automation_link_dispatch_decide(true, def.enabled, def.paused, false,
+                                             link_state, duplicate);
+
+    if (decision != CLAW_AUTOMATION_LINK_DISPATCH_QUEUE) {
+        automation_unlock();
+        ESP_LOGW(TAG,
+                 "dispatch rejected for %s: link=%s enabled=%d paused=%d duplicate=%d",
+                 automation_id, claw_automation_link_state_name(link_state),
+                 (int)def.enabled, (int)def.paused, (int)duplicate);
+        automation_note_scheduler_dispatch(event_id, ESP_ERR_INVALID_STATE);
+        return ESP_ERR_INVALID_STATE;
     }
     /* Interval catch-up fallback: the scheduler may skip past slots while the
      * clock is being restored, so compare the last successful run directly. */
@@ -1791,7 +1925,9 @@ esp_err_t claw_automation_dispatch(const char *automation_id, const char *event_
             run.scheduled_ms = now;
             strlcpy(run.event_id, "misfire-interval", sizeof(run.event_id));
             make_exec_id(run.exec_id, sizeof(run.exec_id));
-            if (queue_reserve(&run)) {
+            esp_err_t run_err = queue_reserve_durable(&run, &def);
+
+            if (run_err == ESP_OK) {
                 cJSON *st = NULL;
 
                 if (claw_automation_store_load_state(automation_id, &st) != ESP_OK ||
@@ -1806,6 +1942,8 @@ esp_err_t claw_automation_dispatch(const char *automation_id, const char *event_
                     cJSON_Delete(st);
                 }
                 ESP_LOGW(TAG, "interval misfire catch-up queued for %s", automation_id);
+                automation_unlock();
+                automation_note_scheduler_dispatch(event_id, ESP_OK);
                 return ESP_OK;
             }
         }
@@ -1814,10 +1952,16 @@ esp_err_t claw_automation_dispatch(const char *automation_id, const char *event_
     strlcpy(item.event_id, event_id ? event_id : "", sizeof(item.event_id));
     item.scheduled_ms = automation_wall_ms();
     make_exec_id(item.exec_id, sizeof(item.exec_id));
-    if (!queue_reserve(&item)) {
-        ESP_LOGW(TAG, "execution already queued/running; dropping %s", automation_id);
-        return ESP_ERR_INVALID_STATE;
+    esp_err_t err = queue_reserve_durable(&item, &def);
+
+    automation_unlock();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "execution not accepted (queued/running or not durable): %s",
+                 automation_id);
+        automation_note_scheduler_dispatch(event_id, err);
+        return err;
     }
+    automation_note_scheduler_dispatch(event_id, ESP_OK);
     return ESP_OK;
 }
 
@@ -1836,8 +1980,12 @@ esp_err_t claw_automation_run_now(const char *id, char *out_exec_id, size_t out_
     item.scheduled_ms = automation_wall_ms();
     item.manual = true;
     make_exec_id(item.exec_id, sizeof(item.exec_id));
-    if (!queue_reserve(&item)) {
-        return ESP_ERR_INVALID_STATE;
+    /* Run Now is also acknowledged only after the queued execution record is
+     * durable; a reboot then reports it interrupted rather than losing it. */
+    esp_err_t err = queue_reserve_durable(&item, &def);
+
+    if (err != ESP_OK) {
+        return err;
     }
     if (out_exec_id && out_size > 0) {
         strlcpy(out_exec_id, item.exec_id, out_size);
@@ -2390,6 +2538,14 @@ esp_err_t claw_automation_runtime_json(char **out_json)
     }
     cJSON_AddNumberToObject(root, "queue_depth", s_run.count);
     cJSON_AddBoolToObject(root, "slot_blocked", s_run.slot_blocked);
+    cJSON_AddNumberToObject(root, "link_checked", s_run.link_checked);
+    cJSON_AddNumberToObject(root, "link_repaired", s_run.link_repaired);
+    cJSON_AddNumberToObject(root, "link_diverged", s_run.link_diverged);
+    cJSON_AddNumberToObject(root, "link_orphans", s_run.link_orphans);
+    cJSON_AddNumberToObject(root, "link_unreadable", s_run.link_unreadable);
+    if (s_run.link_last_id[0]) {
+        cJSON_AddStringToObject(root, "link_last_id", s_run.link_last_id);
+    }
     automation_unlock();
     cJSON_AddItemToObject(root, "queue", queue);
     *out_json = cJSON_PrintUnformatted(root);
@@ -2472,27 +2628,163 @@ static void automation_mark_txn_dirty(void)
 static bool automation_scheduler_matches(const char *id,
                                          const claw_automation_def_t *def)
 {
-    cap_scheduler_item_t item;
-    cap_scheduler_snapshot_t snapshot;
-    char sched_id[CAP_SCHEDULER_ID_LEN];
+    (void)id;
+    return claw_automation_link_state_for(def) == CLAW_AUTOMATION_LINK_OK;
+}
 
-    if (claw_automation_build_scheduler_item(def, &item) != ESP_OK) {
+static void automation_link_report(const char *id,
+                                   claw_automation_link_state_t state,
+                                   bool repaired)
+{
+    if (repaired) {
+        s_run.link_repaired++;
+        ESP_LOGW(TAG, "repaired scheduler link for %s (%s)",
+                 id, claw_automation_link_state_name(state));
+        return;
+    }
+    s_run.link_diverged++;
+    strlcpy(s_run.link_last_id, id, sizeof(s_run.link_last_id));
+    ESP_LOGW(TAG, "scheduler link for %s is %s; reported, not guessed",
+             id, claw_automation_link_state_name(state));
+}
+
+typedef struct {
+    char (*ids)[CAP_SCHEDULER_ID_LEN];
+    size_t count;
+    size_t max;
+} automation_managed_ids_t;
+
+static esp_err_t automation_collect_managed_visit(const cap_scheduler_snapshot_t *snapshot,
+                                                  void *ctx)
+{
+    automation_managed_ids_t *collect = ctx;
+
+    if (!snapshot || !collect || collect->count >= collect->max) {
+        return ESP_OK;
+    }
+    const char *id = snapshot->item.event_key[0] ? snapshot->item.event_key : NULL;
+
+    if (!id) {
+        return ESP_OK; /* cannot prove linkage for an unkeyed entry */
+    }
+    strlcpy(collect->ids[collect->count], id, CAP_SCHEDULER_ID_LEN);
+    collect->count++;
+    return ESP_OK;
+}
+
+/**
+ * Complete AUTO-02 reconciliation: every definition is compared with its
+ * managed scheduler entry, and every managed entry is checked for a readable
+ * definition. Missing/mismatched entries are repaired through the normal
+ * scheduler update path (counters preserved); orphan/unreadable state is only
+ * reported because a definition file may be temporarily unreadable.
+ *
+ * Caller holds the recursive automation mutex. Returns false when a repair
+ * failed and the scan should be retried; ambiguity itself does not loop.
+ */
+static bool automation_reconcile_links_locked(void)
+{
+    bool retry = false;
+    char *json = NULL;
+    cJSON *array = NULL;
+    cJSON *item = NULL;
+
+    s_run.link_checked = 0;
+    s_run.link_repaired = 0;
+    s_run.link_diverged = 0;
+    s_run.link_orphans = 0;
+    s_run.link_unreadable = 0;
+    s_run.link_last_id[0] = '\0';
+
+    if (claw_automation_store_list_json(0, CLAW_AUTOMATION_LINK_SCAN_MAX, NULL,
+                                        &json) != ESP_OK || !json) {
+        s_run.link_unreadable++;
         return false;
     }
-    snprintf(sched_id, sizeof(sched_id), "auto_%s", id);
-    if (cap_scheduler_get_snapshot(sched_id, &snapshot) != ESP_OK) {
+    array = cJSON_Parse(json);
+    free(json);
+    if (!cJSON_IsArray(array)) {
+        cJSON_Delete(array);
         return false;
     }
-    return item.kind == snapshot.item.kind &&
-           item.enabled == snapshot.item.enabled &&
-           item.start_at_ms == snapshot.item.start_at_ms &&
-           item.end_at_ms == snapshot.item.end_at_ms &&
-           item.interval_ms == snapshot.item.interval_ms &&
-           item.max_runs == snapshot.item.max_runs &&
-           strcmp(item.cron_expr, snapshot.item.cron_expr) == 0 &&
-           strcmp(item.event_type, snapshot.item.event_type) == 0 &&
-           strcmp(item.event_key, snapshot.item.event_key) == 0 &&
-           strcmp(item.text, snapshot.item.text) == 0;
+    cJSON_ArrayForEach(item, array) {
+        claw_automation_def_t def;
+        claw_automation_def_t checked;
+
+        if (claw_automation_def_from_json(item, &def) != ESP_OK || !def.id[0]) {
+            s_run.link_unreadable++;
+            continue;
+        }
+        /* Prove the file named by the id really describes this definition;
+         * otherwise the scan would repair a link from another task's file. */
+        if (claw_automation_store_load_def_checked(def.id, &checked, NULL) != ESP_OK ||
+                strcmp(checked.id, def.id) != 0) {
+            s_run.link_unreadable++;
+            ESP_LOGW(TAG, "cannot verify definition file for %s; link reported, "
+                     "not guessed", def.id);
+            continue;
+        }
+        def = checked;
+        s_run.link_checked++;
+        claw_automation_link_state_t state = claw_automation_link_state_for(&def);
+        claw_automation_link_action_t action = claw_automation_link_action_for(state);
+
+        if (action == CLAW_AUTOMATION_LINK_ACTION_NONE) {
+            continue;
+        }
+        if (action == CLAW_AUTOMATION_LINK_ACTION_REPORT) {
+            if (state == CLAW_AUTOMATION_LINK_UNREADABLE) {
+                s_run.link_unreadable++;
+            }
+            automation_link_report(def.id, state, false);
+            continue;
+        }
+        esp_err_t err = claw_automation_sync_scheduler(&def);
+
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "could not reconcile scheduler link for %s (%s): %s",
+                     def.id, claw_automation_link_state_name(state),
+                     esp_err_to_name(err));
+            s_run.link_diverged++;
+            strlcpy(s_run.link_last_id, def.id, sizeof(s_run.link_last_id));
+            retry = true;
+        } else {
+            automation_link_report(def.id, state, true);
+        }
+    }
+    cJSON_Delete(array);
+
+    /* Orphan managed entries: a definition file may be missing or unreadable.
+     * Never delete, disable or rewrite it automatically; report it. */
+    automation_managed_ids_t collect = {
+        .ids = calloc(CLAW_AUTOMATION_LINK_SCAN_MAX, CAP_SCHEDULER_ID_LEN),
+        .count = 0,
+        .max = CLAW_AUTOMATION_LINK_SCAN_MAX,
+    };
+
+    if (!collect.ids) {
+        return false;
+    }
+    (void)cap_scheduler_for_each_managed(automation_collect_managed_visit, &collect);
+    for (size_t i = 0; i < collect.count; i++) {
+        claw_automation_def_t probe;
+
+        esp_err_t err = claw_automation_store_load_def(collect.ids[i], &probe, NULL);
+
+        if (err == ESP_ERR_NOT_FOUND) {
+            s_run.link_orphans++;
+            strlcpy(s_run.link_last_id, collect.ids[i], sizeof(s_run.link_last_id));
+            ESP_LOGW(TAG,
+                     "orphan managed scheduler entry auto_%s has no definition; "
+                     "left untouched", collect.ids[i]);
+        } else if (err != ESP_OK) {
+            s_run.link_unreadable++;
+            ESP_LOGW(TAG, "cannot prove managed scheduler entry auto_%s: %s",
+                     collect.ids[i], esp_err_to_name(err));
+        }
+    }
+    free(collect.ids);
+    return !retry;
 }
 
 static void automation_reconcile_transactions(void)
@@ -2610,6 +2902,12 @@ static void automation_reconcile_transactions(void)
     }
     cJSON_Delete(array);
     if (!retry) {
+        /* Dirty definitions are exactly the unjournaled enable/pause/delete
+         * class of AUTO-02 changes; a complete link scan now proves or
+         * reports every definition/scheduler pair, not only journal files. */
+        retry = !automation_reconcile_links_locked();
+    }
+    if (!retry) {
         s_run.txn_checked = true;
         s_run.txn_dirty = false;
     }
@@ -2707,8 +3005,8 @@ static void automation_handle_misfire(void)
             snprintf(run.event_id, sizeof(run.event_id), "misfire-%d",
                      snapshot.missed_count);
             make_exec_id(run.exec_id, sizeof(run.exec_id));
-            if (!queue_reserve(&run)) {
-                retry = true; /* queue full / already running: retry later */
+            if (queue_reserve_durable(&run, def) != ESP_OK) {
+                retry = true; /* queue full / already running / not durable */
                 free(def);
                 continue;
             }
@@ -2750,6 +3048,10 @@ esp_err_t claw_automation_start(void)
     }
     /* Recover execution/delivery records before the worker can consume work. */
     (void)claw_automation_store_mark_interrupted();
+    /* Bounded AUTO-02 scan before the scheduler starts firing: journal replay,
+     * then every definition/managed-entry link (repairs preserve counters and
+     * report orphan/unreadable state instead of deleting it). */
+    automation_reconcile_transactions();
     if (!s_run.task) {
         BaseType_t rc = xTaskCreateWithCaps(automation_worker, AUTOMATION_TASK_NAME,
                                             16384, NULL, 4, &s_run.task,

@@ -1,5 +1,49 @@
 # Automation host tests
 
+## AUTO-01/AUTO-02 acceptance, linkage and mutation policy
+
+```bash
+python3 run_automation_state_tests.py
+```
+
+The runner compiles the production pure-policy units
+`src/claw_automation_acceptance.c` and `src/claw_automation_link.c` as-is.
+Only the public definition type needs stubs for cJSON, FreeRTOS and esp_err;
+no ESP-IDF, board or DATA directory is required. AddressSanitizer,
+UndefinedBehaviorSanitizer and warnings-as-errors are enabled.
+
+AUTO-01 acceptance contract exercised:
+
+- a failed acceptance-record write produces `none`: the occurrence is not
+  published and the run counter is not advanced;
+- an owned occurrence becomes `published` only on a successful router
+  handoff; explicit rejection/timeout is terminal `rejected`; an ambiguous
+  attempt is `uncertain`;
+- manager dispatch success means `dispatched` (durable queued execution), not
+  executed/delivered; a failed manager queue is `rejected`;
+- boot reconciliation rewrites owned/published occurrences to `uncertain` and
+  never replays them; a one-shot is not reported `completed` in that state;
+- the same schedule id + planned occurrence time is deduplicated while owned,
+  published, dispatched or uncertain;
+- occurrence event ids are deterministic per schedule+time and collision-free
+  across schedules in the same tick.
+
+AUTO-02 linkage and mutation contract exercised:
+
+- classification distinguishes ok, missing, orphan, schedule mismatch,
+  revision mismatch, paused runtime mismatch, legacy/unproven and unreadable;
+- dispatch fails closed for every mismatch/orphan/unreadable state, keeps
+  legacy-unproven automations working until the startup scan links them, and
+  rejects a duplicate automation;
+- create/update/enable/disable/pause/resume use journal -> definition ->
+  scheduler sync/verify -> commit, and restore the previous definition and
+  instruction when the scheduler rejects or times out;
+- a rollback failure retains the journal and reports it (never silently
+  guessed); a commit failure after a verified sync is an explicit recoverable
+  pending transaction;
+- delete removes the scheduler entry first, keeps the definition when that
+  removal fails, and never reports success for a partial delete.
+
 ## CORE-02 retry and outcome policy
 
 ```bash
