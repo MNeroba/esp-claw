@@ -7,6 +7,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,10 +27,18 @@ typedef struct {
     const char *default_value;
     size_t offset;
     size_t size;
+    /* SIZE_MAX for required settings. Optional settings point at the bool that
+     * records whether the stored value could be read. */
+    size_t available_offset;
 } app_config_field_t;
 
 #define APP_CONFIG_FIELD(member, nvs_key, default_literal) \
-    { nvs_key, default_literal, offsetof(app_config_t, member), sizeof(((app_config_t *)0)->member) }
+    { nvs_key, default_literal, offsetof(app_config_t, member), \
+      sizeof(((app_config_t *)0)->member), SIZE_MAX }
+
+#define APP_CONFIG_OPTIONAL_FIELD(member, nvs_key, default_literal, available_member) \
+    { nvs_key, default_literal, offsetof(app_config_t, member), \
+      sizeof(((app_config_t *)0)->member), offsetof(app_config_t, available_member) }
 
 #define APP_DEFAULT_LLM_API_KEY              ""
 #define APP_DEFAULT_LLM_BACKEND_TYPE         ""
@@ -114,7 +123,8 @@ static const app_config_field_t s_fields[] = {
     APP_CONFIG_FIELD(llm_visible_cap_groups, "vis_cap_groups", APP_DEFAULT_LLM_VISIBLE_CAP_GROUPS),
     APP_CONFIG_FIELD(enabled_lua_modules, "en_lua_mods", APP_DEFAULT_ENABLED_LUA_MODULES),
     APP_CONFIG_FIELD(time_timezone, "time_timezone", APP_DEFAULT_TIME_TIMEZONE),
-    APP_CONFIG_FIELD(led_indicator, "led_indicator", APP_INDICATOR_DEFAULT),
+    APP_CONFIG_OPTIONAL_FIELD(led_indicator, "led_indicator", APP_INDICATOR_DEFAULT,
+                              led_indicator_available),
 };
 
 static inline char *app_config_field_ptr(app_config_t *config, const app_config_field_t *field)
@@ -125,6 +135,15 @@ static inline char *app_config_field_ptr(app_config_t *config, const app_config_
 static inline const char *app_config_field_cptr(const app_config_t *config, const app_config_field_t *field)
 {
     return (const char *)config + field->offset;
+}
+
+/* Availability flags belong to the in-RAM snapshot only and are never stored. */
+static inline bool *app_config_field_available(app_config_t *config, const app_config_field_t *field)
+{
+    if (field->available_offset == SIZE_MAX) {
+        return NULL;
+    }
+    return (bool *)((char *)config + field->available_offset);
 }
 
 static bool app_config_ap_behavior_is_valid(const char *ap_behavior)
@@ -205,6 +224,10 @@ void app_config_load_defaults(app_config_t *config)
         strlcpy(app_config_field_ptr(config, &s_fields[i]),
                 s_fields[i].default_value ? s_fields[i].default_value : "",
                 s_fields[i].size);
+        bool *available = app_config_field_available(config, &s_fields[i]);
+        if (available) {
+            *available = true;
+        }
     }
 }
 
@@ -221,9 +244,24 @@ esp_err_t app_config_load(app_config_t *config)
                                                   app_config_field_ptr(config, &s_fields[i]),
                                                   s_fields[i].size,
                                                   s_fields[i].default_value);
-        if (err != ESP_OK) {
+        if (err == ESP_OK) {
+            continue;
+        }
+
+        bool *available = app_config_field_available(config, &s_fields[i]);
+        if (!available) {
             return err;
         }
+
+        /* An optional setting must not block startup. Keep the documented
+         * default in RAM, leave the stored value untouched for evidence and a
+         * later recovery, and let callers see that this snapshot is fallback. */
+        *available = false;
+        strlcpy(app_config_field_ptr(config, &s_fields[i]),
+                s_fields[i].default_value ? s_fields[i].default_value : "",
+                s_fields[i].size);
+        ESP_LOGW(TAG, "Optional setting %s is unavailable (%s); using default",
+                 s_fields[i].key, esp_err_to_name(err));
     }
 
     // Preserve the legacy provider when upgrading settings without a selection.

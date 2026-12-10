@@ -5,6 +5,8 @@
  */
 #pragma once
 
+#include <stdbool.h>
+
 #include "app_claw.h"
 #include "app_indicator.h"
 #include "esp_err.h"
@@ -66,6 +68,10 @@ typedef struct {
     char enabled_lua_modules[APP_CONFIG_STR_LEN];
     char time_timezone[APP_CONFIG_TIMEZONE_LEN];
     char led_indicator[APP_INDICATOR_CONFIG_LEN];
+    /* False when the optional indicator key could not be read. The text above
+     * is then the safe Off default, not an applied user setting: callers must
+     * not treat it as a valid snapshot for a live driver. */
+    bool led_indicator_available;
 } app_config_t;
 
 esp_err_t app_config_init(void);

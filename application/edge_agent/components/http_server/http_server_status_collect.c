@@ -1129,9 +1129,14 @@ static void collect_indicator(status_snapshot_t *snapshot, const app_config_t *c
 {
     http_server_ctx_t *ctx = http_server_ctx();
     if (ctx->services.update_indicator) {
-        ctx->services.update_indicator(snapshot->config_available && config ? config->led_indicator : NULL,
-                                       indicator_phase(snapshot), snapshot->captured_uptime_ms,
-                                       &snapshot->indicator);
+        /* An unreadable optional key leaves the safe Off default in config but
+         * is not an applied setting: pass NULL so a known live driver is kept. */
+        const char *settings =
+            snapshot->config_available && config && config->led_indicator_available
+                ? config->led_indicator
+                : NULL;
+        ctx->services.update_indicator(settings, indicator_phase(snapshot),
+                                       snapshot->captured_uptime_ms, &snapshot->indicator);
     }
 }
 

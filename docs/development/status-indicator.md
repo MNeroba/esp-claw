@@ -54,6 +54,15 @@ where colours are six hexadecimal digits, and brightness is 0–100.
 The app config schema version is unchanged; existing installations default
 to Off. Settings and firmware are not written during ordinary status samples.
 
+The key is optional. A missing key, invalid text, wrong NVS type, oversized
+value or read error never blocks boot: the loader keeps the Off default in
+RAM and leaves the stored value untouched, so a later successful read can
+apply it again. Invalid text is passed to the same parser, which falls back
+to Off and reports config_error. If the key cannot be read, the status
+collector passes no snapshot to the controller, which retains a known live
+driver instead of falsely releasing it. A full configuration save still
+commits the validated snapshot; loading alone never repairs or erases NVS.
+
 The existing /api/status device.status_indicator object, when supported,
 reports owned, phase, result and rgb. rgb is the last successfully written
 brightness-scaled integer (0xRRGGBB), or null when the indicator cannot know
@@ -65,6 +74,7 @@ device sample, not a claim that a just-saved draft has already been applied.
 From the repository root:
 
     python3 tools/tests/status_indicator/run_tests.py
+    python3 tools/tests/indicator_config/run_tests.py
 
 From application/edge_agent/components/http_server/frontend_source:
 
@@ -78,6 +88,12 @@ The local host regression compiled the actual C parser and controller with
 truncated settings, colour scaling, lease conflict, retry delay, unchanged
 sample suppression, manual/off transitions, driver create/refresh/delete
 errors, release failure, missing config, and a module-disabled profile.
+A second host regression compiled the production config loader and parser
+against a fake settings store; it covered a missing key, empty value,
+invalid text, wrong NVS type, oversized value and read error, verified that
+loading does not write the optional key, that unrelated settings survive,
+that a valid Off applies after recovery, and that a failed batch save still
+restores the previous snapshot.
 The production TypeScript codec passed strict compilation and the contract
 test (including 15 mode/brightness round trips). No full ESP-IDF or SolidJS
 build, browser run or physical LED test was performed in this environment.

@@ -421,8 +421,9 @@ void app_main(void)
     ESP_ERROR_CHECK(claw_hw_registry_create(&s_hw_registry));
     ESP_ERROR_CHECK(app_claw_hw_bridge_init(s_hw_registry));
     ESP_ERROR_CHECK(esp_board_manager_init());
-    /* Optional LED feedback must never prevent the device from booting.
-     * The status collector becomes the sole caller after HTTP startup. */
+    /* Optional LED feedback must never prevent the device from booting. The
+     * loader substitutes the Off default for an unreadable optional indicator
+     * key; the status collector becomes the sole caller after HTTP startup. */
     app_indicator_status_t indicator_boot;
     main_update_indicator(s_config->led_indicator, APP_INDICATOR_BOOT, 0, &indicator_boot);
     ESP_ERROR_CHECK(app_fs_init());
