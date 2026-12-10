@@ -666,6 +666,8 @@ async function parseError(response: Response, fallback: string): Promise<Error> 
   return new HttpError(fallback, response.status);
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+
 async function request<T>(
   url: string,
   init: RequestInit | undefined,
@@ -674,6 +676,7 @@ async function request<T>(
   const response = await fetch(url, {
     cache: 'no-store',
     ...init,
+    signal: init?.signal ?? AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) {
     throw await parseError(response, fallbackError);
