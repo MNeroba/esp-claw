@@ -16,11 +16,15 @@
 #include <unistd.h>
 
 #include "esp_log.h"
+#include "claw_utils_file_txn_journal.h"
 
 static const char *TAG = "claw_utils_file";
-#define TXN_SUFFIX ".claw-txn"
-#define TXN_NEW "/new"
-#define TXN_OLD "/old"
+#define TXN_SUFFIX CLAW_UTILS_TXN_DIR_SUFFIX
+#define TXN_NEW "/" CLAW_UTILS_TXN_STAGE_NAME
+#define TXN_OLD "/" CLAW_UTILS_TXN_BACKUP_NAME
+#define TXN_JOURNAL "/" CLAW_UTILS_TXN_JOURNAL_NAME
+
+#define TXN_PATH_COUNT 5
 
 struct claw_utils_file_txn {
     FILE *file;
@@ -28,8 +32,15 @@ struct claw_utils_file_txn {
     char *dir;
     char *stage;
     char *backup;
+    char *journal;
+    char *target_name;
+    uint64_t old_size;
+    uint64_t new_size;
     size_t bytes;
+    uint8_t phase;
+    uint8_t journal_record[CLAW_UTILS_TXN_JOURNAL_RECORD_SIZE];
     bool stage_owned;
+    bool backup_owned;
     bool failed;
     bool create_only;
     char paths[];
@@ -50,13 +61,97 @@ static bool file_size_matches(const char *path, uintmax_t bytes)
     return regular_file_info(path, &st) == 1 && (uintmax_t)st.st_size == bytes;
 }
 
-static void remove_owned_stage(claw_utils_file_txn_t txn)
+static bool write_full(int fd, const uint8_t *data, size_t size)
 {
-    if (txn->stage_owned && unlink(txn->stage) != 0 && errno != ENOENT) {
-        ESP_LOGW(TAG, "Cannot remove staged file %s errno=%d", txn->stage, errno);
+    size_t offset = 0;
+    while (offset < size) {
+        const ssize_t written = write(fd, data + offset, size - offset);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (written == 0) return false;
+        offset += (size_t)written;
     }
-    /* Never recursively delete a transaction directory or any unknown files. */
-    if (rmdir(txn->dir) != 0) {
+    return true;
+}
+
+/* Create or replace the fixed-size journal record.  Creation is exclusive so
+ * an existing name can never be adopted.  Updates are in-place roughly 291
+ * byte writes; a torn update invalidates the CRC and recovery then retains
+ * every artifact instead of guessing. */
+static esp_err_t journal_write(claw_utils_file_txn_t txn, bool create, uint8_t phase)
+{
+    if (!txn || !claw_utils_txn_phase_is_valid(phase)) return ESP_ERR_INVALID_ARG;
+    if (!claw_utils_file_txn_journal_encode(
+            phase,
+            txn->create_only ? (uint8_t)CLAW_UTILS_TXN_FLAG_CREATE_ONLY : 0u,
+            txn->target_name, txn->old_size, txn->new_size,
+            txn->journal_record, sizeof(txn->journal_record))) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    int flags = O_WRONLY;
+    if (create) flags |= O_CREAT | O_EXCL;
+    const int fd = open(txn->journal, flags, 0600);
+    if (fd < 0) return ESP_FAIL;
+
+    esp_err_t err = ESP_OK;
+    struct stat st;
+    if (!create) {
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+            st.st_size != (off_t)sizeof(txn->journal_record)) {
+            err = ESP_ERR_INVALID_STATE;
+        } else if (lseek(fd, 0, SEEK_SET) != 0) {
+            err = ESP_FAIL;
+        }
+    }
+    if (err == ESP_OK && !write_full(fd, txn->journal_record, sizeof(txn->journal_record))) {
+        err = ESP_FAIL;
+    }
+    if (err == ESP_OK && fsync(fd) != 0) {
+        err = ESP_FAIL;
+    }
+    if (close(fd) != 0 && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    if (err != ESP_OK && create) {
+        /* We created this journal name exclusively, so removing a partial
+         * record is safe.  Do not recurse into anything else. */
+        (void)unlink(txn->journal);
+    }
+    if (err == ESP_OK) txn->phase = phase;
+    return err;
+}
+
+static bool unlink_checked(const char *path)
+{
+    if (unlink(path) == 0 || errno == ENOENT) return true;
+    ESP_LOGW(TAG, "Cannot remove transaction file %s errno=%d", path, errno);
+    return false;
+}
+
+/* Remove only entries this helper owns.  The directory is removed only after
+ * the journal is gone; any unexpected entry (or an I/O error) leaves the
+ * remaining metadata in place for explicit review. */
+static void txn_release(claw_utils_file_txn_t txn, bool remove_stage, bool remove_backup)
+{
+    if (remove_stage && txn->stage_owned) {
+        if (!unlink_checked(txn->stage)) return;
+        txn->stage_owned = false;
+    }
+    if (!remove_backup && txn->backup_owned) {
+        /* Abort never deletes the only preserved original. Keep the journal and
+         * directory for explicit recovery instead. */
+        ESP_LOGW(TAG, "Aborted transaction retains original backup in %s", txn->dir);
+        return;
+    }
+    if (remove_backup && txn->backup_owned) {
+        if (!unlink_checked(txn->backup)) return;
+        txn->backup_owned = false;
+    }
+    if (!unlink_checked(txn->journal)) return;
+    if (rmdir(txn->dir) != 0 && errno != ENOENT) {
         ESP_LOGW(TAG, "Transaction directory retained: %s errno=%d", txn->dir, errno);
     }
 }
@@ -67,11 +162,12 @@ void claw_utils_file_txn_abort(claw_utils_file_txn_t txn)
     if (txn->file && fclose(txn->file) != 0) {
         ESP_LOGW(TAG, "Failed to close aborted stage %s errno=%d", txn->stage, errno);
     }
-    remove_owned_stage(txn);
+    txn->file = NULL;
+    txn_release(txn, true, false);
     free(txn);
 }
 
-static esp_err_t txn_acquire(const char *path, claw_utils_file_txn_t *out)
+static esp_err_t txn_acquire(const char *path, bool create_only, claw_utils_file_txn_t *out)
 {
     if (!out) return ESP_ERR_INVALID_ARG;
     *out = NULL;
@@ -82,33 +178,54 @@ static esp_err_t txn_acquire(const char *path, claw_utils_file_txn_t *out)
     if (!name[0] || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (strlen(name) > CLAW_UTILS_TXN_JOURNAL_NAME_MAX) {
+        return ESP_ERR_INVALID_SIZE;
+    }
     struct stat st;
     if (regular_file_info(path, &st) < 0) return ESP_ERR_INVALID_ARG;
 
     /* Allocate all publication paths before creating anything on disk. */
-    const size_t extra = sizeof(TXN_SUFFIX) + sizeof(TXN_NEW);
-    if (len > (SIZE_MAX - sizeof(struct claw_utils_file_txn)) / 4 - extra) {
+    const size_t extra = sizeof(TXN_SUFFIX) + sizeof(TXN_NEW) + sizeof(TXN_OLD) + sizeof(TXN_JOURNAL);
+    if (len > SIZE_MAX - extra) return ESP_ERR_INVALID_SIZE;
+    const size_t stride = len + extra;
+    if (stride > (SIZE_MAX - sizeof(struct claw_utils_file_txn)) / TXN_PATH_COUNT) {
         return ESP_ERR_INVALID_SIZE;
     }
-    const size_t stride = len + extra;
-    claw_utils_file_txn_t txn = calloc(1, sizeof(*txn) + 4 * stride);
+    claw_utils_file_txn_t txn = calloc(1, sizeof(*txn) + TXN_PATH_COUNT * stride);
     if (!txn) return ESP_ERR_NO_MEM;
     txn->path = txn->paths;
     txn->dir = txn->path + stride;
     txn->stage = txn->dir + stride;
     txn->backup = txn->stage + stride;
+    txn->journal = txn->backup + stride;
     memcpy(txn->path, path, len + 1);
     snprintf(txn->dir, stride, "%s%s", path, TXN_SUFFIX);
     snprintf(txn->stage, stride, "%s%s", txn->dir, TXN_NEW);
     snprintf(txn->backup, stride, "%s%s", txn->dir, TXN_OLD);
+    snprintf(txn->journal, stride, "%s%s", txn->dir, TXN_JOURNAL);
+    txn->target_name = txn->path + (size_t)(name - path);
+    txn->create_only = create_only;
+    txn->phase = CLAW_UTILS_TXN_PHASE_STAGING;
 
     /* Exclusive mkdir is the per-target ownership boundary for this API.
-     * Never adopt an existing name: it may be user data or recovery material. */
+     * Never adopt an existing name: it may be user data or recovery material.
+     * Lazy acquisition deliberately does not inspect or recover the old
+     * directory; boot-time explicit recovery (or the caller) must resolve it
+     * first, otherwise a live target could be resurrected. */
     if (mkdir(txn->dir, 0775) != 0) {
         const int error = errno;
         ESP_LOGW(TAG, "Cannot acquire transaction %s errno=%d", txn->dir, error);
         free(txn);
         return error == EEXIST ? ESP_ERR_INVALID_STATE : ESP_FAIL;
+    }
+
+    /* The journal is created exclusively immediately after mkdir and before
+     * any stage file exists.  Publication is forbidden without it. */
+    esp_err_t err = journal_write(txn, true, CLAW_UTILS_TXN_PHASE_STAGING);
+    if (err != ESP_OK) {
+        (void)rmdir(txn->dir);  /* only succeeds when no foreign entry appeared */
+        free(txn);
+        return err;
     }
     *out = txn;
     return ESP_OK;
@@ -116,11 +233,10 @@ static esp_err_t txn_acquire(const char *path, claw_utils_file_txn_t *out)
 
 static esp_err_t txn_begin(const char *path, claw_utils_file_txn_t *out, bool create_only)
 {
-    esp_err_t err = txn_acquire(path, out);
+    esp_err_t err = txn_acquire(path, create_only, out);
     if (err != ESP_OK) return err;
     claw_utils_file_txn_t txn = *out;
     *out = NULL;
-    txn->create_only = create_only;
     if (create_only) {
         struct stat st;
         if (regular_file_info(txn->path, &st) != 0) {
@@ -177,13 +293,18 @@ static bool name_absent(const char *path)
 
 static bool restore_backup(claw_utils_file_txn_t txn, uintmax_t bytes)
 {
-    return name_absent(txn->path) && file_size_matches(txn->backup, bytes) &&
-           rename(txn->backup, txn->path) == 0 && file_size_matches(txn->path, bytes);
+    const bool restored = name_absent(txn->path) && file_size_matches(txn->backup, bytes) &&
+                          rename(txn->backup, txn->path) == 0 &&
+                          file_size_matches(txn->path, bytes);
+    if (restored) txn->backup_owned = false;
+    return restored;
 }
 
 /* The caller owns the destination transaction and, for move, the source
  * transaction too. Publish by rename within the filesystem, never by unlinking
- * a live file. The stage and any original backup stay available on uncertainty. */
+ * a live file. The stage and any original backup stay available on uncertainty.
+ * The journal is durably recorded as PREPARED before the first rename and is
+ * advanced before any later destructive step. */
 static esp_err_t txn_publish(claw_utils_file_txn_t txn, const char *source,
                              uintmax_t bytes, bool moving)
 {
@@ -197,10 +318,26 @@ static esp_err_t txn_publish(claw_utils_file_txn_t txn, const char *source,
         return ESP_ERR_INVALID_STATE;
     }
 
+    txn->old_size = exists == 1 ? (uint64_t)original.st_size : 0;
+    txn->new_size = bytes;
+    if (journal_write(txn, false, CLAW_UTILS_TXN_PHASE_PREPARED) != ESP_OK) {
+        /* Nothing has been renamed yet. Abort the owned stage; the live target
+         * was never touched. */
+        claw_utils_file_txn_abort(txn);
+        return ESP_FAIL;
+    }
+
     if (exists == 1) {
         if (!name_absent(txn->backup) ||
             rename(txn->path, txn->backup) != 0 ||
             !file_size_matches(txn->backup, (uintmax_t)original.st_size)) {
+            goto retained;
+        }
+        txn->backup_owned = true;
+        if (journal_write(txn, false, CLAW_UTILS_TXN_PHASE_BACKED_UP) != ESP_OK) {
+            /* The original is still only in "old". Try to put it back before
+             * aborting; if that cannot be proven, retain every artifact. */
+            if (restore_backup(txn, (uintmax_t)original.st_size)) goto failed;
             goto retained;
         }
     }
@@ -223,14 +360,19 @@ static esp_err_t txn_publish(claw_utils_file_txn_t txn, const char *source,
     txn->stage_owned = false;
     if (!file_size_matches(txn->path, bytes) || (moving && !name_absent(source))) goto retained;
 
-    /* The new name is published. Do not turn a cleanup failure into a false
-     * failed-write result, which could cause a retry of an already committed
-     * operation. Leave the backup and lock directory for explicit review. */
-    if (exists == 1 && unlink(txn->backup) != 0) {
-        ESP_LOGW(TAG, "Published %s; backup retained in %s errno=%d", txn->path, txn->dir, errno);
-    } else {
-        remove_owned_stage(txn);
+    /* The new name is published and verified. Record the commit before
+     * cleanup; if the journal update cannot be completed, keep old/journal for
+     * explicit recovery rather than reporting a failed write that could cause
+     * a blind replay. */
+    if (journal_write(txn, false, CLAW_UTILS_TXN_PHASE_COMMITTED) != ESP_OK) {
+        ESP_LOGW(TAG, "Published %s; transaction metadata retained in %s", txn->path, txn->dir);
+        free(txn);
+        return ESP_OK;
     }
+
+    /* Do not turn a cleanup failure into a false failed-write result, which
+     * could cause a retry of an already committed operation. */
+    txn_release(txn, false, true);
     free(txn);
     return ESP_OK;
 
@@ -264,9 +406,9 @@ esp_err_t claw_utils_file_move_atomic(const char *source, const char *destinatio
     struct stat st;
     if (regular_file_info(source, &st) != 1) return ESP_ERR_INVALID_ARG;
     claw_utils_file_txn_t src = NULL, dst = NULL;
-    esp_err_t err = txn_acquire(source, &src);
+    esp_err_t err = txn_acquire(source, false, &src);
     if (err != ESP_OK) return err;
-    err = txn_acquire(destination, &dst);
+    err = txn_acquire(destination, false, &dst);
     if (err != ESP_OK) {
         claw_utils_file_txn_abort(src);
         return err;

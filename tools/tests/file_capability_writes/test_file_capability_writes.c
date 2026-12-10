@@ -20,7 +20,7 @@ typedef enum { CLAW_PATH_DATA, CLAW_PATH_SYSTEM } claw_path_root_t;
 typedef struct { int unused; } claw_cap_call_context_t;
 static const char *TAG = "cap_files";
 static char data_root[256], system_root[256], source[256], target[256], system_file[256], alias[256];
-static char src_txn[300], dst_txn[300], stage[320], backup[320];
+static char src_txn[300], dst_txn[300], stage[320], backup[320], journal[320], src_journal[320];
 static FILE *source_stream;
 static bool fail_malloc, fail_calloc, fail_source_open, fail_source_close, fail_dest_close;
 static bool fail_write, fail_flush, fail_sync, fail_backup_unlink, fail_final_stat, alias_active;
@@ -115,6 +115,7 @@ int __wrap_unlink(const char *path) {
     return __real_unlink(path);
 }
 int __wrap_open(const char *path, int flags, ...) {
+    if (!strcmp(path, journal) || !strcmp(path, src_journal)) return __real_open(path, flags, 0600);
     assert(strcmp(path, source) && strcmp(path, target) && strcmp(path, system_file));
     assert((flags & (O_CREAT|O_EXCL|O_WRONLY)) == (O_CREAT|O_EXCL|O_WRONLY) && !(flags & O_TRUNC));
     return __real_open(path, flags, 0666);
@@ -146,7 +147,8 @@ static void reset(void) {
     moved_error_at=exit_after_rename=0; rename_error=EIO; read_error=false;
 }
 static void fresh(void) {
-    reset(); remove_fixture(stage); remove_fixture(backup); remove_dir_fixture(src_txn); remove_dir_fixture(dst_txn);
+    reset(); remove_fixture(stage); remove_fixture(backup); remove_fixture(journal); remove_fixture(src_journal);
+    remove_dir_fixture(src_txn); remove_dir_fixture(dst_txn);
     put(source, source_data, sizeof(source_data)); put(target, original, sizeof(original)-1);
 }
 static void expect_originals(void) {
@@ -172,7 +174,7 @@ int main(void) {
     join(source,sizeof(source),data_root,"/source"); join(target,sizeof(target),data_root,"/target");
     join(system_file,sizeof(system_file),system_root,"/seed"); join(alias,sizeof(alias),data_root,"/TARGET~1");
     join(src_txn,sizeof(src_txn),source,".claw-txn"); join(dst_txn,sizeof(dst_txn),target,".claw-txn");
-    join(stage,sizeof(stage),dst_txn,"/new"); join(backup,sizeof(backup),dst_txn,"/old");
+    join(stage,sizeof(stage),dst_txn,"/new"); join(backup,sizeof(backup),dst_txn,"/old"); join(journal,sizeof(journal),dst_txn,"/journal"); join(src_journal,sizeof(src_journal),src_txn,"/journal");
     for(size_t i=0;i<sizeof(source_data);i++) source_data[i]=(unsigned char)(i*19u);
     put(system_file,"seed",4);
 

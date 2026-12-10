@@ -70,6 +70,31 @@ static void log_fatfs_info(const char *base_path)
     }
 }
 
+/* Resolve transactions left behind by an interrupted publication. The helper
+ * validates the ownership journal and only touches directories that prove
+ * they belong to this target; ambiguous/foreign directories are retained.
+ * Run before seeding so an interrupted seed publication is settled first. */
+static void reconcile_staged_transactions(void)
+{
+    claw_utils_file_txn_scan_report_t report;
+    esp_err_t err = claw_utils_file_txn_scan(s_storage_base_path, &report);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Staged transaction scan failed: %s", esp_err_to_name(err));
+        return;
+    }
+    if (report.transactions_found == 0 && report.errors == 0 && !report.truncated) {
+        return;
+    }
+    ESP_LOGW(TAG,
+             "Staged transactions: found=%u restored=%u cleaned=%u retained=%u errors=%u truncated=%d",
+             (unsigned int)report.transactions_found,
+             (unsigned int)report.restored,
+             (unsigned int)report.cleaned,
+             (unsigned int)report.retained,
+             (unsigned int)report.errors,
+             report.truncated ? 1 : 0);
+}
+
 #define APP_FS_RECOVERY_PATH_MAX 256
 #define APP_FS_RECOVERY_BUFFER_SIZE 512
 #define APP_FS_RECOVERY_DEPTH_MAX 8
@@ -262,6 +287,7 @@ static esp_err_t app_fs_init_storage(void)
     if (sd_mount) {
         strlcpy(s_storage_base_path, sd_mount, sizeof(s_storage_base_path));
         ESP_LOGI(TAG, "Using SD card at '%s' as fatfs storage", s_storage_base_path);
+        reconcile_staged_transactions();
         esp_err_t rec = recover_missing_files(recovery_path, s_storage_base_path);
         if (rec != ESP_OK) {
             ESP_LOGW(TAG, "Recovery into SD card incomplete: %s", esp_err_to_name(rec));
@@ -290,7 +316,11 @@ static esp_err_t app_fs_init_storage(void)
         return err;
     }
 
-    // 3. Restore any files present under /system/.recovery but missing from the
+    // 3. Resolve interrupted staged publications before restoring missing
+    //    seeds, so a retained seed transaction cannot block a later run.
+    reconcile_staged_transactions();
+
+    // 4. Restore any files present under /system/.recovery but missing from the
     //    fatfs partition (covers both a freshly formatted partition and partial
     //    data loss). Existing files are kept as-is.
     esp_err_t rec = recover_missing_files(recovery_path, s_storage_base_path);

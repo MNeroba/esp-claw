@@ -16,7 +16,7 @@
 #include "claw_utils_file.h"
 
 static const char *TAG = "app_fs";
-static char base[256], system_root[256], data_root[256], seed[256], target[256], txn_dir[300], stage[320];
+static char base[256], system_root[256], data_root[256], seed[256], target[256], txn_dir[300], stage[320], journal[320];
 static unsigned char payload[1500];
 static const char original[] = "user-modified content";
 static FILE *source_stream;
@@ -64,6 +64,7 @@ static void is_dir(const char *path) { struct stat st; assert(!__real_stat(path,
 void *__wrap_malloc(size_t n) { if (fail_malloc) { errno=ENOMEM; return NULL; } return __real_malloc(n); }
 void *__wrap_calloc(size_t n, size_t size) { if (fail_calloc) { errno=ENOMEM; return NULL; } return __real_calloc(n,size); }
 int __wrap_open(const char *path, int flags, ...) {
+    if (!strcmp(path, journal)) return __real_open(path, flags, 0600);
     assert(!strcmp(path, stage) && !(flags & O_TRUNC) && (flags & O_EXCL));
     if (fail_open) { errno=ENOSPC; return -1; } return __real_open(path, flags, 0600);
 }
@@ -120,13 +121,16 @@ int __wrap_rename(const char *src, const char *dst) {
     if (!rc && moved_error) {errno=EIO;return -1;}
     return rc;
 }
-int __wrap_unlink(const char *path) { assert(!strcmp(path,stage)); return __real_unlink(path); }
+int __wrap_unlink(const char *path) {
+    assert(!strncmp(path, txn_dir, strlen(txn_dir)));
+    return __real_unlink(path);
+}
 #include "recovery.inc"
 
 static void join(char *out,size_t cap,const char *prefix,const char *suffix) { int n=snprintf(out,cap,"%s%s",prefix,suffix);assert(n>=0 && (size_t)n<cap); }
 static void select_paths(const char *src_suffix,const char *dst_suffix) {
     join(seed,sizeof(seed),system_root,src_suffix);join(target,sizeof(target),data_root,dst_suffix);
-    join(txn_dir,sizeof(txn_dir),target,".claw-txn");join(stage,sizeof(stage),txn_dir,"/new");
+    join(txn_dir,sizeof(txn_dir),target,".claw-txn");join(stage,sizeof(stage),txn_dir,"/new");join(journal,sizeof(journal),txn_dir,"/journal");
 }
 static void reset(void) {
     assert(!source_stream);
@@ -138,7 +142,7 @@ static void reset(void) {
 }
 static void remove_file(const char *p) {if(__real_unlink(p)!=0)assert(errno==ENOENT);}
 static void remove_dir(const char *p) {if(rmdir(p)!=0)assert(errno==ENOENT);}
-static void fresh(void) {reset();remove_file(stage);remove_dir(txn_dir);remove_file(target);put(seed,payload,sizeof(payload));}
+static void fresh(void) {reset();remove_file(stage);remove_file(journal);remove_dir(txn_dir);remove_file(target);put(seed,payload,sizeof(payload));}
 static esp_err_t run(void) {return recover_missing_files(system_root,data_root);}
 static void failed_clean(void) {reset();absent(target);absent(txn_dir);expect(seed,payload,sizeof(payload));}
 

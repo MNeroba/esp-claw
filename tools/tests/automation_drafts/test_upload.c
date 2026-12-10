@@ -25,7 +25,7 @@ static bool fail_alloc, fail_calloc, fail_write, fail_flush, fail_sync, fail_clo
 static bool fail_backup_unlink, fail_receive, fail_open, fail_fdopen, fail_final_stat;
 static unsigned recv_calls, rename_calls, fail_rename_mask, moved_error_at, exit_after_rename;
 static char target[HTTP_SERVER_PATH_MAX], directory[HTTP_SERVER_PATH_MAX];
-static char txn_dir[HTTP_SERVER_PATH_MAX + 32], stage[HTTP_SERVER_PATH_MAX + 40], backup[HTTP_SERVER_PATH_MAX + 40];
+static char txn_dir[HTTP_SERVER_PATH_MAX + 32], stage[HTTP_SERVER_PATH_MAX + 40], backup[HTTP_SERVER_PATH_MAX + 40], journal[HTTP_SERVER_PATH_MAX + 40];
 
 void *__real_calloc(size_t n, size_t size);
 size_t __real_fwrite(const void *p, size_t size, size_t n, FILE *f);
@@ -60,6 +60,7 @@ int __wrap_fclose(FILE *f) {
     return rc;
 }
 int __wrap_open(const char *path, int flags, ...) {
+    if (!strcmp(path, journal)) return __real_open(path, flags, 0600);
     /* The helper must never open the live destination with a truncating mode. */
     assert(strcmp(path, stage) == 0);
     assert((flags & (O_CREAT | O_EXCL | O_WRONLY)) == (O_CREAT | O_EXCL | O_WRONLY));
@@ -145,6 +146,7 @@ static void clean_transaction(void) {
     /* Only the test owns these fixtures; production never recursively cleans them. */
     if (__real_unlink(stage) != 0) assert(errno == ENOENT);
     if (__real_unlink(backup) != 0) assert(errno == ENOENT);
+    if (__real_unlink(journal) != 0) assert(errno == ENOENT);
     if (rmdir(txn_dir) != 0) assert(errno == ENOENT);
 }
 static void fresh(void) {
@@ -161,6 +163,7 @@ int main(void) {
     assert(snprintf(txn_dir,sizeof(txn_dir),"%s.claw-txn",target) < (int)sizeof(txn_dir));
     assert(snprintf(stage,sizeof(stage),"%s/new",txn_dir) < (int)sizeof(stage));
     assert(snprintf(backup,sizeof(backup),"%s/old",txn_dir) < (int)sizeof(backup));
+    assert(snprintf(journal,sizeof(journal),"%s/journal",txn_dir) < (int)sizeof(journal));
 
     fresh(); fail_alloc = true; assert(files_upload_handler(&req) == ESP_ERR_NO_MEM); expect_old_clean();
     fresh(); fail_calloc = true; expect_upload_failure(); expect_old_clean();

@@ -15,7 +15,7 @@
 #include "esp_log.h"
 #include "claw_utils_file.h"
 
-static char target[256], txn_dir[300], stage[320], backup[320];
+static char target[256], txn_dir[300], stage[320], backup[320], journal[320];
 static unsigned char payload[3000];
 static const char original[] = "previous attachment";
 static const char rival[] = "other writer";
@@ -53,6 +53,13 @@ static void expect(const char *path, const void *bytes, size_t size) {
 }
 void *__wrap_calloc(size_t n, size_t size) { if (fail_alloc) return NULL; return __real_calloc(n, size); }
 int __wrap_open(const char *path, int flags, ...) {
+    if (!strcmp(path, journal)) {
+        int mode = 0600;
+        if (flags & O_CREAT) {
+            va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap);
+        }
+        return __real_open(path, flags, mode);
+    }
     assert(!strcmp(path, stage) && (flags & (O_CREAT | O_EXCL | O_WRONLY)) == (O_CREAT | O_EXCL | O_WRONLY));
     assert(!(flags & O_TRUNC));
     va_list ap; va_start(ap, flags); int mode = va_arg(ap, int); va_end(ap);
@@ -147,7 +154,7 @@ static esp_err_t esp_http_client_perform(esp_http_client_handle_t c) {
 static void join(char *out, size_t cap, const char *base, const char *suffix) { int n=snprintf(out,cap,"%s%s",base,suffix); assert(n>=0 && (size_t)n<cap); }
 static void set_target(const char *base, const char *suffix) {
     join(target,sizeof(target),base,suffix); join(txn_dir,sizeof(txn_dir),target,".claw-txn");
-    join(stage,sizeof(stage),txn_dir,"/new"); join(backup,sizeof(backup),txn_dir,"/old");
+    join(stage,sizeof(stage),txn_dir,"/new"); join(backup,sizeof(backup),txn_dir,"/old"); join(journal,sizeof(journal),txn_dir,"/journal");
 }
 static void remove_fixture(const char *path) { if(__real_unlink(path)!=0)assert(errno==ENOENT); }
 static void reset(void) {
@@ -159,7 +166,7 @@ static void reset(void) {
     declared_length=(int64_t)payload_size; transport_error=ESP_OK; out_bytes=99;
 }
 static void fresh(void) {
-    reset(); remove_fixture(stage); remove_fixture(backup);
+    reset(); remove_fixture(stage); remove_fixture(backup); remove_fixture(journal);
     if (rmdir(txn_dir) != 0) assert(errno == ENOENT);
     remove_fixture(target);
 }

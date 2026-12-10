@@ -5,7 +5,9 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 
@@ -17,9 +19,13 @@ typedef struct claw_utils_file_txn *claw_utils_file_txn_t;
 
 /* Same-directory staged replacement for regular files. An exclusive
  * <path>.claw-txn directory serializes users of this API for that target.
- * Existing directories (including interrupted transactions) are never reused
- * or deleted. The caller must enforce path authorization and coordinate other
- * writers. This is not a FATFS power-loss atomicity guarantee. */
+ * The helper creates a fixed-format ownership journal (magic/version/phase/
+ * target basename/old and new sizes/CRC) exclusively inside the directory
+ * before the stage file. Existing directories (including interrupted
+ * transactions) are never reused, inspected or deleted by begin; boot-time
+ * explicit recovery or an operator must resolve them first. The caller must
+ * enforce path authorization and coordinate other writers. This is not a FATFS
+ * power-loss atomicity guarantee. */
 esp_err_t claw_utils_file_txn_begin(const char *path, claw_utils_file_txn_t *out);
 
 /* Create a new regular file, never replace an existing destination. Check
@@ -29,12 +35,14 @@ esp_err_t claw_utils_file_txn_begin(const char *path, claw_utils_file_txn_t *out
 esp_err_t claw_utils_file_txn_begin_new(const char *path, claw_utils_file_txn_t *out);
 esp_err_t claw_utils_file_txn_write(claw_utils_file_txn_t txn, const void *data, size_t size);
 
-/* Commit and abort consume txn on every outcome. On an uncertain publication
- * or failed rollback, retain the transaction directory and its old/new files
- * for explicit recovery; a subsequent begin returns ESP_ERR_INVALID_STATE.
- * Success means the new file was published and its size checked. Cleanup
- * failure after publication is logged and retained, not reported as a failed
- * write that could trigger a blind replay. */
+/* Commit and abort consume txn on every outcome. Commit updates the journal
+ * to PREPARED before the first rename and refuses to publish if journal
+ * creation or update fails. On an uncertain publication or failed rollback,
+ * retain the transaction directory and its old/new files for explicit
+ * recovery; a subsequent begin returns ESP_ERR_INVALID_STATE. Success means
+ * the new file was published and its size checked. Cleanup failure after
+ * publication is logged and retained, not reported as a failed write that
+ * could trigger a blind replay. */
 esp_err_t claw_utils_file_txn_commit(claw_utils_file_txn_t txn);
 void claw_utils_file_txn_abort(claw_utils_file_txn_t txn);
 
@@ -43,8 +51,39 @@ esp_err_t claw_utils_file_write_atomic(const char *path, const void *data, size_
 /* Move a regular file by rename on the same filesystem. Both source and
  * destination transaction names must be available. Never fall back to
  * copy+delete on a rename error (including EXDEV). Preserve backup and leases
- * on uncertain publication; no automatic recovery or power-loss guarantee. */
+ * on uncertain publication. */
 esp_err_t claw_utils_file_move_atomic(const char *source, const char *destination);
+
+typedef enum {
+    CLAW_UTILS_FILE_TXN_RECOVER_RETAINED = 0,       /* Unknown/ambiguous, nothing touched. */
+    CLAW_UTILS_FILE_TXN_RECOVER_RESTORED,           /* "old" verified and moved back. */
+    CLAW_UTILS_FILE_TXN_RECOVER_CLEANED_COMMITTED,  /* Published target kept, metadata removed. */
+    CLAW_UTILS_FILE_TXN_RECOVER_CLEANED_ABORTED,    /* Unpublished stage/metadata removed. */
+} claw_utils_file_txn_recovery_t;
+
+typedef struct {
+    uint32_t entries;          /* Directory entries inspected (bounded). */
+    uint32_t transactions_found;
+    uint32_t restored;
+    uint32_t cleaned;
+    uint32_t retained;
+    uint32_t errors;           /* I/O or malformed-directory errors, continued past. */
+    bool truncated;            /* A depth/entry/transaction cap was reached. */
+} claw_utils_file_txn_scan_report_t;
+
+/* Inspect one "<target>.claw-txn" directory and act only after validating the
+ * journal, the exact target basename and the limited set of expected entries.
+ * Returns ESP_OK with RETAINED for foreign or ambiguous directories, including
+ * an invalid/missing/mismatched journal. Never publishes a stage file and
+ * never deletes a target. Boot should quiesce writers before calling this. */
+esp_err_t claw_utils_file_txn_recover_dir(const char *transaction_dir,
+                                          claw_utils_file_txn_recovery_t *out_action);
+
+/* Bounded, continue-on-error scan of root for transaction directories. Only
+ * expected names within an owned directory are touched. Diagnostics are
+ * aggregated in report; callers should emit at most one summary log. */
+esp_err_t claw_utils_file_txn_scan(const char *root,
+                                   claw_utils_file_txn_scan_report_t *report);
 
 #ifdef __cplusplus
 }

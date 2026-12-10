@@ -51,7 +51,7 @@ static int64_t declared_length;
 static esp_err_t transport_error;
 static size_t payload_size;
 static unsigned char payload[3000];
-static char target[256], txn_dir[300], stage[320], backup[320], legacy_temp[300];
+static char target[256], txn_dir[300], stage[320], backup[320], journal[320], legacy_temp[300];
 static bool fail_alloc, fail_open, fail_fdopen, fail_write, fail_flush, fail_sync, fail_close;
 static unsigned write_calls, rename_calls, fail_rename_mask;
 static const char original[] = "original bytes";
@@ -69,6 +69,7 @@ void *__wrap_calloc(size_t n, size_t size) {
     if (fail_alloc) { errno = ENOMEM; return NULL; } return __real_calloc(n, size);
 }
 int __wrap_open(const char *path, int flags, ...) {
+    if (!strcmp(path, journal)) return __real_open(path, flags, 0600);
     assert(!strcmp(path, stage) && !(flags & O_TRUNC) && (flags & O_EXCL));
     if (fail_open) { errno = ENOSPC; return -1; } return __real_open(path, flags, 0666);
 }
@@ -166,7 +167,7 @@ static void expect(const char *path, const void *bytes, size_t size) {
     assert(off==size && !ferror(f) && !__real_fclose(f));
 }
 static void absent(const char *path) { struct stat st; assert(stat(path,&st)!=0 && errno==ENOENT); }
-static void clean(void) { if(__real_unlink(stage)!=0)assert(errno==ENOENT); if(__real_unlink(backup)!=0)assert(errno==ENOENT); if(rmdir(txn_dir)!=0)assert(errno==ENOENT); }
+static void clean(void) { if(__real_unlink(stage)!=0)assert(errno==ENOENT); if(__real_unlink(backup)!=0)assert(errno==ENOENT); if(__real_unlink(journal)!=0)assert(errno==ENOENT); if(rmdir(txn_dir)!=0)assert(errno==ENOENT); }
 static void reset(void) {
     fail_init=fail_method=fail_header=fail_post=fail_cleanup=fail_redirect=false;
     redirect_body=auth_body=bad_redirect=chunked=false; complete=true;
@@ -190,7 +191,7 @@ static int lua_write(lua_State *L, const char *path, size_t path_len, const void
 int main(void) {
     char directory[]="/tmp/claw-stream-writes-XXXXXX"; assert(mkdtemp(directory));
     join(target,sizeof(target),directory,"/file"); join(txn_dir,sizeof(txn_dir),target,".claw-txn");
-    join(stage,sizeof(stage),txn_dir,"/new"); join(backup,sizeof(backup),txn_dir,"/old"); join(legacy_temp,sizeof(legacy_temp),target,".tmp");
+    join(stage,sizeof(stage),txn_dir,"/new"); join(backup,sizeof(backup),txn_dir,"/old"); join(journal,sizeof(journal),txn_dir,"/journal"); join(legacy_temp,sizeof(legacy_temp),target,".tmp");
     for(size_t i=0;i<sizeof(payload);i++)payload[i]=(unsigned char)(i*19u);
     strlcpy(s_http_request.allowlist,"allowed.test",sizeof(s_http_request.allowlist)); put(legacy_temp,"foreign",7);
     lua_State *L=luaL_newstate(); assert(L);
