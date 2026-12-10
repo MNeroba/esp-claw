@@ -34,6 +34,7 @@ export const ru: Dict = {
   chatEmptyList: 'Здесь появятся ваши разговоры.',
   chatDisconnected: 'Не удаётся подключиться к устройству',
   chatUnknown: 'Результат неясен. Перед повтором проверьте историю.',
+  chatActionFailed: 'Не удалось обновить разговор.',
   chatRestarted: 'Устройство перезапущено. История восстановлена, черновики сохранены.',
   chatActions: 'Действия с разговором',
   chatDraft: 'Черновик',
@@ -251,6 +252,10 @@ export const ru: Dict = {
   discardBtn: 'Отменить изменения',
   saveSuccess: 'Настройки сохранены',
   saveError: 'Не удалось сохранить настройки',
+  mutationOutcomeNotApplied:
+    'Устройство не применило изменение. Перезагрузите страницу и повторите попытку.',
+  mutationOutcomeUnknown:
+    'Запрос не получил ответа, и состояние устройства не удалось проверить. Изменение могло быть применено. Перезагрузите страницу перед повтором.',
   restartHint: 'Перезапустите устройство, чтобы применить новые настройки',
 
   networkStation: 'Подключение к Wi-Fi',
@@ -879,6 +884,7 @@ export const ru: Dict = {
   fileUploadComplete: 'Загрузка завершена',
   fileFolderCreated: 'Папка создана',
   fileDeleteComplete: 'Удаление завершено',
+  fileDeleteFailed: 'Не удалось удалить',
   fileEditorTitle: 'Редактировать файл',
   fileEditorRefresh: 'Обновить',
   fileEditorClose: 'Закрыть',

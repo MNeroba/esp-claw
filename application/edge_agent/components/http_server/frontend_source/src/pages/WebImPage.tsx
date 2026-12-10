@@ -40,6 +40,7 @@ import {
 } from '../utils/automations';
 import { formatBytes, formatDuration } from '../utils/format';
 import { ImageOptimizationError, optimizeImage, type ImageQuality } from '../utils/imageOptimization';
+import { mutationErrorText } from '../utils/mutation';
 import { requestAutomationsRefresh } from '../state/automations';
 import { pushToast } from '../state/toast';
 import { requestConfirm } from '../state/confirm';
@@ -211,7 +212,7 @@ export const WebImPage: Component = () => {
       else await chat.remove(current.session.session);
       setDialog(undefined);
     } catch (e) {
-      setActionError((e as Error).message);
+      setActionError(mutationErrorText(e, t('chatActionFailed') as string));
     } finally {
       setSaving(false);
     }
@@ -463,7 +464,7 @@ export const WebImPage: Component = () => {
       pushToast(t('saveSuccess'), 'success', 5000);
       void reloadStatus().catch(() => undefined);
     } catch (e) {
-      setModelError((e as Error).message);
+      setModelError(mutationErrorText(e, t('chatUnknown') as string));
     } finally {
       setModelSaving(false);
     }
@@ -722,7 +723,9 @@ export const WebImPage: Component = () => {
                           <DropdownMenu.Item
                             class="cursor-pointer rounded px-3 py-2 outline-none data-[highlighted]:bg-white/5"
                             onSelect={() => void chat.pin(session.session, !session.pinned)
-                              .catch((e) => setActionError((e as Error).message))}
+                              .catch((e) => setActionError(
+                                mutationErrorText(e, t('chatActionFailed') as string),
+                              ))}
                           >
                             {session.pinned ? t('chatUnpin') : t('chatPin')}
                           </DropdownMenu.Item>

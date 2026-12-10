@@ -14,6 +14,7 @@ import { parseBoolean } from '../utils/bool';
 import { requestConfirm } from '../state/confirm';
 import { markDirty } from '../state/dirty';
 import { pushToast } from '../state/toast';
+import { mutationErrorText } from '../utils/mutation';
 
 const FILES = {
   user: '/memory/user.md',
@@ -137,8 +138,9 @@ export const MemoryPage: Component = () => {
           wroteFile = true;
         } catch (error) {
           if (disposed) return;
-          setFiles(path, 'error', (error as Error).message);
-          pushToast((error as Error).message, 'error');
+          const message = mutationErrorText(error, t('memorySaveError') as string);
+          setFiles(path, 'error', message);
+          pushToast(message, 'error');
         }
       }
       if (wroteFile) pushToast(t('fileEditorSaved'), 'success');

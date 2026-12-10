@@ -7,6 +7,7 @@ import {
 } from './config';
 import { markDirty, type TabId } from './dirty';
 import { pushToast } from './toast';
+import { mutationErrorText } from '../utils/mutation';
 import { t } from '../i18n';
 
 type ConfigTabOptions<T extends object> = {
@@ -119,7 +120,7 @@ export function createConfigTab<T extends object>(options: ConfigTabOptions<T>):
       return true;
     } catch (err) {
       if (version !== configGeneration()) return false;
-      const message = (err as Error).message || t('saveError');
+      const message = mutationErrorText(err, t('saveError') as string);
       setError(message);
       pushToast(message, 'error', 5000);
       throw err;

@@ -28,6 +28,7 @@ import { SearchFields, type SearchConfig } from '../components/system/SearchFiel
 import { t } from '../i18n';
 import { appConfig, ensureConfigGroups, saveConfig, configGeneration } from '../state/config';
 import { pushToast } from '../state/toast';
+import { mutationErrorText } from '../utils/mutation';
 
 type TabId =
   | 'status'
@@ -454,7 +455,7 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
       pushToast(t('setupSavedStep') as string, 'success');
       next();
     } catch (err) {
-      const message = (err as Error).message;
+      const message = mutationErrorText(err, t('saveError') as string);
       setError(message);
       pushToast(message, 'error', 5000);
     } finally {

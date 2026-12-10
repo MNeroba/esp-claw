@@ -31,6 +31,7 @@ export const en = {
   chatEmptyList: 'Your conversations will appear here.',
   chatDisconnected: 'Unable to reach the device',
   chatUnknown: 'The result is uncertain. Check the history before retrying.',
+  chatActionFailed: 'Could not update the conversation.',
   chatRestarted: 'Device restarted. History restored; unsent drafts are kept.',
   chatActions: 'Conversation actions',
   chatDraft: 'Draft',
@@ -251,6 +252,10 @@ export const en = {
   discardBtn: 'Discard',
   saveSuccess: 'Settings saved',
   saveError: 'Failed to save settings',
+  mutationOutcomeNotApplied:
+    'The device did not apply the change. Reload the page and try again.',
+  mutationOutcomeUnknown:
+    'The request timed out or lost its response, and the device state could not be verified. The change may have been applied. Reload the page before retrying.',
   restartHint: 'Restart the device after saving to apply new settings',
 
   networkStation: 'Wi-Fi Station',
@@ -891,6 +896,7 @@ export const en = {
   fileUploadComplete: 'Upload completed',
   fileFolderCreated: 'Folder created',
   fileDeleteComplete: 'Delete completed',
+  fileDeleteFailed: 'Delete failed',
   fileEditorTitle: 'Edit File',
   fileEditorRefresh: 'Refresh',
   fileEditorClose: 'Close',

@@ -18,6 +18,7 @@ import {
   type LegacySchedulerEntry,
 } from '../api/client';
 import { currentLocale, t, tf, type Locale, type TKey } from '../i18n';
+import { mutationErrorText } from './mutation';
 import { formatDuration } from './format';
 
 const INTL_LOCALES: Record<Locale, string> = { en: 'en-US', ru: 'ru-RU' };
@@ -498,7 +499,7 @@ export function byteLength(value: string): number {
 /** Human-readable error from the API. Keeps the raw device code visible. */
 export function automationErrorText(error: unknown, fallback: string): string {
   if (error instanceof HttpError) return error.message || fallback;
-  if (error instanceof Error) return error.message || fallback;
+  if (error instanceof Error) return mutationErrorText(error, fallback);
   return fallback;
 }
 

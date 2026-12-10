@@ -22,6 +22,7 @@ import { Modal } from '../components/ui/Modal';
 import { markDirty } from '../state/dirty';
 import { requestConfirm } from '../state/confirm';
 import { pushToast } from '../state/toast';
+import { mutationErrorText } from '../utils/mutation';
 
 const EDITABLE_EXT = ['.md', '.json', '.txt', '.jsonl', '.jsonc', '.lua', '.log'];
 
@@ -313,7 +314,7 @@ export const FilesPage: Component<{ active: boolean }> = (props) => {
       pushToast(t('fileDeleteComplete') as string, 'success');
       await loadList();
     } catch (err) {
-      const msg = (err as Error).message;
+      const msg = mutationErrorText(err, t('fileDeleteFailed') as string);
       if (entry.is_dir && msg.includes('directory_not_empty')) {
         const recursive = await requestConfirm({
           title: t('fileDelete') as string,
@@ -328,7 +329,10 @@ export const FilesPage: Component<{ active: boolean }> = (props) => {
             pushToast(t('fileDeleteComplete') as string, 'success');
             await loadList();
           } catch (err2) {
-            pushToast((err2 as Error).message, 'error');
+            pushToast(
+              mutationErrorText(err2, t('fileDeleteFailed') as string),
+              'error',
+            );
           }
         }
       } else {
@@ -579,7 +583,13 @@ export const FilesPage: Component<{ active: boolean }> = (props) => {
       pushToast(t('fileEditorSaved') as string, 'success');
       await loadList();
     } catch (err) {
-      if (request === editorRequest) setEditor((prev) => ({ ...prev, saving: false, error: (err as Error).message }));
+      if (request === editorRequest) {
+        setEditor((prev) => ({
+          ...prev,
+          saving: false,
+          error: mutationErrorText(err, t('fileEditorSaveError') as string),
+        }));
+      }
     }
   };
 

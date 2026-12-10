@@ -4,6 +4,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 
 import { downloadFolderArchive } from './folderArchive';
+import { reconcileMutation, type ReadbackVerdict } from './mutation';
 
 export type AppConfig = {
   wifi_ssid: string;
@@ -859,23 +860,69 @@ export function fetchConfigFields(fields: (keyof AppConfig)[]) {
   return request<Partial<AppConfig>>('/api/config?' + qs, { signal: AbortSignal.timeout(10000) }, 'Failed to load config');
 }
 
+/** Compare the full authoritative config readback with the intended patch.
+ * Secrets are never echoed, so a non-empty secret can only be verified as
+ * configured; only an explicit clear can be matched exactly. */
+function verifyConfigPatch(
+  state: Partial<AppConfig>,
+  patch: Partial<AppConfig>,
+): ReadbackVerdict {
+  let unverifiable = false;
+  for (const key of Object.keys(patch) as (keyof AppConfig)[]) {
+    const expected = patch[key] ?? '';
+    const actual = state[key];
+    if (actual === undefined) {
+      unverifiable = true;
+      continue;
+    }
+    if (SECRET_CONFIG_FIELDS.includes(key)) {
+      if (expected === '') {
+        if (actual !== '') return 'not-applied';
+      } else if (actual === '') {
+        return 'not-applied';
+      } else {
+        // A configured secret is always presented as a mask, so a matching
+        // readback cannot distinguish this write from a previous credential.
+        unverifiable = true;
+      }
+      continue;
+    }
+    if (actual !== expected) return 'not-applied';
+  }
+  return unverifiable ? 'unverifiable' : 'applied';
+}
+
 /** Partial save: only keys present in the patch are written; absent
- * keys remain untouched in NVS. */
+ * keys remain untouched in NVS. A timeout or 5xx is reconciled with one
+ * bounded config readback instead of being reported as a definite failure. */
 export async function saveConfigPatch(patch: Partial<AppConfig>) {
-  return request<{
-    ok?: boolean;
-    applied?: number;
-    message?: string;
-    error?: string;
-  }>(
-    '/api/config',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    },
-    'Failed to save config',
-  );
+  const result = await reconcileMutation<
+    { ok?: boolean; applied?: number; message?: string; error?: string },
+    Partial<AppConfig>
+  >({
+    write: () => request(
+      '/api/config',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      },
+      'Failed to save config',
+    ),
+    readback: (signal) => request<Partial<AppConfig>>(
+      '/api/config',
+      { signal },
+      'Failed to read back saved config',
+    ),
+    verify: (state) => verifyConfigPatch(state, patch),
+  });
+  if (result.reconciled) {
+    return { ok: true, applied: Object.keys(patch).length } satisfies {
+      ok: boolean;
+      applied: number;
+    };
+  }
+  return result.response;
 }
 
 /* ── Telegram integration (/api/im/telegram) ─────────────────────────────────
@@ -1019,8 +1066,11 @@ export function fileUrl(path: string): string {
   return '/files' + (encoded.startsWith('/') ? encoded : '/' + encoded);
 }
 
-export async function fetchFileContent(path: string, options: { allowMissing?: boolean } = {}) {
-  const response = await fetch(fileUrl(path), { cache: 'no-store' });
+export async function fetchFileContent(
+  path: string,
+  options: { allowMissing?: boolean; signal?: AbortSignal } = {},
+) {
+  const response = await fetch(fileUrl(path), { cache: 'no-store', signal: options.signal });
   if (!response.ok) {
     if (options.allowMissing && response.status === 404) {
       return { content: '', missing: true };
@@ -1033,11 +1083,39 @@ export async function fetchFileContent(path: string, options: { allowMissing?: b
 export async function saveFileContent(path: string, content: string | Blob) {
   const body =
     content instanceof Blob ? content : new Blob([content], { type: 'text/plain; charset=utf-8' });
-  return request<unknown>(
-    '/api/files/upload?path=' + encodeURIComponent(path),
-    { method: 'POST', body },
-    'Failed to save file',
-  );
+  const result = await reconcileMutation<
+    unknown,
+    { found: boolean; text?: string; bytes?: Uint8Array }
+  >({
+    write: () => request<unknown>(
+      '/api/files/upload?path=' + encodeURIComponent(path),
+      { method: 'POST', body },
+      'Failed to save file',
+    ),
+    readback: async (signal) => {
+      const response = await fetch(fileUrl(path), { cache: 'no-store', signal });
+      if (response.status === 404) return { found: false };
+      if (!response.ok) throw await parseError(response, 'Failed to verify saved file');
+      if (typeof content === 'string') {
+        return { found: true, text: await response.text() };
+      }
+      return { found: true, bytes: new Uint8Array(await response.arrayBuffer()) };
+    },
+    verify: async (state) => {
+      if (!state.found) return 'not-applied';
+      if (typeof content === 'string') {
+        return state.text === content ? 'applied' : 'not-applied';
+      }
+      const expected = new Uint8Array(await content.arrayBuffer());
+      const actual = state.bytes ?? new Uint8Array();
+      if (expected.length !== actual.length) return 'not-applied';
+      for (let i = 0; i < expected.length; i++) {
+        if (expected[i] !== actual[i]) return 'not-applied';
+      }
+      return 'applied';
+    },
+  });
+  return result.reconciled ? { ok: true } : result.response;
 }
 
 export async function uploadFile(path: string, file: File) {
@@ -1064,12 +1142,37 @@ export async function createFolder(path: string, options: { recursive?: boolean 
   );
 }
 
+function canonicalStoragePath(path: string): string {
+  const trimmed = path.replace(/\/+$/, '');
+  return trimmed || '/';
+}
+
+function parentStoragePath(path: string): string {
+  const normalized = canonicalStoragePath(path);
+  const slash = normalized.lastIndexOf('/');
+  return slash <= 0 ? '/' : normalized.slice(0, slash);
+}
+
 export async function deletePath(path: string, options: { recursive?: boolean } = {}) {
   let url = '/api/files?path=' + encodeURIComponent(path);
   if (options.recursive) {
     url += '&recursive=1';
   }
-  return request<unknown>(url, { method: 'DELETE' }, 'Failed to delete path');
+  const result = await reconcileMutation<unknown, FileListResponse>({
+    write: () => request<unknown>(url, { method: 'DELETE' }, 'Failed to delete path'),
+    readback: (signal) => fetchFileList(parentStoragePath(path), { signal }),
+    verify: (page) => {
+      const target = canonicalStoragePath(path);
+      const entries = page.entries ?? [];
+      if (entries.some((entry) => canonicalStoragePath(entry.path) === target)) {
+        return 'not-applied';
+      }
+      // A later page may still contain the target; only the first bounded
+      // page is authoritative when the parent fits in one listing.
+      return page.has_more ? 'unverifiable' : 'applied';
+    },
+  });
+  return result.reconciled ? { ok: true } : result.response;
 }
 
 /** Build a folder TAR only after the whole tree has been listed and every
@@ -1167,8 +1270,12 @@ export type WebImHistory = { delivery_state?: string; messages: WebImMessage[]; 
 export function fetchWebimSessions(source = 'all', cursor = 0) {
   return request<WebImSessionPage>(`/api/webim/sessions?source=${encodeURIComponent(source)}&cursor=${cursor}`, { signal: AbortSignal.timeout(10000) }, 'Could not load conversations');
 }
-export function fetchWebimSession(id: string) {
-  return request<WebImSession>(`/api/webim/sessions/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(10000) }, 'Conversation unavailable');
+export function fetchWebimSession(id: string, options: { signal?: AbortSignal } = {}) {
+  return request<WebImSession>(
+    `/api/webim/sessions/${encodeURIComponent(id)}`,
+    { signal: options.signal ?? AbortSignal.timeout(10000) },
+    'Conversation unavailable',
+  );
 }
 export function fetchWebimProgress(session: string) {
   return request<WebImProgress>(
@@ -1195,14 +1302,51 @@ export function fetchWebimHistory(id: string, before = 0) {
 export function createWebimSession() {
   return request<WebImSession>('/api/webim/sessions', { method: 'POST' }, 'Could not create conversation');
 }
-export function renameWebimSession(id: string, title: string) {
-  return request<WebImSession>(`/api/webim/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }) }, 'Could not rename conversation');
+export async function renameWebimSession(id: string, title: string) {
+  const result = await reconcileMutation<WebImSession, WebImSession>({
+    write: () => request<WebImSession>(
+      `/api/webim/sessions/${encodeURIComponent(id)}`,
+      { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }) },
+      'Could not rename conversation',
+    ),
+    readback: (signal) => fetchWebimSession(id, { signal }),
+    verify: (session) => session.title === title ? 'applied' : 'not-applied',
+  });
+  return result.reconciled ? result.state : result.response;
 }
-export function setWebimSessionPinned(id: string, pinned: boolean) {
-  return request<WebImSession>(`/api/webim/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pinned }) }, 'Could not update conversation');
+export async function setWebimSessionPinned(id: string, pinned: boolean) {
+  const result = await reconcileMutation<WebImSession, WebImSession>({
+    write: () => request<WebImSession>(
+      `/api/webim/sessions/${encodeURIComponent(id)}`,
+      { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pinned }) },
+      'Could not update conversation',
+    ),
+    readback: (signal) => fetchWebimSession(id, { signal }),
+    verify: (session) => typeof session.pinned === 'boolean'
+      ? (session.pinned === pinned ? 'applied' : 'not-applied')
+      : 'unverifiable',
+  });
+  return result.reconciled ? result.state : result.response;
 }
-export function deleteWebimSession(id: string) {
-  return request<{ ok: boolean }>(`/api/webim/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'Could not delete conversation');
+export async function deleteWebimSession(id: string) {
+  const result = await reconcileMutation<{ ok: boolean }, { found: boolean }>({
+    write: () => request<{ ok: boolean }>(
+      `/api/webim/sessions/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      'Could not delete conversation',
+    ),
+    readback: async (signal) => {
+      try {
+        await fetchWebimSession(id, { signal });
+        return { found: true };
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 404) return { found: false };
+        throw error;
+      }
+    },
+    verify: (state) => state.found ? 'not-applied' : 'applied',
+  });
+  return result.reconciled ? { ok: true } : result.response;
 }
 export function sendWebimMessage(session: string, messageId: string, text: string, files: string[] = []) {
   return request<{ run_id: number; boot_id: string }>('/api/webim/send', {
@@ -1539,10 +1683,10 @@ export function fetchAutomations(
   );
 }
 
-export function fetchAutomation(id: string) {
+export function fetchAutomation(id: string, options: { signal?: AbortSignal } = {}) {
   return request<AutomationDetail>(
     `/api/automations?id=${encodeURIComponent(id)}`,
-    undefined,
+    { signal: options.signal },
     'Could not load automation',
   );
 }
@@ -1581,13 +1725,103 @@ export async function updateAutomation(
 }
 
 export async function deleteAutomation(id: string) {
-  const response = await request<AutomationOk>(
-    `/api/automations?id=${encodeURIComponent(id)}`,
-    { method: 'DELETE' },
-    'Could not delete automation',
-  );
+  const result = await reconcileMutation<AutomationOk, { found: boolean }>({
+    write: () => request<AutomationOk>(
+      `/api/automations?id=${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      'Could not delete automation',
+    ),
+    readback: async (signal) => {
+      try {
+        await fetchAutomation(id, { signal });
+        return { found: true };
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 404) return { found: false };
+        throw error;
+      }
+    },
+    verify: (state) => state.found ? 'not-applied' : 'applied',
+  });
+  const response = result.reconciled ? { ok: true } : result.response;
   if (!response.ok) throw automationFailure(response, 'Could not delete automation');
   return response;
+}
+
+type AutomationActionReadback =
+  | { kind: 'definition'; detail: AutomationDetail }
+  | { kind: 'run'; active: boolean; queued: boolean }
+  | { kind: 'cancel'; found: boolean; state?: AutomationExecutionState };
+
+async function readAutomationActionState(
+  action: AutomationAction,
+  target: { id?: string; execution_id?: string },
+  signal: AbortSignal,
+): Promise<AutomationActionReadback> {
+  if (action === 'run') {
+    const page = await request<AutomationListResponse>(
+      '/api/automations?offset=0&limit=100',
+      { signal },
+      'Could not read back automations',
+    );
+    return {
+      kind: 'run',
+      active: page.runtime?.active?.automation_id === target.id,
+      queued: (page.runtime?.queue ?? []).some(
+        (entry) => entry.automation_id === target.id,
+      ),
+    };
+  }
+  if (action === 'cancel') {
+    if (!target.execution_id) throw new Error('Missing execution id');
+    try {
+      const execution = await request<AutomationExecution>(
+        `/api/automations/execution?id=${encodeURIComponent(target.execution_id)}`,
+        { signal },
+        'Could not read back the execution',
+      );
+      return { kind: 'cancel', found: true, state: execution.state };
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 404) {
+        return { kind: 'cancel', found: false };
+      }
+      throw error;
+    }
+  }
+  if (!target.id) throw new Error('Missing automation id');
+  return {
+    kind: 'definition',
+    detail: await fetchAutomation(target.id, { signal }),
+  };
+}
+
+function verifyAutomationAction(
+  action: AutomationAction,
+  state: AutomationActionReadback,
+): ReadbackVerdict {
+  if (state.kind === 'run') {
+    // A completed run may leave the live worker queue before the readback;
+    // without the lost execution id that state cannot be distinguished from
+    // no run at all.
+    return state.active || state.queued ? 'applied' : 'unverifiable';
+  }
+  if (state.kind === 'cancel') {
+    if (!state.found) return 'unverifiable';
+    if (state.state === 'cancelled') return 'applied';
+    if (state.state === 'queued' || state.state === 'running') return 'unverifiable';
+    return 'not-applied';
+  }
+  switch (action) {
+    case 'enable':
+      return state.detail.enabled === true ? 'applied' : 'not-applied';
+    case 'disable':
+      return state.detail.enabled === false ? 'applied' : 'not-applied';
+    case 'pause':
+      return state.detail.paused === true ? 'applied' : 'not-applied';
+    case 'resume':
+      return state.detail.paused === false ? 'applied' : 'not-applied';
+    default:
+      return 'unverifiable';
+  }
 }
 
 export async function runAutomationAction(
@@ -1597,15 +1831,23 @@ export async function runAutomationAction(
   const body: { action: AutomationAction; id?: string; execution_id?: string } = { action };
   if (target.id) body.id = target.id;
   if (target.execution_id) body.execution_id = target.execution_id;
-  const response = await request<AutomationOk & { execution_id?: string }>(
-    '/api/automations/action',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    },
-    'Could not run the automation action',
-  );
+  const result = await reconcileMutation<
+    AutomationOk & { execution_id?: string },
+    AutomationActionReadback
+  >({
+    write: () => request<AutomationOk & { execution_id?: string }>(
+      '/api/automations/action',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      'Could not run the automation action',
+    ),
+    readback: (signal) => readAutomationActionState(action, target, signal),
+    verify: (state) => verifyAutomationAction(action, state),
+  });
+  const response = result.reconciled ? { ok: true } : result.response;
   if (!response.ok) throw automationFailure(response, 'Could not run the automation action');
   return response;
 }
