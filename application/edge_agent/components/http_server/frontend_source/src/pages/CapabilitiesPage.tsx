@@ -173,8 +173,8 @@ export const CapabilitiesPage: Component<{ onRestartRequest: () => void }> = (pr
   return (
     <>
       <div class="px-5 py-4 flex flex-col gap-3 border-b border-[var(--color-border-subtle)]">
-        <div class="flex flex-wrap gap-2 items-center">
-          <div class="inline-flex rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] overflow-hidden">
+        <div class="flex flex-col gap-2 items-stretch sm:flex-row sm:flex-wrap sm:items-center">
+          <div class="inline-flex self-start rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] overflow-hidden">
             <For
               each={[
                 { id: 'all' as const, label: t('capFilterAll') as string },
@@ -201,7 +201,7 @@ export const CapabilitiesPage: Component<{ onRestartRequest: () => void }> = (pr
           <input
             type="search"
             placeholder={t('capSearchPlaceholder') as string}
-            class="flex-1 min-w-[160px] max-w-xs"
+            class="w-full min-w-0 sm:flex-1 sm:max-w-xs"
             value={search()}
             onInput={(event) => setSearch(event.currentTarget.value)}
           />

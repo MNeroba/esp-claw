@@ -12,7 +12,7 @@ type ConfigTableProps = {
 
 export const ConfigTable: Component<ConfigTableProps> = (props) => {
   return (
-    <div class="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)]">
+    <div class="max-w-full min-w-0 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)]">
       <table class="w-full">
         <thead>
           <tr class="bg-[var(--color-bg-card)]">
