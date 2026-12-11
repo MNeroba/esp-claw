@@ -45,6 +45,18 @@
 
 ## 2026-12-10
 
+### Stabilization round 1 — lossless compaction, pair v2 and recovery walkers
+
+* Memory compaction no longer uses count*512 sizing or silently skips records;
+  serialization uses a bounded dynamic builder, verifies every retained record,
+  reads arbitrary JSONL lines with explicit malformed/partial/I/O errors and
+  keeps old files/counters on failure. Host OOM/I/O/full-FS/ASan tests pass.
+* Pair journal v2 stores prior CRCs and verifies size+CRC before restoring or
+  deleting backups; v1 journals are handled conservatively.
+* Automation/session recovery walkers distinguish readdir EOF from errors and
+  fail closed; definition/instruction publication and execution snapshot share
+  the store mutex.
+
 ### JSON object roots, automation pair and live restart resume
 
 * Require object roots for all JSON mutation bodies; arrays/scalars/null get the
