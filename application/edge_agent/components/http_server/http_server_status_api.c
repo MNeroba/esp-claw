@@ -12,6 +12,9 @@
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
 #include "llm/claw_llm_profile.h"
+#if CONFIG_APP_CLAW_CAP_MEMORY
+#include "claw_memory.h"
+#endif
 #include "http_server_runtime_diag.h"
 
 /* Version of the /api/status JSON contract. Keep in sync with
@@ -959,6 +962,33 @@ static const char *agent_state_name(const status_snapshot_t *snapshot)
     }
 }
 
+#if CONFIG_APP_CLAW_CAP_MEMORY
+/* Long-term memory health is an in-memory snapshot: no I/O, no allocation
+ * beyond the JSON object. It reports whether records and the derived
+ * index/MEMORY.md pair are proven consistent, not whether memory is enabled. */
+static cJSON *build_memory_health(void)
+{
+    claw_memory_health_t health;
+    cJSON *object = cJSON_CreateObject();
+
+    if (!object) return NULL;
+    if (claw_memory_get_health(&health) != ESP_OK) {
+        cJSON_AddStringToObject(object, "state", "unknown");
+        cJSON_AddNullToObject(object, "last_error");
+        cJSON_AddNullToObject(object, "failure_count");
+        cJSON_AddNullToObject(object, "detail");
+        return object;
+    }
+    cJSON_AddStringToObject(object, "state",
+                            health.state == CLAW_MEMORY_HEALTH_OK ? "ok" : "degraded");
+    cJSON_AddStringToObject(object, "last_error", esp_err_to_name(health.last_error));
+    cJSON_AddNumberToObject(object, "failure_count", (double)health.failure_count);
+    if (health.detail[0]) cJSON_AddStringToObject(object, "detail", health.detail);
+    else cJSON_AddNullToObject(object, "detail");
+    return object;
+}
+#endif
+
 static cJSON *build_agent(const status_snapshot_t *snapshot)
 {
     cJSON *agent = cJSON_CreateObject();
@@ -1008,6 +1038,13 @@ static cJSON *build_agent(const status_snapshot_t *snapshot)
                             "Idle" : "Disabled");
 #else
     cJSON_AddStringToObject(agent, "memory_status", "Unavailable");
+#endif
+#if CONFIG_APP_CLAW_CAP_MEMORY
+    {
+        cJSON *health = build_memory_health();
+
+        if (health) cJSON_AddItemToObject(agent, "memory_health", health);
+    }
 #endif
     return agent;
 }

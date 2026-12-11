@@ -373,8 +373,19 @@ Rules:
 Unchanged, plus:
 
 ```jsonc
-{ "state": "Idle", "…": "…", "memory_status": "Idle" }
+{ "state": "Idle", "…": "…", "memory_status": "Idle",
+  "memory_health": {
+    "state": "ok",              // ok | degraded | unknown
+    "last_error": "ESP_OK",
+    "failure_count": 0,
+    "detail": null              // bounded human-readable detail when degraded
+  } }
 ```
+
+`memory_health` is the source-of-truth consistency state of
+`memory_records.jsonl` versus the derived `memory_index.json`/`MEMORY.md` pair.
+`degraded` means writes/reads fail explicitly until reconciliation succeeds; it
+does not mean the Memory capability is disabled (`memory_status` covers that).
 
 ## services
 

@@ -66,6 +66,10 @@ set(http_server_requires
     esp_timer
 )
 
+if(CONFIG_APP_CLAW_CAP_MEMORY)
+    list(APPEND http_server_requires claw_memory)
+endif()
+
 if(CONFIG_APP_CLAW_CAP_SCHEDULER)
     list(APPEND http_server_requires cap_scheduler)
 endif()
