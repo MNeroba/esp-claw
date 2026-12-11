@@ -44,3 +44,11 @@ GPIO38/RMT visual behavior and recovery, BLE presence/Wi-Fi reconnect stress,
 OTA slot switching/rollback, Telegram live send/retry, attachment manifest
 power-loss/reboot with real tracked files, FATFS fault injection, full RU/EN
 browser matrix and LLM requests. These remain HW/VAL gates.
+
+## Remaining gates (owner/environment)
+
+- BLE presence needs a test peripheral and a runtime/CLI trigger; the UART console is not exposed over the connected USB port.
+- Wi-Fi reconnect stress needs an AP/router disruption or temporary credentials with serial recovery.
+- Telegram live send/retry needs explicit authorization to message the configured admin.
+- FATFS power-loss needs a physical power cut during a disposable write.
+- MCP-04 needs the resolved SDK/target; RESTORE/MIG need live DATA and explicit owner approval.
