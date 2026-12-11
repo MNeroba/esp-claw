@@ -13,7 +13,7 @@ type ConfigTableProps = {
 export const ConfigTable: Component<ConfigTableProps> = (props) => {
   return (
     <div class="max-w-full min-w-0 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)]">
-      <table class="w-full">
+      <table class="w-full table-fixed">
         <thead>
           <tr class="bg-[var(--color-bg-card)]">
             <For each={props.columns}>
