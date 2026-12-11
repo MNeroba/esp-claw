@@ -37,7 +37,8 @@ static esp_err_t build_response_payload_json(const claw_core_request_t *request,
     if (!cJSON_AddNumberToObject(root, "request_id", (double)request->request_id) ||
             !cJSON_AddStringToObject(root,
                                      "status",
-                                     response->status == CLAW_CORE_RESPONSE_STATUS_OK ? "ok" : "error")) {
+                                     response->status == CLAW_CORE_RESPONSE_STATUS_OK ? "ok" : "error") ||
+            !cJSON_AddBoolToObject(root, "incomplete", response->incomplete)) {
         cJSON_Delete(root);
         return ESP_ERR_NO_MEM;
     }

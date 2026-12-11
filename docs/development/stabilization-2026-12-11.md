@@ -51,6 +51,14 @@ teardown/fallback signal. Teardown signals the whole registered mask before
 waiting for readers. The fallback path (24th receiver or busy mailbox lock)
 re-scans every 50 ms within the caller's deadline.
 
+## Core out_message truth
+
+The `agent/out_message` event payload now always carries
+`incomplete: true|false` alongside `status`, so Telegram/Web Chat/automation
+consumers can distinguish a truncated final answer from a complete one. The
+core outcome fields remain the authority; the event flag is additive and does
+not change the text or delivery order.
+
 ## API bounds
 
 Every HTTP JSON body is a complete object, duplicate-key-free, NUL-free and at
