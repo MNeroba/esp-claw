@@ -79,6 +79,14 @@ an incomplete or invalid source sequence truncates the field instead of being
 emitted. A host regression covers ASCII boundaries, Cyrillic boundaries and
 pre-existing invalid source bytes.
 
+## Scheduler payload bound
+
+A scheduler `payload_json` field is an opaque JSON document; silently truncating
+it to 511 bytes could produce invalid JSON. The loader now keeps it only when it
+fits and otherwise drops it explicitly (event default `{}`), with one warning.
+The device `scheduler_list` re-check returned 6 entries whose payloads all parse
+as JSON, with no replacement characters.
+
 ## Automation recovery hardening (device finding)
 
 During the hardware pass, `/automations/state` contained at least one FATFS

@@ -126,3 +126,6 @@ text ending in `Ф�`; the fixed 256-byte field had been cut byte-wise. After
 6 entries with **no U+FFFD / replacement character**; long text now ends on a
 complete Cyrillic glyph. Firmware built from `d932a41a`: 2,640,288 B,
 SHA-256 `2e7714b2b39f9f1902ced19bc921175db9126d21eec4973461f8a6c7d166a0a8`.
+After the payload-bound change, firmware 2,640,400 B / SHA-256
+`7124c668639c13ddbc2ffc620da87a3d1d040ecd31f3bec2f55d57ad37120f98` returned
+6 scheduler entries with valid JSON payloads and no replacement characters.

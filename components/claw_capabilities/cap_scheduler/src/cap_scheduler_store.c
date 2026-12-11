@@ -699,6 +699,27 @@ done:
     dst[out] = '\0';
 }
 
+/* A payload is an opaque JSON document. Never publish a truncated document:
+ * if it does not fit the fixed field, drop the payload explicitly and let the
+ * event use the empty-object default. */
+static void copy_payload_bounded(char *dst, size_t dst_size, const char *src)
+{
+    if (!dst || dst_size == 0) {
+        return;
+    }
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    if (strlen(src) >= dst_size) {
+        ESP_LOGW(TAG, "Scheduler payload exceeds %u bytes; dropping it",
+                 (unsigned)(dst_size - 1));
+        dst[0] = '\0';
+        return;
+    }
+    memcpy(dst, src, strlen(src) + 1);
+}
+
 static void cap_scheduler_parse_item_json(const cJSON *node, cap_scheduler_item_t *item)
 {
     const cJSON *value;
@@ -764,12 +785,14 @@ static void cap_scheduler_parse_item_json(const cJSON *node, cap_scheduler_item_
     }
     value = cJSON_GetObjectItemCaseSensitive(node, "payload_json");
     if (cJSON_IsString(value)) {
-        strlcpy(item->payload_json, value->valuestring, sizeof(item->payload_json));
+        copy_payload_bounded(item->payload_json, sizeof(item->payload_json),
+                             value->valuestring);
     } else if (cJSON_IsObject(value)) {
         char *rendered = cJSON_PrintUnformatted((cJSON *)value);
 
         if (rendered) {
-            strlcpy(item->payload_json, rendered, sizeof(item->payload_json));
+            copy_payload_bounded(item->payload_json, sizeof(item->payload_json),
+                                 rendered);
             free(rendered);
         }
     }
