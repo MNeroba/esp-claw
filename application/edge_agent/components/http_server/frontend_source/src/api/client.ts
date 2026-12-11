@@ -1041,12 +1041,15 @@ export type FileListOptions = {
   signal?: AbortSignal;
   offset?: number;
   limit?: number;
+  /** Opt-in content hashes for folder-export verification (bounded server budget). */
+  hash?: boolean;
 };
 
 export async function fetchFileList(path: string, options: FileListOptions = {}) {
   const params = new URLSearchParams({ path });
   if (options.offset !== undefined) params.set('offset', String(options.offset));
   if (options.limit !== undefined) params.set('limit', String(options.limit));
+  if (options.hash) params.set('hash', '1');
   return request<FileListResponse>(
     '/api/files?' + params.toString(),
     { signal: options.signal },
@@ -1256,7 +1259,7 @@ export async function downloadFolderTar(
 ): Promise<Blob> {
   return downloadFolderArchive(
     path,
-    { list: fetchFileList, fileUrl },
+    { list: (path, options) => fetchFileList(path, { ...options, hash: true }), fileUrl },
     { onProgress, signal },
   );
 }

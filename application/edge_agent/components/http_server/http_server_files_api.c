@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <mbedtls/sha256.h>
 #include "esp_log.h"
 
 static const char *TAG = "http_server_files_api";
@@ -153,6 +154,45 @@ static void add_stat_fields(cJSON *item, const char *storage_root, const char *r
     }
 }
 
+/* Hash a regular file for the opt-in export listing. Bounded by both the
+ * caller's remaining budget and one file size; failure is reported instead of
+ * publishing an unverified entry as verified. */
+static bool files_sha256_file(const char *full_path, size_t max_bytes,
+                              char out_hex[65])
+{
+    unsigned char buffer[4096];
+    unsigned char digest[32];
+    mbedtls_sha256_context ctx;
+    FILE *file = fopen(full_path, "rb");
+    size_t total = 0;
+    bool ok = false;
+
+    if (!file) return false;
+    mbedtls_sha256_init(&ctx);
+    if (mbedtls_sha256_starts(&ctx, 0) != 0) goto done;
+    for (;;) {
+        size_t got = fread(buffer, 1, sizeof(buffer), file);
+        if (got > 0) {
+            if (total > max_bytes - got) goto done;
+            total += got;
+            if (mbedtls_sha256_update(&ctx, buffer, got) != 0) goto done;
+        }
+        if (got < sizeof(buffer)) {
+            if (ferror(file)) goto done;
+            break;
+        }
+    }
+    if (mbedtls_sha256_finish(&ctx, digest) != 0) goto done;
+    for (size_t i = 0; i < sizeof(digest); i++) {
+        snprintf(out_hex + i * 2, 3, "%02x", digest[i]);
+    }
+    ok = true;
+done:
+    mbedtls_sha256_free(&ctx);
+    fclose(file);
+    return ok;
+}
+
 /* Weak identity is enough for the folder-export change detector. It is not a
  * content hash: same-size same-second replacement is not distinguishable. */
 static void files_add_listing_identity(cJSON *item, const struct stat *st)
@@ -219,6 +259,11 @@ static esp_err_t files_list_handler_impl(httpd_req_t *req)
     size_t offset = query_size(req, "offset", 0, SIZE_MAX);
     size_t limit = query_size(req, "limit", FILES_LIST_DEFAULT_LIMIT, FILES_LIST_MAX_LIMIT);
     if (limit == 0) limit = 1;
+    char hash_value[8] = "";
+    bool include_hash =
+        http_server_query_get(req, "hash", hash_value, sizeof(hash_value)) == ESP_OK &&
+        strcmp(hash_value, "1") == 0;
+    size_t hash_budget = 8U * 1024U * 1024U;
 
     char full_path[HTTP_SERVER_PATH_MAX];
     if (http_server_resolve_storage_path(relative_path, full_path, sizeof(full_path)) != ESP_OK) {
@@ -297,6 +342,21 @@ static esp_err_t files_list_handler_impl(httpd_req_t *req)
         cJSON_AddBoolToObject(item, "is_dir", S_ISDIR(st.st_mode));
         cJSON_AddNumberToObject(item, "size", (double)st.st_size);
         files_add_listing_identity(item, &st);
+        if (include_hash && S_ISREG(st.st_mode) && st.st_size >= 0 &&
+                (uint64_t)st.st_size <= hash_budget &&
+                (uint64_t)st.st_size <= 1024U * 1024U) {
+            char digest[65];
+            if (!files_sha256_file(child_full, (size_t)st.st_size, digest)) {
+                cJSON_Delete(item);
+                closedir(dir);
+                cJSON_Delete(root);
+                cJSON_Delete(entries);
+                return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                           "Failed to hash file for export");
+            }
+            hash_budget -= (size_t)st.st_size;
+            http_server_json_add_string(item, "sha256", digest);
+        }
         cJSON_AddBoolToObject(item, "accessible", true);
         cJSON_AddBoolToObject(item, "invalid_name", false);
         cJSON_AddItemToArray(entries, item);
