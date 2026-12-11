@@ -97,3 +97,23 @@ Visual RGB (manual white 100%, 1/10% scaling), real 128/256/512 image
 heap/PSRAM deltas during an LLM request, FATFS power-loss, BLE/Wi-Fi stress and
 Telegram live send/retry still need the interactive hardware pass. The numbers
 above are idle-after-boot measurements, not request peaks.
+
+### Additional serial-console evidence
+
+`cap call get_system_info {"sections":["cpu","uptime","storage","ip"]}`:
+
+```json
+{"uptime_ms":128100,
+ "cpu":{"usage_percent":0,"task_count":22,"core_count":2},
+ "storage":{"app_partition":"ota_0","storage_total":3076096,
+            "storage_free":2265088},
+ "ip":{"connected":true,"ip":"192.168.8.207"}}
+```
+
+`hwmap query gpio:38` reported `EXCLUSIVE, USE_COUNT 0, (free)`, consistent
+with the indicator being Off in the current configuration. GPIO38 is therefore
+available for the manual/auto indicator or Lua `led_strip` test; a claim will
+appear in `hwmap` after the mode is changed and the next status sample runs.
+
+`hwmap` also showed every other GPIO/SPI/I2C/UART/I2S/ADC/LEDC resource free;
+no leaked hardware lease was observed at idle.
