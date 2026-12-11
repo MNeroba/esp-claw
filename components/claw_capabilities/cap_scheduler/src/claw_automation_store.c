@@ -107,6 +107,25 @@ static void path_join3(char *dst, size_t size, const char *a, const char *b, con
     strlcat(dst, c, size);
 }
 
+/* FATFS can surface an entry whose name is not usable as a path component
+ * (for example "?" for a damaged/stale directory record). Such an entry is
+ * not recoverable by this walker and must not abort store initialization. */
+static bool s_recovery_name_warned;
+
+static bool recovery_name_is_safe(const char *name)
+{
+    if (!name || !name[0]) {
+        return false;
+    }
+    for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
+        if (*p < 0x20U || *p == '?' || *p == '*' || *p == ':' || *p == '"' ||
+                *p == '<' || *p == '>' || *p == '|' || *p == '\\' || *p == '/') {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool name_has_suffix(const char *name, const char *suffix)
 {
     size_t name_len;
@@ -189,6 +208,16 @@ static esp_err_t recover_atomic_dir(const char *dir)
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
             continue;
         }
+        if (!recovery_name_is_safe(entry->d_name)) {
+            if (!s_recovery_name_warned) {
+                ESP_LOGW(TAG,
+                         "Skipping unrecoverable automation entry name in %s "
+                         "(further entries suppressed)",
+                         dir);
+                s_recovery_name_warned = true;
+            }
+            continue;
+        }
         /* Pair helper artifacts are owned by claw_utils_file_pair_recovery.c;
          * this legacy walker must never inspect or reinterpret them. */
         if (name_has_suffix(entry->d_name, CLAW_UTILS_FILE_PAIR_TXN_SUFFIX)) {
@@ -196,10 +225,23 @@ static esp_err_t recover_atomic_dir(const char *dir)
         }
         if (entry->d_type == DT_DIR) {
             char child[CLAW_AUTOMATION_PATH_MAX];
+            struct stat child_st;
 
             strlcpy(child, dir, sizeof(child));
             strlcat(child, "/", sizeof(child));
             strlcat(child, entry->d_name, sizeof(child));
+            /* FATFS can expose a directory entry whose name/type is not
+             * readable (for example a stale or corrupted name that maps to
+             * "?"). Do not turn that into a boot failure: verify the child is
+             * a directory before opening it, and leave the entry untouched for
+             * an operator. */
+            if (stat(child, &child_st) != 0 || !S_ISDIR(child_st.st_mode)) {
+                ESP_LOGW(TAG,
+                         "Skipping unreadable automation directory entry %s (errno=%d)",
+                         child,
+                         errno);
+                continue;
+            }
             esp_err_t child_err = recover_atomic_dir(child);
             if (child_err != ESP_OK && result == ESP_OK) {
                 result = child_err;

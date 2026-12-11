@@ -50,6 +50,7 @@ STORE_FUNCTIONS = [
     "path_join",
     "path_join3",
     "name_has_suffix",
+    "recovery_name_is_safe",
     "ensure_dir",
     "ensure_layout",
     "read_file_alloc",
@@ -190,6 +191,7 @@ def main():
             "typedef struct { bool initialized; char root_dir[CLAW_AUTOMATION_ROOT_MAX]; } "
             "automation_runtime_stub_t;\n"
             "static automation_runtime_stub_t s_automation;\n"
+            "static bool s_recovery_name_warned;\n"
             "static const char *TAG = \"test_automation_store\";\n"
             "struct dirent *test_readdir(DIR *dir);\n"
             "#define readdir test_readdir\n"
@@ -325,6 +327,10 @@ def main():
         assert legacy_walk.startswith("static esp_err_t")
         assert "errno = 0" in legacy_walk
         assert "errno != 0" in legacy_walk
+        assert "stat(child, &child_st)" in legacy_walk
+        assert "S_ISDIR(child_st.st_mode)" in legacy_walk
+        safe_name = function(store_source, "recovery_name_is_safe")
+        assert "0x20U" in safe_name and "'?'" in safe_name
         assert "return result" in legacy_walk
         begin = function(store_source, "claw_automation_store_begin_txn")
         assert "write_atomic(path" in begin

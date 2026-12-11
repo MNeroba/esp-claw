@@ -61,6 +61,17 @@ task stack and worst-case cJSON allocation. Config saves refuse to start when
 the previous 45-field snapshot cannot be read, so rollback is never silently
 unavailable.
 
+## Automation recovery hardening (device finding)
+
+During the hardware pass, `/automations/state` contained at least one FATFS
+directory entry whose name cannot be represented as a path (`readdir` returns
+`?`, `opendir` fails with `EINVAL`). The legacy recovery walker now validates
+entry names and `stat()`-confirms a child directory before recursing, logs one
+warning for unrecoverable names, and continues instead of failing the whole
+automation manager. Valid entries are still recovered; the unreadable entry is
+left untouched for an operator. The observed DATA entry itself is not modified
+by this change.
+
 ## Hardware gates still open
 
 FATFS power-loss/rename durability, BLE presence, Wi-Fi reconnect stress,
