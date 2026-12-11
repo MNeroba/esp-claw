@@ -480,6 +480,16 @@ static esp_err_t response_receive_for_impl(claw_core_state_t *core,
         xEventGroupClearBits(core->response_ready, CLAW_CORE_RESPONSE_READY_BIT);
         xSemaphoreGive(core->response_lock);
 
+        /* Teardown sets stop_requested first and then signals the ready bit
+         * without holding response_lock. A receiver that cleared the bit after
+         * that signal would otherwise block forever, keep response_waiters
+         * non-zero and make claw_core_destroy defer until it always times out.
+         * Re-check the stop state after the clear so the shutdown wake-up
+         * cannot be swallowed. */
+        if (!core->started || core->stop_requested) {
+            return ESP_ERR_INVALID_STATE;
+        }
+
         elapsed = xTaskGetTickCount() - start_ticks;
         if (!infinite) {
             if (elapsed >= timeout_ticks) {

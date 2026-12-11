@@ -269,8 +269,39 @@ typedef void (*claw_core_completion_observer_fn)(const claw_core_completion_summ
                                                  void *user_ctx);
 
 esp_err_t claw_core_create(const claw_core_config_t *config, claw_core_handle_t *out_core);
+/**
+ * Start the worker task.
+ *
+ * A handle is started at most once. Stop is terminal: once a stop has been
+ * requested (including a stop that timed out) start returns
+ * ESP_ERR_INVALID_STATE instead of creating a worker that would immediately
+ * exit. Callers that need a new run create a new handle instead.
+ */
 esp_err_t claw_core_start(claw_core_handle_t core);
+/**
+ * Cooperatively stop the worker and wait for its termination acknowledgement.
+ *
+ * `timeout_ms` 0 uses the default bounded wait. On ESP_ERR_TIMEOUT the worker
+ * has not confirmed termination: the handle, its task and every owned queue,
+ * response and pending-run allocation are retained. The caller must not create
+ * or start a replacement for this handle and must retry stop/destroy after the
+ * worker becomes quiescent.
+ */
 esp_err_t claw_core_stop(claw_core_handle_t core, uint32_t timeout_ms);
+/**
+ * Stop (if started) and destroy a core handle.
+ *
+ * On ESP_OK the handle is consumed and every owned allocation - request items,
+ * response mail-box entries, pending-run nodes, run-inbox text, attachment
+ * pins of queued image requests, context providers, LLM runtime/config and all
+ * queues/locks/event groups - is released exactly once.
+ *
+ * The call is all-or-nothing: if a stop times out, or an active response reader
+ * has not left the receive path after the bounded wait, the handle is retained
+ * with all owned state intact and the caller must retry after quiescence.
+ * The owning caller must serialize lifecycle calls: destroy must not race with
+ * new ingress, new response readers or another stop/destroy call.
+ */
 esp_err_t claw_core_destroy(claw_core_handle_t core);
 esp_err_t claw_core_update_llm_config(claw_core_handle_t core,
                                       const claw_core_config_t *config);

@@ -31,6 +31,24 @@ static void free_context_provider_storage(claw_core_state_t *core)
     core->context_provider_capacity = 0;
 }
 
+/* Every queued request item owns exactly one pending-run node and unlinks it in
+ * claw_core_free_request_item. After the request queue is drained, the list
+ * must therefore be empty; this final sweep releases any node whose owner was
+ * lost during a partial initialisation or an interrupted ingress path so the
+ * list can never be orphaned by destroy. Caller must hold inflight_lock. */
+static void free_pending_runs_locked(claw_core_state_t *core)
+{
+    claw_core_pending_run_t *run = core->pending_runs;
+
+    core->pending_runs = NULL;
+    while (run) {
+        claw_core_pending_run_t *next = run->next;
+
+        free(run);
+        run = next;
+    }
+}
+
 static void claw_core_free_response_store(claw_core_state_t *core)
 {
     size_t i;
@@ -116,6 +134,10 @@ static esp_err_t claw_core_free_runtime(claw_core_state_t *core)
     if (core->inflight_lock) {
         if (xSemaphoreTake(core->inflight_lock, portMAX_DELAY) == pdTRUE) {
             claw_core_ingress_clear_run_inbox_locked(core);
+            /* The request drain above released every node owned by a queued
+             * request item. Release any residual node here so the pending list
+             * is freed exactly once even on a partial or interrupted init. */
+            free_pending_runs_locked(core);
             xSemaphoreGive(core->inflight_lock);
         }
         vSemaphoreDelete(core->inflight_lock);
@@ -315,6 +337,15 @@ esp_err_t claw_core_start(claw_core_handle_t core)
     BaseType_t task_result;
 
     if (!core || !core->initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* Stop is terminal for a handle. Creating a worker after a stop request
+     * would spawn a task that exits immediately, possibly after start already
+     * published started=true: the handle would then look started with no task
+     * and every later stop/destroy would time out, leaking the core. */
+    if (core->stop_requested) {
+        ESP_LOGE(core->log_tag,
+                 "Start rejected: core was stopped and cannot be restarted");
         return ESP_ERR_INVALID_STATE;
     }
     if (core->started) {

@@ -103,7 +103,9 @@ typedef enum {
 
 struct claw_core_state {
     bool initialized;
-    bool started;
+    /* Written by the worker task and polled by claw_core_stop/start on another
+     * task: it must be re-read on every poll, never cached across a delay. */
+    volatile bool started;
     volatile bool stop_requested;
     uint32_t instance_id;
     char log_tag[32];
