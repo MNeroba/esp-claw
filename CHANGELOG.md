@@ -45,6 +45,19 @@
 
 ## 2026-12-10
 
+### Restart resume, live LLM registries and memory pairs
+
+* Resume restart verification after re-login with one bounded in-memory intent;
+  never replay the POST, confirm only a new usable boot and expire at the
+  original deadline. 118 frontend tests pass.
+* Enumerate built-in/dynamic LLM backends and endpoint providers; reject unknown
+  configured IDs before save while boot load remains compatible. Device
+  `llm_backend_type=bogus` returns 400.
+* Publish memory index + MEMORY.md through a bounded phased pair transaction
+  with CRC/size verification and fail-closed recovery; compact writes the pair
+  before records. 11 fault/restart tests pass.
+* Final clean v0.1.0-457-gde8827f6 flashed; memory/DATA and UI hashes unchanged.
+
 ### Boot-lifetime restart confirmation and green host harnesses
 
 * Require a new, non-empty usable boot_id before restart success; old-boot 200s,

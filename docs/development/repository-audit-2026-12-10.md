@@ -1307,3 +1307,10 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - UI-02/PARTIAL: restart confirmation now requires a different non-empty usable boot_id; old-boot 200s, malformed status, request timeouts and auth expiry never confirm. 19 helper + 111 frontend tests PASS; live overlay/auth-expiry and new boot verified. Automatic post-login overlay resumption remains.
 - VAL-01/PARTIAL: repaired llm_memory_lifetime, automation draft upload compile, context_budget cJSON discovery, attachment_pins OpenSSL includes and three docs links; validation matrix is now 48 PASS with only documented Linux/GNU or environment SKIPs.
 - HW-01: final clean v0.1.0-453-gae1c663b on both slots; overlay/auth expiry, new boot_id, UI byte identity and DATA checks pass. BLE/Wi-Fi/Telegram/FATFS gates remain.
+
+### Round 19 implementation slices
+
+- UI-02/PARTIAL: one in-memory restart intent survives auth expiry and resumes one bounded status poll after login; no POST replay, new-boot-only confirmation, original deadline. 7 new tests (118 total) PASS; live automatic post-login resume unverified.
+- SEC-02/PARTIAL: live read-only backend/provider registries; unknown configured IDs rejected before save after boot probes install, boot load remains compatible. Device bogus backend returns 400.
+- STO-01/PARTIAL: memory index+MEMORY.md use a bounded phased pair transaction with CRC/size, rollback and fail-closed boot recovery; 11 fault/restart tests PASS. Other multi-file groups, append/generation and FATFS power loss remain.
+- HW-01: final clean v0.1.0-457-gde8827f6 on both slots; registry rejection, memory hashes, UI byte identity and DATA checks pass. BLE/Wi-Fi/Telegram/FATFS gates remain.

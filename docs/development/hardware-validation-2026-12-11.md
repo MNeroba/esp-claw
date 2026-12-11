@@ -1,8 +1,8 @@
 # Hardware validation — 2026-12-11
 
 Board: ESP32-S3 N16R8, `/dev/cu.usbmodem5D010888401`, WiFi `192.168.8.207`.
-Firmware: final `v0.1.0-453-gae1c663b`, clean git commit, IDF 5.5.3, app
-2,621,504 B, SHA-256 `c9390efde45b9bb402d07df7e685ab664a1243f35670cb2083f6a0c22803bf0a`
+Firmware: final `v0.1.0-457-gde8827f6`, clean git commit, IDF 5.5.3, app
+2,630,960 B, SHA-256 `585f72a1c184ffaae80a650cf6615fac19a547835b8b1876c02ac737a13fcf40`
 (earlier clean `v0.1.0-425-g398d3625` used for the first smoke).
 Both `ota_0` and `ota_1` were written with this image; otadata reports the active
 entry valid.
@@ -12,7 +12,7 @@ entry valid.
 - Power-on boot and two authenticated software restarts; each returned a new
   `boot_id`, `Software restart`, same clean git version, no unexpected reset.
 - UI served from the device is byte-identical to the tracked gzip:
-  232,071 B, SHA-256 `1bb6387ad76570d3ccb9cab0d2008b922f8ca2f210c39233acad5405010b4d0e`,
+  232,647 B, SHA-256 `d2395b6464bf689b8820698b6b3206017e03e6cf81e6e1eac3373173888e5ee9`,
   `Content-Encoding: gzip`, one `Cache-Control: no-store, max-age=0`.
 - DATA memory files unchanged before/after flash and restarts:
   `identity.md 7e1cf620…f990`, `soul.md ff897c18…3fdf`,
@@ -29,6 +29,7 @@ entry valid.
   `/api/capabilities` return 200.
 - `hash=1` listing returns SHA-256 per regular file and `hash_complete=true`; `/memory/identity.md` matched the downloaded digest exactly (7e1cf620…f990).
 - Restart overlay (UI-02): clicking Restart showed the waiting overlay; after reboot the old RAM session expired and the app moved to administrator sign-in rather than claiming success. Re-login reported a new boot_id and the same clean firmware.
+- LLM registry validation: POST with `llm_backend_type=bogus` returns 400 `unknown LLM backend type` and does not save.
 - Config validation: a valid partial `led_indicator` save returns 200; an unknown field returns 400 without changing status/config.
 - Duplicate-key rejection: POST /api/config with a duplicated `led_indicator` returned HTTP 400 `Invalid JSON body`; status still reported `owned=false, result=off`, proving no mutation.
 - Manifest self-protection: uploading `/attachment_manifest.txt` returns
