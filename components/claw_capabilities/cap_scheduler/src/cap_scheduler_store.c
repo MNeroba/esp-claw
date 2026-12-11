@@ -649,6 +649,56 @@ static bool cap_scheduler_status_from_string(const char *value, cap_scheduler_st
     return false;
 }
 
+/* Copy at most dst_size-1 bytes without splitting a UTF-8 sequence. A
+ * fixed-size scheduler field must never end in a continuation byte: the JSON
+ * list is UTF-8 and a split sequence would surface as a replacement glyph. */
+static void copy_utf8_bounded(char *dst, size_t dst_size, const char *src)
+{
+    size_t limit;
+    size_t length;
+    size_t in = 0;
+    size_t out = 0;
+
+    if (!dst || dst_size == 0) {
+        return;
+    }
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    limit = dst_size - 1;
+    length = strlen(src);
+    while (in < length && out < limit) {
+        unsigned char lead = (unsigned char)src[in];
+        size_t need = 0;
+
+        if (lead < 0x80U) {
+            need = 1;
+        } else if ((lead & 0xE0U) == 0xC0U) {
+            need = 2;
+        } else if ((lead & 0xF0U) == 0xE0U) {
+            need = 3;
+        } else if ((lead & 0xF8U) == 0xF0U) {
+            need = 4;
+        } else {
+            break; /* invalid lead byte: truncate instead of emitting it */
+        }
+        if (in + need > length || out + need > limit) {
+            break;
+        }
+        for (size_t i = 1; i < need; i++) {
+            if (((unsigned char)src[in + i] & 0xC0U) != 0x80U) {
+                goto done;
+            }
+        }
+        memcpy(dst + out, src + in, need);
+        in += need;
+        out += need;
+    }
+done:
+    dst[out] = '\0';
+}
+
 static void cap_scheduler_parse_item_json(const cJSON *node, cap_scheduler_item_t *item)
 {
     const cJSON *value;
@@ -710,7 +760,7 @@ static void cap_scheduler_parse_item_json(const cJSON *node, cap_scheduler_item_
     }
     value = cJSON_GetObjectItemCaseSensitive(node, "text");
     if (cJSON_IsString(value)) {
-        strlcpy(item->text, value->valuestring, sizeof(item->text));
+        copy_utf8_bounded(item->text, sizeof(item->text), value->valuestring);
     }
     value = cJSON_GetObjectItemCaseSensitive(node, "payload_json");
     if (cJSON_IsString(value)) {

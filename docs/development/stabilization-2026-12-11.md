@@ -69,6 +69,16 @@ task stack and worst-case cJSON allocation. Config saves refuse to start when
 the previous 45-field snapshot cannot be read, so rollback is never silently
 unavailable.
 
+## Scheduler UTF-8 truncation (device finding)
+
+`cap call scheduler_list {}` on the device showed long Russian schedule text
+ending in a replacement glyph (`Ф�`). The fixed 256-byte scheduler text was
+copied with byte-wise `strlcpy`, splitting a UTF-8 sequence. `cap_scheduler_store`
+now copies with a validating UTF-8 bounded copier: complete sequences are kept,
+an incomplete or invalid source sequence truncates the field instead of being
+emitted. A host regression covers ASCII boundaries, Cyrillic boundaries and
+pre-existing invalid source bytes.
+
 ## Automation recovery hardening (device finding)
 
 During the hardware pass, `/automations/state` contained at least one FATFS
