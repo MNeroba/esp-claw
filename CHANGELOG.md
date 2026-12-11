@@ -45,6 +45,17 @@
 
 ## 2026-12-10
 
+### Boot-lifetime restart confirmation and green host harnesses
+
+* Require a new, non-empty usable boot_id before restart success; old-boot 200s,
+  timeouts, malformed payloads and auth expiry never confirm. 19 helper tests
+  and 111 frontend tests pass.
+* Repair the remaining red host harnesses (attachment store/file sources,
+  recursive-mutex stubs, upload fence helpers, bundled cJSON, OpenSSL includes)
+  and three relative docs links; documented Linux-only skips remain.
+* Live restart overlay/auth-expiry flow and new boot_id verified; final clean
+  v0.1.0-453-gae1c663b on both slots.
+
 ### Atomic direct writers, strict config and truthful tool rounds
 
 * Convert automation/scheduler definitions, session catalog/mapping/title/

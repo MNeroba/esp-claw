@@ -1301,3 +1301,9 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - SEC-02/PARTIAL: single 45-field validation table drives load/save/HTTP/runtime; atomic candidate POST rejects unknown/invalid/\\u0000/mixed bodies before save. Device valid partial save 200 and unknown key 400. Dynamic backend existence and legacy invalid snapshots remain fail-closed.
 - CORE-01/02/PARTIAL: per-round cancel gate, preserved dispatched/uncertain evidence, no retry after effects, incomplete history never persisted. 7 host scenarios PASS; device task coverage remains.
 - HW-01: final clean v0.1.0-450-ge0dda782 on both slots; config validation, UI byte identity, hash listing and DATA checks pass. BLE/Wi-Fi/Telegram/FATFS gates remain.
+
+### Round 18 implementation slices
+
+- UI-02/PARTIAL: restart confirmation now requires a different non-empty usable boot_id; old-boot 200s, malformed status, request timeouts and auth expiry never confirm. 19 helper + 111 frontend tests PASS; live overlay/auth-expiry and new boot verified. Automatic post-login overlay resumption remains.
+- VAL-01/PARTIAL: repaired llm_memory_lifetime, automation draft upload compile, context_budget cJSON discovery, attachment_pins OpenSSL includes and three docs links; validation matrix is now 48 PASS with only documented Linux/GNU or environment SKIPs.
+- HW-01: final clean v0.1.0-453-gae1c663b on both slots; overlay/auth expiry, new boot_id, UI byte identity and DATA checks pass. BLE/Wi-Fi/Telegram/FATFS gates remain.

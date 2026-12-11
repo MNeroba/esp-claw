@@ -112,7 +112,7 @@
 
 | ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
 | --- | --- | --- | --- | --- | --- | --- |
-| UI-02 | PARTIAL | P1 | Подтверждать новый boot lifetime перед restart success | Mock старый boot HTTP 200, late restart, timeout, auth expiry; success только после нового boot_id и свежего usable status. | SEC-03; UI-04 | H+B+I+D |
+| UI-02 | PARTIAL | P1 | Подтверждать новый boot lifetime перед restart success | Mock старый boot HTTP 200, late restart, timeout, auth expiry; success только после нового boot_id и свежего usable status. Helper/19 tests PASS; live overlay + auth expiry verified, automatic post-login resumption remains. | SEC-03; UI-04 | H+B+I+D |
 | UI-03 | PARTIAL | P1 | Идентичность URL и имени файла во всех файловых операциях | Пробелы, Unicode, percent/fragment, missing file и encoded length; read/edit/save и archive round trip совпадают. | STO-03; BKP-01 | H+B+I |
 | UI-04 | PARTIAL | P2 | Bounded polling/mutations и unknown outcome | Delayed/hung requests, success без ack; busy flags освобождены, state перечитан, автоматического replay нет. | SEC-03; UI-02 | H+B+I |
 | UI-05 | PARTIAL | P2 | Нормализация legacy boolean representations | true/false/1/0/missing; UI показывает effective value и unrelated save не включает extra LLM calls. | SEC-02; MEM-V01 | H+B+I |
