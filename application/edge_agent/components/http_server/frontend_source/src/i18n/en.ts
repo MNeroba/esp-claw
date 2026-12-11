@@ -388,6 +388,8 @@ export const en = {
   statusQueue: 'Request queue',
   statusScheduledTasks: 'Scheduled tasks',
   statusMemoryState: 'Memory subsystem',
+  statusMemoryHealth: 'Long-term memory health',
+  statusMemoryDegraded: 'Degraded — records and derived files need reconciliation',
   statusServiceWebServer: 'Web Server',
   statusServiceLlm: 'LLM Backend',
   statusServiceTelegram: 'Telegram',

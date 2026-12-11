@@ -602,6 +602,18 @@ export const StatusPage: Component<{ onRestartRequest: () => void }> = (props) =
                     : 'muted'
                 }
               />
+              <Show when={agent()?.memory_health?.state === 'degraded'}>
+                <InfoCard
+                  span="full"
+                  label={tr('statusMemoryHealth')}
+                  value={
+                    agent()?.memory_health?.detail ||
+                    agent()?.memory_health?.last_error ||
+                    tr('statusMemoryDegraded')
+                  }
+                  tone="bad"
+                />
+              </Show>
             </InfoGrid>
           </Section>
 

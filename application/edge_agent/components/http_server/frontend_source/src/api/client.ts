@@ -375,6 +375,13 @@ export type LlmStatus = {
   statistics?: LlmStatistics | null;
 };
 
+export type MemoryHealth = {
+  state?: 'ok' | 'degraded' | 'unknown' | string | null;
+  last_error?: string | null;
+  failure_count?: number | null;
+  detail?: string | null;
+};
+
 export type AgentStatus = {
   model?: string | null;
   state?: string | null;
@@ -388,6 +395,7 @@ export type AgentStatus = {
   queue_size?: number | null;
   scheduled_tasks?: number | null;
   memory_status?: string | null;
+  memory_health?: MemoryHealth | null;
 };
 
 export type ServiceState = 'running' | 'idle' | 'disabled' | 'error' | 'unavailable';

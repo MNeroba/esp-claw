@@ -387,6 +387,8 @@ export const ru: Dict = {
   statusQueue: 'Очередь запросов',
   statusScheduledTasks: 'Запланированные задачи',
   statusMemoryState: 'Подсистема памяти',
+  statusMemoryHealth: 'Целостность долговременной памяти',
+  statusMemoryDegraded: 'Degraded — records и производные файлы требуют сверки',
   statusServiceWebServer: 'Веб-сервер',
   statusServiceLlm: 'Бэкенд LLM',
   statusServiceTelegram: 'Telegram',
