@@ -458,28 +458,37 @@ uint32_t claw_memory_items_generation(void)
 
 esp_err_t claw_memory_get_health(claw_memory_health_t *out)
 {
+    bool locked = false;
+
     if (!out) {
         return ESP_ERR_INVALID_ARG;
     }
     memset(out, 0, sizeof(*out));
+    /* Status is read from the HTTP task while a writer may be updating the
+     * detail string. The write lock is recursive, so this also works if a
+     * future caller already holds it. Before init the lock is NULL. */
+    if (s_memory.write_lock) {
+        locked = xSemaphoreTakeRecursive(s_memory.write_lock, portMAX_DELAY) == 1;
+    }
     out->failure_count = s_memory.records_failure_count;
     if (!s_memory.initialized) {
         out->state = CLAW_MEMORY_HEALTH_DEGRADED;
         out->last_error = ESP_ERR_INVALID_STATE;
         snprintf(out->detail, sizeof(out->detail), "%s", "not initialized");
-        return ESP_OK;
-    }
-    if (s_memory.records_degraded) {
+    } else if (s_memory.records_degraded) {
         out->state = CLAW_MEMORY_HEALTH_DEGRADED;
         out->last_error = s_memory.records_last_error;
         snprintf(out->detail, sizeof(out->detail), "%s",
                  s_memory.records_health_detail[0]
                      ? s_memory.records_health_detail
                      : "records/derived divergence");
-        return ESP_OK;
+    } else {
+        out->state = CLAW_MEMORY_HEALTH_OK;
+        out->last_error = ESP_OK;
     }
-    out->state = CLAW_MEMORY_HEALTH_OK;
-    out->last_error = ESP_OK;
+    if (locked) {
+        xSemaphoreGiveRecursive(s_memory.write_lock);
+    }
     return ESP_OK;
 }
 

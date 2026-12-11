@@ -1381,6 +1381,7 @@ static void test_update_partial_failure(void)
 #define CONCURRENT_ITEMS 24
 #define CONCURRENT_RECALLS 60
 #define CONCURRENT_COMPACTIONS 10
+#define CONCURRENT_HEALTH 200
 
 typedef struct {
     unsigned operations;
@@ -1427,6 +1428,24 @@ static void *concurrent_recall_worker(void *arg)
     return NULL;
 }
 
+static void *concurrent_health_worker(void *arg)
+{
+    concurrent_worker_t *worker = arg;
+    unsigned i;
+
+    for (i = 0; i < CONCURRENT_HEALTH; i++) {
+        claw_memory_health_t health;
+
+        if (claw_memory_get_health(&health) == ESP_OK &&
+                health.state == CLAW_MEMORY_HEALTH_OK) {
+            worker->operations++;
+        } else {
+            worker->errors++;
+        }
+    }
+    return NULL;
+}
+
 static void *concurrent_compaction_worker(void *arg)
 {
     concurrent_worker_t *worker = arg;
@@ -1449,8 +1468,8 @@ static void *concurrent_compaction_worker(void *arg)
 
 static void test_concurrent_operations(void)
 {
-    pthread_t threads[3];
-    concurrent_worker_t workers[3];
+    pthread_t threads[4];
+    concurrent_worker_t workers[4];
     claw_memory_item_list_t list;
     unsigned i;
 
@@ -1463,15 +1482,17 @@ static void test_concurrent_operations(void)
     CHECK(pthread_create(&threads[0], NULL, concurrent_store_worker, &workers[0]) == 0);
     CHECK(pthread_create(&threads[1], NULL, concurrent_recall_worker, &workers[1]) == 0);
     CHECK(pthread_create(&threads[2], NULL, concurrent_compaction_worker, &workers[2]) == 0);
-    for (i = 0; i < 3; i++) {
+    CHECK(pthread_create(&threads[3], NULL, concurrent_health_worker, &workers[3]) == 0);
+    for (i = 0; i < 4; i++) {
         CHECK(pthread_join(threads[i], NULL) == 0);
     }
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < 4; i++) {
         CHECK(workers[i].errors == 0);
     }
     CHECK(workers[0].operations == CONCURRENT_ITEMS);
     CHECK(workers[1].operations == CONCURRENT_RECALLS);
     CHECK(workers[2].operations == CONCURRENT_COMPACTIONS);
+    CHECK(workers[3].operations == CONCURRENT_HEALTH);
     check_health(false);
     CHECK(index_revision_matches_records());
     CHECK(claw_memory_load_current_items(&list) == ESP_OK);
