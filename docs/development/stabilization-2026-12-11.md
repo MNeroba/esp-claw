@@ -11,13 +11,13 @@ separate and require owner agreement.
 | # | Priority | Area | Status | Evidence / residual |
 |---|---|---|---|---|
 | 1 | P0 | Memory compaction | **DONE** | `60dcf2e4`, `94606b25`: bounded builder, lossless serialization, long-line reader, fail-closed OOM/I/O/full-FS tests, ASan/UBSan. |
-| 2 | P0 | Memory source of truth | **DONE** | `e7d3ef21`: `records_revision` in the index, boot/write reconciliation from `memory_records.jsonl`, degraded health, duplicate-store and compaction-boundary tests. |
+| 2 | P0 | Memory source of truth | **DONE** | `e7d3ef21`, `d5c88980`: `records_revision` in the index, boot/write reconciliation from `memory_records.jsonl`, degraded health exposed in `/api/status`, duplicate-store and compaction-boundary tests. |
 | 3 | P1 | Pair transactions | **DONE** | `45519074`: journal v2 with prior CRCs; conservative v1 recovery; same-size/corrupt/truncated tests. |
 | 4 | P1 | Automation consistency | **DONE** | `e68e1337`: readdir errors fail closed; store mutex around definition/instruction publication and execution snapshot; recovery tests. |
 | 5 | P1 | Agent Core lifecycle | **DONE** | `4cefeb9f`: per-receiver wake bits, teardown mask, multi-receiver dispatch and lifecycle/tool-loop tests. |
 | 6 | P1 | API/config security | **DONE** | `e745cebb`: 16-container/2048-token pre-parse bound, config rollback fail-closed, endpoint matrix and fault tests. |
 | 7 | P1 | Attachment lifecycle | **HOST-VERIFIED** | 48-row table is statically bounded at 448 B/row and 21 KiB/handle; store recursive lock, TTL/GC, quarantine, corrupt/missing manifest, fence reuse and pin tests pass. Residual: non-cooperating writers bypass the store lock. |
-| 8 | P1 | Backup/export | **HOST-VERIFIED** | 17 backup tests + 24 folder-archive tests pass: pagination, readdir/stat errors, Unicode/long names, TAR bounds, hash budget, post-download re-list and replacement rejection. Residual: mutation after the final re-list; files above the 8 MiB per-request hash budget force an explicit export error. Streaming SHA-256 is covered for 0 B–8 MiB by `tools/tests/files_hash_budget`. |
+| 8 | P1 | Backup/export | **HOST-VERIFIED** | 17 backup tests + 24 folder-archive tests pass: pagination, readdir/stat errors, Unicode/long names, TAR bounds, hash budget, post-download re-list and replacement rejection. Residual: mutation after the final re-list; files above the 8 MiB per-request hash budget force an explicit export error. Streaming SHA-256 is covered for 0 B–8 MiB by `tools/tests/files_hash_budget` (`789857f5`). |
 | 9 | P1 | RGB indicator | **DONE (host)** | `e167f103`: 1/50/100% scaling and channel order tests; RU/EN wording clarifies "Applied" is driver acknowledgement, not physical brightness. Device visual check pending. |
 | 10 | P1 | Memory/perf | **HOST-VERIFIED / PARTIAL** | Context-budget, session-memory and history-checkpoint suites pass; estimators reject oversized/deep input and preserve messages. Actual 128/256/512 image and PSRAM/heap measurements require the board and remain a hardware gate. |
 
