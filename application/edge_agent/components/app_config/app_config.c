@@ -203,13 +203,21 @@ esp_err_t app_config_save(const app_config_t *config)
         rollback[i].key = app_config_field_nvs_key(field);
     }
     /* Keep the previous complete snapshot for a bounded rollback if the single
-     * commit fails. A failed rollback is reported, never hidden. */
-    bool have_previous = app_config_load(previous) == ESP_OK;
-    if (have_previous) {
-        for (size_t i = 0; i < count; ++i) {
-            const app_config_field_t *field = app_config_field_at(i);
-            rollback[i].value = app_config_field_value(previous, field);
-        }
+     * commit fails. A failed rollback is reported, never hidden. If the prior
+     * snapshot cannot be read, do not publish anything: a multi-key commit
+     * without a rollback source could leave a mixed image after a failure.
+     * The HTTP path always loads the snapshot before reaching this function,
+     * so this only fails closed in an already-unreadable store. */
+    if (app_config_load(previous) != ESP_OK) {
+        ESP_LOGE(TAG, "Refusing configuration save: previous snapshot is unreadable");
+        free(items);
+        free(rollback);
+        free(previous);
+        return ESP_ERR_INVALID_STATE;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const app_config_field_t *field = app_config_field_at(i);
+        rollback[i].value = app_config_field_value(previous, field);
     }
 
     esp_err_t err = settings_store_set_many(items, count);
@@ -233,7 +241,7 @@ esp_err_t app_config_save(const app_config_t *config)
         }
         free(check);
     }
-    if (err != ESP_OK && have_previous) {
+    if (err != ESP_OK) {
         esp_err_t rollback_err = settings_store_set_many(rollback, count);
         if (rollback_err != ESP_OK) {
             ESP_LOGE(TAG, "Config commit failed and rollback failed: commit=%s rollback=%s",

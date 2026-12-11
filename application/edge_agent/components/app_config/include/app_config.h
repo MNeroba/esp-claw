@@ -94,7 +94,12 @@ esp_err_t app_config_init(void);
 void app_config_load_defaults(app_config_t *config);
 esp_err_t app_config_load(app_config_t *config);
 /* Persistence primitive. Callers that accept external input must run
- * app_config_validate() first; the runtime save paths do. */
+ * app_config_validate() first; the runtime save paths do.
+ *
+ * All 45 keys are written under one NVS commit and read back. On any failure
+ * the complete previous snapshot is restored; if that snapshot cannot be read
+ * the save fails closed with ESP_ERR_INVALID_STATE before writing anything,
+ * rather than publishing without a rollback source. */
 esp_err_t app_config_save(const app_config_t *config);
 esp_err_t app_config_validate_wifi(const app_config_t *config, const char **message);
 void app_config_to_claw(const app_config_t *config, app_claw_config_t *out);

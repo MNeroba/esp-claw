@@ -14,6 +14,27 @@
  * escaping around the 8 KiB WebIM message and file-editor limits. */
 #define HTTP_SERVER_JSON_MAX_BODY (32 * 1024)
 
+/* Structural bounds applied before cJSON parses the body.
+ *
+ * cJSON's own nesting limit is 1000, but the HTTP server task stack is only
+ * 12 KiB. cJSON parses nested arrays/objects recursively, and this module also
+ * walks the parsed tree recursively to find duplicate keys, so a tiny body
+ * such as "[[[[..." can exhaust the task stack long before the cJSON limit.
+ * Sixteen nested containers is far beyond any current HTTP request contract
+ * (the deepest payloads are two or three levels) and keeps both recursions
+ * inside the server stack.
+ *
+ * The token bound limits worst-case tree allocation. The count charges
+ * container openers, string tokens, commas and colons, which is a conservative
+ * proxy for cJSON nodes: an array of N scalars costs about N, an object with N
+ * members about 3N (member key string, colon and value) while producing 2N+1
+ * nodes. 2048 is still roughly ten times below the ~16K small nodes that a
+ * maximally dense 32 KiB document could allocate, and current payloads
+ * (45-field config update, automation definition with a tool/input object)
+ * stay in the low hundreds. */
+#define HTTP_SERVER_JSON_MAX_DEPTH 16
+#define HTTP_SERVER_JSON_MAX_TOKENS 2048
+
 typedef enum {
     HTTP_SERVER_JSON_BODY_OK = 0,
     /* Empty, malformed, incomplete, embedded-NUL, trailing-document,

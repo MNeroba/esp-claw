@@ -32,7 +32,16 @@ Covered behavior:
 - rejection leaves `*out_root == NULL`, so no handler can consume a partially
   accepted tree;
 - exactly `HTTP_SERVER_JSON_MAX_BODY` bytes are accepted and one byte more is
-  rejected before parsing.
+  rejected before parsing;
+- structural bounds are enforced before cJSON runs: nesting deeper than
+  `HTTP_SERVER_JSON_MAX_DEPTH` (16 containers) is rejected, including a
+  ~1000-deep document that would otherwise reach cJSON's own nesting limit and
+  the recursive duplicate-key walk on the 12 KiB HTTP task stack; a density
+  limit (`HTTP_SERVER_JSON_MAX_TOKENS`, 2048 structural tokens) rejects a
+  byte-bounded document that would allocate thousands of cJSON nodes;
+- brackets, commas and colons inside strings (including after an escaped
+  quote) do not count toward either bound, and a document exactly at the depth
+  limit is still accepted.
 
 Add `--no-sanitize` to build without ASan/UBSan. The test depends only on the
 repository's vendored cJSON at

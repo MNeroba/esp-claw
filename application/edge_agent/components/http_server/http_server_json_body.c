@@ -80,8 +80,9 @@ static bool object_has_duplicate_keys(const cJSON *object)
     return duplicate;
 }
 
-/* Walk every container, including objects nested in arrays. cJSON's own
- * nesting limit bounds the recursion; scalar values need no further scan. */
+/* Walk every container, including objects nested in arrays. The raw-body
+ * depth check below keeps this recursion bounded; scalar values need no
+ * further scan. */
 static bool node_has_duplicate_keys(const cJSON *node)
 {
     if (!node) {
@@ -159,6 +160,62 @@ static bool string_has_nul_escape(const char *body, size_t length)
     return false;
 }
 
+/* Bounded pre-parse structure scan. This is deliberately not a JSON parser:
+ * it only counts container depth and a conservative allocation proxy outside
+ * strings, so malformed input is still rejected by cJSON with the same
+ * external result. Escapes are skipped so brackets/commas inside strings never
+ * affect the counts. A malformed trailing escape is left for cJSON to reject;
+ * the scan stops before reading past the received range. */
+static bool body_structure_within_limits(const char *body, size_t length)
+{
+    size_t depth = 0;
+    size_t tokens = 0;
+    bool in_string = false;
+
+    for (size_t index = 0; index < length; index++) {
+        char c = body[index];
+
+        if (in_string) {
+            if (c == '\\') {
+                index++; /* Skip the escaped byte; it cannot close the string. */
+            } else if (c == '"') {
+                in_string = false;
+            }
+            continue;
+        }
+
+        switch (c) {
+        case '"':
+            in_string = true;
+            tokens++;
+            break;
+        case '{':
+        case '[':
+            if (++depth > HTTP_SERVER_JSON_MAX_DEPTH) {
+                return false;
+            }
+            tokens++;
+            break;
+        case '}':
+        case ']':
+            if (depth > 0) {
+                depth--;
+            }
+            break;
+        case ',':
+        case ':':
+            tokens++;
+            break;
+        default:
+            break;
+        }
+        if (tokens > HTTP_SERVER_JSON_MAX_TOKENS) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool root_type_matches(const cJSON *root,
                               http_server_json_root_t expected_root)
 {
@@ -195,7 +252,8 @@ http_server_json_body_result_t http_server_json_body_parse(
      * C-string cJSON hands to later cJSON_GetObjectItem* lookups. An escaped
      * \u0000 is decoded to the same unusable NUL byte, so reject it too. */
     if (memchr(body, '\0', body_length) != NULL ||
-            string_has_nul_escape(body, body_length)) {
+            string_has_nul_escape(body, body_length) ||
+            !body_structure_within_limits(body, body_length)) {
         return HTTP_SERVER_JSON_BODY_INVALID;
     }
 

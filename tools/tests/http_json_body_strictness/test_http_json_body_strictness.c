@@ -258,6 +258,96 @@ static void test_malformed_documents(void)
     expect_object_invalid("{\"a\":1} trailing");
 }
 
+static void test_structural_bounds(void)
+{
+    /* The raw-body scan must reject stack/memory bombs before cJSON sees
+     * them. These fixtures are small enough to arrive past the 32 KiB body
+     * limit, and the deeply nested one is the exact shape that would recurse
+     * roughly a thousand levels through cJSON and the duplicate-key walk on a
+     * 12 KiB HTTP task stack. */
+    char body[HTTP_SERVER_JSON_MAX_BODY + 2];
+    size_t used = 0;
+
+    /* Depth exactly at the documented limit is accepted: one root object plus
+     * fifteen nested arrays. */
+    used = 0;
+    memcpy(body + used, "{\"a\":", 5);
+    used += 5;
+    for (size_t i = 0; i < HTTP_SERVER_JSON_MAX_DEPTH - 1; i++) {
+        body[used++] = '[';
+    }
+    body[used++] = '0';
+    for (size_t i = 0; i < HTTP_SERVER_JSON_MAX_DEPTH - 1; i++) {
+        body[used++] = ']';
+    }
+    body[used++] = '}';
+    expect_ok_n(body, used, HTTP_SERVER_JSON_ROOT_OBJECT);
+
+    /* One level deeper is rejected without exposing a tree. */
+    used = 0;
+    memcpy(body + used, "{\"a\":", 5);
+    used += 5;
+    for (size_t i = 0; i < HTTP_SERVER_JSON_MAX_DEPTH; i++) {
+        body[used++] = '[';
+    }
+    body[used++] = '0';
+    for (size_t i = 0; i < HTTP_SERVER_JSON_MAX_DEPTH; i++) {
+        body[used++] = ']';
+    }
+    body[used++] = '}';
+    expect_invalid_n(body, used, HTTP_SERVER_JSON_ROOT_OBJECT);
+
+    /* A ~1000-deep document would otherwise reach the cJSON nesting limit
+     * (1000) and a recursive duplicate-key walk on the HTTP task stack. */
+    used = 0;
+    memcpy(body + used, "{\"a\":", 5);
+    used += 5;
+    for (size_t i = 0; i < 1000; i++) {
+        body[used++] = '[';
+    }
+    body[used++] = '0';
+    for (size_t i = 0; i < 1000; i++) {
+        body[used++] = ']';
+    }
+    body[used++] = '}';
+    expect_invalid_n(body, used, HTTP_SERVER_JSON_ROOT_OBJECT);
+
+    /* Dense small values are bounded by the token proxy: 3000 array elements
+     * stay under the byte limit but would allocate thousands of cJSON nodes. */
+    used = 0;
+    memcpy(body + used, "{\"a\":[", 7);
+    used += 7;
+    for (size_t i = 0; i < 3000; i++) {
+        if (i) {
+            body[used++] = ',';
+        }
+        body[used++] = '0';
+    }
+    body[used++] = ']';
+    body[used++] = '}';
+    assert(used < HTTP_SERVER_JSON_MAX_BODY);
+    expect_invalid_n(body, used, HTTP_SERVER_JSON_ROOT_OBJECT);
+
+    /* Structural bytes inside strings are text, not nesting or density. */
+    used = 0;
+    memcpy(body + used, "{\"a\":\"", 6);
+    used += 6;
+    for (size_t i = 0; i < 1000; i++) {
+        body[used++] = '[';
+        body[used++] = ',';
+        body[used++] = ':';
+    }
+    memcpy(body + used, "\"}", 2);
+    used += 2;
+    expect_ok_n(body, used, HTTP_SERVER_JSON_ROOT_OBJECT);
+
+    /* An escaped quote does not end the string, so the brackets after it stay
+     * inert too. */
+    static const char escaped_quote[] =
+        "{\"a\":\"x\\\"[[[[[[[[[[[[[[[[[[[[,::::::::::::::::::::\",\"b\":1}";
+    expect_object_ok(escaped_quote);
+}
+
 static void test_root_argument(void)
 {
     cJSON *root = (cJSON *)0x1;
@@ -321,6 +411,7 @@ int main(void)
     test_embedded_nul();
     test_malformed_documents();
     test_root_argument();
+    test_structural_bounds();
     test_limits();
     puts("PASS: HTTP JSON request-body strictness and root-type contract");
     return 0;
