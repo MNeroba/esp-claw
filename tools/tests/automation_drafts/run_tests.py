@@ -88,6 +88,8 @@ def main():
             "#define ESP_LOGE ESP_LOGW\n")
         fragments = {"upload.inc": (FILES, ["files_mutation_conflicts",
                                             "files_send_pinned_conflict",
+                                            "files_manifest_conflicts",
+                                            "files_send_manifest_conflict",
                                             "files_upload_handler"])}
         if not args.upload_only:
             fragments.update({

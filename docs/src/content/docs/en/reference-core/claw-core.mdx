@@ -75,7 +75,7 @@ When assembling the **current-turn user prompt** sent to the LLM, `claw_core` al
 So the final tool list depends both on registered capabilities and on `claw_cap_set_llm_visible_groups`.
 
 <Aside type="tip">
-    `edge_agent` exposes `cap_files`, `cap_scheduler`, `cap_lua`, `cap_skill`, `cap_llm_inspect`, `cap_http_request`, `cap_web_search`, and `cap_router_mgr` to the LLM by default (full structured-memory mode also includes `claw_memory`). Other capabilities typically require activating the corresponding Skill first, so the model gets both "tool visibility + usage guidance" together. See [claw_cap](./claw-cap) and [cap_skill](@lang/reference-cap/cap-skill)
+    `edge_agent` exposes `cap_files`, `cap_scheduler`, `cap_lua`, `cap_skill`, `cap_llm_inspect`, `cap_http_request`, `cap_web_search`, and `cap_router_mgr` to the LLM by default (full structured-memory mode also includes `claw_memory`). Other capabilities typically require activating the corresponding Skill first, so the model gets both "tool visibility + usage guidance" together. See [claw_cap](@lang/reference-cap/claw-cap) and [cap_skill](@lang/reference-cap/cap-skill)
 </Aside>
 
 ## Cache Hit-Rate Optimization Design

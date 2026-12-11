@@ -15,6 +15,8 @@
 #include <unistd.h>
 #include "claw_utils_file.h"
 #include "claw_utils_file_pin.h"
+#include "claw_utils_attachment_fence.h"
+#include "claw_utils_attachment_store.h"
 #define HTTP_SERVER_PATH_MAX 256
 #define HTTP_SERVER_UPLOAD_MAX_SIZE 1024
 #define HTTP_SERVER_SCRATCH_SIZE 16
@@ -26,6 +28,27 @@ static bool fail_alloc, fail_calloc, fail_write, fail_flush, fail_sync, fail_clo
 static bool fail_backup_unlink, fail_receive, fail_open, fail_fdopen, fail_final_stat;
 static unsigned recv_calls, rename_calls, fail_rename_mask, moved_error_at, exit_after_rename;
 static char target[HTTP_SERVER_PATH_MAX], directory[HTTP_SERVER_PATH_MAX];
+bool claw_attachment_store_is_open(void) { return false; }
+esp_err_t claw_attachment_store_check_mutation_absolute(const char *p, bool d) {
+    (void)p; (void)d; return ESP_OK;
+}
+typedef struct { char storage_base_path[HTTP_SERVER_PATH_MAX]; } http_server_ctx_t;
+static http_server_ctx_t s_upload_ctx;
+static http_server_ctx_t *http_server_ctx(void) { return &s_upload_ctx; }
+static esp_err_t files_send_attachment_unavailable(httpd_req_t *req,
+                                                   const char *error,
+                                                   const char *message,
+                                                   const char *status) {
+    (void)req; (void)error; (void)message; (void)status;
+    return ESP_FAIL;
+}
+claw_attachment_mutation_t claw_utils_attachment_fence_check_paths(
+    const char *root, const char *const *paths, size_t count,
+    const char *absolute, bool descendants) {
+    (void)root; (void)paths; (void)count; (void)absolute; (void)descendants;
+    return CLAW_ATTACHMENT_MUTATION_ALLOWED;
+}
+
 static char txn_dir[HTTP_SERVER_PATH_MAX + 32], stage[HTTP_SERVER_PATH_MAX + 40], backup[HTTP_SERVER_PATH_MAX + 40], journal[HTTP_SERVER_PATH_MAX + 40];
 
 void *__real_calloc(size_t n, size_t size);

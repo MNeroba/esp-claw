@@ -165,6 +165,9 @@ def main() -> None:
                         "-I", str(ROOT / "components/claw_modules/claw_core/src"),
                         "-I", str(ROOT / "components/claw_modules/claw_core/include"),
                         "-I", str(ROOT / "components/claw_capabilities/cap_files/include")]
+        ossl = openssl_flags()
+        if len(ossl) >= 2 and ossl[0] == "-I":
+            syntax_flags += ossl[:2]
         for source in SYNTAX_SOURCES:
             copy = build / source.name
             copy.write_text(source.read_text())
