@@ -159,9 +159,27 @@ static bool string_has_nul_escape(const char *body, size_t length)
     return false;
 }
 
-http_server_json_body_result_t http_server_json_body_parse(const char *body,
-                                                           size_t body_length,
-                                                           cJSON **out_root)
+static bool root_type_matches(const cJSON *root,
+                              http_server_json_root_t expected_root)
+{
+    switch (expected_root) {
+    case HTTP_SERVER_JSON_ROOT_OBJECT:
+        return cJSON_IsObject(root);
+    case HTTP_SERVER_JSON_ROOT_ARRAY:
+        return cJSON_IsArray(root);
+    case HTTP_SERVER_JSON_ROOT_ANY:
+        return true;
+    default:
+        /* An unknown expectation is never treated as permissive. */
+        return false;
+    }
+}
+
+http_server_json_body_result_t http_server_json_body_parse(
+    const char *body,
+    size_t body_length,
+    http_server_json_root_t expected_root,
+    cJSON **out_root)
 {
     if (!out_root) {
         return HTTP_SERVER_JSON_BODY_INVALID;
@@ -197,7 +215,8 @@ http_server_json_body_result_t http_server_json_body_parse(const char *body,
     while (cursor < end && json_body_is_whitespace(*cursor)) {
         cursor++;
     }
-    if (cursor != end || node_has_duplicate_keys(root)) {
+    if (cursor != end || !root_type_matches(root, expected_root) ||
+            node_has_duplicate_keys(root)) {
         cJSON_Delete(root);
         return HTTP_SERVER_JSON_BODY_INVALID;
     }

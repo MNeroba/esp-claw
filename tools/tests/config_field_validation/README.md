@@ -27,7 +27,8 @@ Covered behavior:
 - UTF-8 boundaries: truncated, overlong, surrogate and out-of-range sequences,
   and values that would split a multi-byte character at the buffer limit;
 - mixed valid/invalid bodies, unknown keys, non-string values, non-object
-  roots, empty bodies, duplicate keys and decoded `\u0000` rejection;
+  roots rejected by the shared object-root reader, empty bodies, duplicate keys
+  and decoded `\u0000` rejection;
 - atomic POST behavior: a rejected body never calls the save callback, a save
   failure leaves the caller's snapshot unchanged, and a valid full wizard
   payload is saved exactly once;

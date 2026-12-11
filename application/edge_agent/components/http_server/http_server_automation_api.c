@@ -71,11 +71,14 @@ static esp_err_t automation_read_body(httpd_req_t *req, cJSON **out)
         received += ret;
     }
     cJSON *root = NULL;
+    /* Every automation mutation body is an object; the parser rejects a
+     * non-object root before any state is touched. */
     http_server_json_body_result_t parse_result =
-        http_server_json_body_parse(body, (size_t)received, &root);
+        http_server_json_body_parse(body, (size_t)received,
+                                    HTTP_SERVER_JSON_ROOT_OBJECT, &root);
 
     free(body);
-    if (parse_result != HTTP_SERVER_JSON_BODY_OK || !cJSON_IsObject(root)) {
+    if (parse_result != HTTP_SERVER_JSON_BODY_OK) {
         cJSON_Delete(root);
         return ESP_ERR_INVALID_RESPONSE;
     }

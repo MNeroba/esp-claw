@@ -80,6 +80,13 @@ esp_err_t http_server_send_embedded_file(httpd_req_t *req,
                                          const char *content_type);
 void http_server_json_add_string(cJSON *root, const char *key, const char *value);
 esp_err_t http_server_send_json_response(httpd_req_t *req, cJSON *root);
+/* Read and parse one JSON mutation request body. The root must be an object:
+ * every current JSON mutation route has an object contract, so an array,
+ * string, number, boolean or null root is rejected with
+ * ESP_ERR_INVALID_ARG before the handler can mutate state. A future route
+ * that intentionally accepts another root shape must call
+ * http_server_json_body_parse with an explicit http_server_json_root_t
+ * rather than relaxing this reader. */
 esp_err_t http_server_parse_json_body(httpd_req_t *req, cJSON **out_root);
 void http_server_json_read_string(cJSON *root, const char *key, char *buffer, size_t buffer_size);
 esp_err_t http_server_resolve_storage_path(const char *relative_path, char *full_path, size_t full_path_size);

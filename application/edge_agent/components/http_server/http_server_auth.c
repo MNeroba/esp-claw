@@ -126,8 +126,10 @@ static esp_err_t read_auth_body(httpd_req_t *req, char **out_body, cJSON **out_j
     }
 
     cJSON *json = NULL;
+    /* Both authentication mutation bodies (setup and login) are objects. */
     http_server_json_body_result_t parse_result =
-        http_server_json_body_parse(body, (size_t)received, &json);
+        http_server_json_body_parse(body, (size_t)received,
+                                    HTTP_SERVER_JSON_ROOT_OBJECT, &json);
     if (parse_result != HTTP_SERVER_JSON_BODY_OK) {
         secure_zero(body, (size_t)req->content_len + 1);
         free(body);

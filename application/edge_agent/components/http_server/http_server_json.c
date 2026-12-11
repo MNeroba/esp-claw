@@ -118,11 +118,15 @@ esp_err_t http_server_parse_json_body(httpd_req_t *req, cJSON **out_root)
         received += ret;
     }
 
-    /* Reject embedded NULs, trailing documents and duplicate object keys
-     * before the tree is exposed to a mutation handler. */
+    /* Reject embedded NULs, trailing documents, duplicate object keys and a
+     * non-object root before the tree is exposed to a mutation handler.
+     * Every current JSON mutation endpoint has an object contract; a future
+     * endpoint that intentionally accepts another root must state that
+     * expectation explicitly instead of weakening this shared reader. */
     cJSON *root = NULL;
     http_server_json_body_result_t parse_result =
-        http_server_json_body_parse(body, (size_t)received, &root);
+        http_server_json_body_parse(body, (size_t)received,
+                                    HTTP_SERVER_JSON_ROOT_OBJECT, &root);
     free(body);
     if (parse_result != HTTP_SERVER_JSON_BODY_OK) {
         /* Keep every invalid-body path on the same generic 400 contract; the

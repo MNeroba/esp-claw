@@ -575,7 +575,9 @@ static esp_err_t apply_body(app_config_t *config, const char *body,
                             http_server_config_patch_result_t *result)
 {
     cJSON *root = NULL;
-    assert(http_server_json_body_parse(body, strlen(body), &root) ==
+    assert(http_server_json_body_parse(body, strlen(body),
+                                       HTTP_SERVER_JSON_ROOT_OBJECT,
+                                       &root) ==
            HTTP_SERVER_JSON_BODY_OK);
     assert(root != NULL);
     esp_err_t err = http_server_config_apply_patch_and_save(config, root, fake_save,
@@ -685,7 +687,10 @@ static void test_patch_rejects_mixed_body_atomically(void)
 
 static void test_patch_body_contract(void)
 {
-    static const char *const non_objects[] = { "[]", "\"text\"", "42", "null", "true" };
+    static const char *const non_objects[] = {
+        "[]", "[{\"wifi_ssid\":\"home-net\"}]", "\"text\"", "42", "null",
+        "true",
+    };
     static const char *const empty_bodies[] = { "{}" };
     static const char *const duplicate_bodies[] = {
         "{\"wifi_ssid\":\"a\",\"wifi_ssid\":\"b\"}",
@@ -695,16 +700,35 @@ static void test_patch_body_contract(void)
         "{\"wifi_ssid\\u0000x\":\"ab\"}",
     };
 
+    /* The shared HTTP reader enforces the object root before the config patch
+     * helper runs, so no non-object body can reach a save callback. Keep the
+     * patch helper's own guard covered as defense in depth for any other
+     * caller. */
     for (size_t i = 0; i < ARRAY_LEN(non_objects); i++) {
+        cJSON *root = NULL;
+        assert(http_server_json_body_parse(non_objects[i],
+                                           strlen(non_objects[i]),
+                                           HTTP_SERVER_JSON_ROOT_OBJECT,
+                                           &root) ==
+               HTTP_SERVER_JSON_BODY_INVALID);
+        assert(root == NULL);
+
         app_config_t config;
         app_config_t before;
         http_server_config_patch_result_t result = {0};
+        cJSON *patch_root = cJSON_Parse(non_objects[i]);
+        assert(patch_root != NULL);
         load_defaults(&config);
         before = config;
         reset_save();
-        assert(apply_body(&config, non_objects[i], &result) == ESP_ERR_INVALID_ARG);
+        assert(http_server_config_apply_patch_and_save(&config, patch_root,
+                                                       fake_save, NULL,
+                                                       &result) ==
+               ESP_ERR_INVALID_ARG);
         assert(s_save_calls == 0);
+        assert(result.applied == 0);
         assert(memcmp(&config, &before, sizeof(config)) == 0);
+        cJSON_Delete(patch_root);
     }
 
     for (size_t i = 0; i < ARRAY_LEN(empty_bodies); i++) {
@@ -722,6 +746,7 @@ static void test_patch_body_contract(void)
         cJSON *root = NULL;
         assert(http_server_json_body_parse(duplicate_bodies[i],
                                            strlen(duplicate_bodies[i]),
+                                           HTTP_SERVER_JSON_ROOT_OBJECT,
                                            &root) == HTTP_SERVER_JSON_BODY_INVALID);
         assert(root == NULL);
     }
@@ -730,6 +755,7 @@ static void test_patch_body_contract(void)
         cJSON *root = NULL;
         assert(http_server_json_body_parse(nul_bodies[i],
                                            strlen(nul_bodies[i]),
+                                           HTTP_SERVER_JSON_ROOT_OBJECT,
                                            &root) == HTTP_SERVER_JSON_BODY_INVALID);
         assert(root == NULL);
     }
