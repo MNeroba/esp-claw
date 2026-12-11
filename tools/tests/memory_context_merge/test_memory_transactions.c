@@ -19,7 +19,18 @@ static struct {
     bool initialized;
     SemaphoreHandle_t write_lock;
     uint32_t write_revision;
+    bool records_degraded;
+    esp_err_t records_last_error;
+    uint32_t records_failure_count;
+    char records_health_detail[96];
 } s_memory;
+
+/* The extracted public wrappers call this consistency gate before mutating.
+ * This harness tests lock/revision ordering, not records reconciliation. */
+static esp_err_t claw_memory_prepare_write_locked(void)
+{
+    return ESP_OK;
+}
 
 static _Thread_local unsigned s_depth;
 static _Thread_local bool s_reader_thread;

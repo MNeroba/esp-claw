@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -236,6 +237,120 @@ static void fixture_main(const char *name)
     }
 }
 
+/* Full production boot path against the fixture directory currently bound by
+ * fixture_bind(). */
+static esp_err_t fixture_init(void)
+{
+    claw_memory_config_t config;
+
+    memset(&config, 0, sizeof(config));
+    config.session_root_dir = s_fx.dir;
+    config.memory_root_dir = s_fx.dir;
+    config.max_message_chars = 4096;
+    config.max_tool_iterations = 10;
+    config.recent_messages = 12;
+    config.context_target_tokens = 16384;
+    config.summary_budget = 512;
+    config.auto_compaction = true;
+    return claw_memory_init(&config);
+}
+
+static bool read_index_json(cJSON **out)
+{
+    size_t size = 0;
+    unsigned char *text = read_all(s_fx.index, &size);
+    cJSON *root;
+
+    if (!text) {
+        *out = NULL;
+        return false;
+    }
+    root = cJSON_Parse((const char *)text);
+    free(text);
+    *out = root;
+    return root != NULL;
+}
+
+static bool index_revision_matches_records(void)
+{
+    unsigned char *records;
+    size_t records_size = 0;
+    char expected[CLAW_MEMORY_RECORDS_REVISION_TEXT_MAX];
+    cJSON *root = NULL;
+    const char *published;
+    bool matches;
+
+    records = read_all(s_fx.records, &records_size);
+    if (!records) {
+        return false;
+    }
+    claw_memory_records_revision(records, records_size, expected, sizeof(expected));
+    free(records);
+    if (!read_index_json(&root)) {
+        return false;
+    }
+    published = cJSON_GetStringValue(cJSON_GetObjectItem(root, "records_revision"));
+    matches = published && strcmp(published, expected) == 0;
+    cJSON_Delete(root);
+    return matches;
+}
+
+static bool summary_lookup(const char *label, int *out_id, int *out_refs)
+{
+    cJSON *root = NULL;
+    cJSON *summaries;
+    cJSON *summary;
+    bool found = false;
+
+    if (!read_index_json(&root)) {
+        return false;
+    }
+    summaries = cJSON_GetObjectItem(root, "summaries");
+    cJSON_ArrayForEach(summary, summaries) {
+        const char *existing = cJSON_GetStringValue(cJSON_GetObjectItem(summary, "label"));
+        cJSON *id = cJSON_GetObjectItem(summary, "summary_id");
+        cJSON *refs = cJSON_GetObjectItem(summary, "ref_count");
+
+        if (existing && strcmp(existing, label) == 0) {
+            if (out_id) {
+                *out_id = cJSON_IsNumber(id) ? id->valueint : 0;
+            }
+            if (out_refs) {
+                *out_refs = cJSON_IsNumber(refs) ? refs->valueint : 0;
+            }
+            found = true;
+            break;
+        }
+    }
+    cJSON_Delete(root);
+    return found;
+}
+
+static void check_records_unchanged(const unsigned char *snapshot, size_t snapshot_size)
+{
+    size_t size = 0;
+    unsigned char *data = read_all(s_fx.records, &size);
+
+    CHECK(data != NULL);
+    if (data) {
+        CHECK(size == snapshot_size);
+        CHECK(size == snapshot_size && memcmp(data, snapshot, size) == 0);
+        free(data);
+    }
+}
+
+static void check_health(bool degraded)
+{
+    claw_memory_health_t health;
+
+    CHECK(claw_memory_get_health(&health) == ESP_OK);
+    CHECK(health.state == (degraded ? CLAW_MEMORY_HEALTH_DEGRADED : CLAW_MEMORY_HEALTH_OK));
+    if (degraded) {
+        CHECK(health.last_error != ESP_OK);
+        CHECK(health.detail[0] != '\0');
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Production read helpers                                                    */
 /* ------------------------------------------------------------------------- */
@@ -350,6 +465,7 @@ static void check_success_files(unsigned expected_count)
     CHECK(path_exists(s_fx.markdown));
     CHECK(file_contains(s_fx.markdown, "# Long-term Memory"));
     CHECK(path_exists(s_fx.records));
+    CHECK(index_revision_matches_records());
 
     records = read_all(s_fx.records, &records_size);
     CHECK(records != NULL);
@@ -879,6 +995,496 @@ static void test_full_fs(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* 7. Records revision, boot reconciliation and degraded health              */
+/* ------------------------------------------------------------------------- */
+
+#define OLD_INDEX_WITH_SUMMARIES \
+    "{\"version\":3,\"next_summary_id\":9,\"last_compact_digest_size\":0," \
+    "\"summaries\":[" \
+    "{\"summary_id\":7,\"label\":\"preference\",\"ref_count\":2}," \
+    "{\"summary_id\":8,\"label\":\"hobby\",\"ref_count\":1}" \
+    "],\"keyword_index\":{}}"
+#define STALE_MARKDOWN "# Long-term Memory\n\nSTALE-DERIVED-DOCUMENT\n"
+
+static void set_item(claw_memory_item_t *item, const char *content,
+                     const char *tags, const char *keywords)
+{
+    memset(item, 0, sizeof(*item));
+    snprintf(item->content, sizeof(item->content), "%s", content);
+    snprintf(item->tags, sizeof(item->tags), "%s", tags);
+    snprintf(item->keywords, sizeof(item->keywords), "%s", keywords);
+}
+
+static void test_boot_reconciliation(void)
+{
+    static const char *const records =
+        "{\"id\":\"m1\",\"source\":\"user\",\"content\":\"Loves green tea\","
+        "\"tags\":\"preference\",\"keywords\":\"tea\",\"created_at\":100,"
+        "\"updated_at\":200,\"access_count\":2,\"deleted\":false,"
+        "\"summary_ids\":[7]}\n"
+        "{\"id\":\"m3\",\"source\":\"user\",\"content\":\"Follows espresso brewing\","
+        "\"tags\":\"hobby\",\"keywords\":\"coffee\",\"created_at\":110,"
+        "\"updated_at\":300,\"access_count\":1,\"deleted\":false,"
+        "\"summary_ids\":[]}\n";
+    size_t records_size = 0;
+    unsigned char *snapshot;
+    unsigned char *index_before;
+    unsigned char *index_after;
+    size_t before_size = 0;
+    size_t after_size = 0;
+    int id = 0;
+    int refs = 0;
+    cJSON *root = NULL;
+    cJSON *next;
+
+    puts("[revision] boot rebuilds a legacy index from records and preserves summary IDs");
+    fixture_bind("revision-boot");
+    put_text(s_fx.records, records);
+    put_text(s_fx.index, OLD_INDEX_WITH_SUMMARIES);
+    put_text(s_fx.markdown, STALE_MARKDOWN);
+    snapshot = read_all(s_fx.records, &records_size);
+    CHECK(snapshot != NULL);
+
+    CHECK(fixture_init() == ESP_OK);
+    check_health(false);
+    CHECK(index_revision_matches_records());
+    check_records_unchanged(snapshot, records_size);
+    CHECK(!file_contains(s_fx.markdown, "STALE-DERIVED-DOCUMENT"));
+    CHECK(file_contains(s_fx.markdown, "Loves green tea"));
+    CHECK(file_contains(s_fx.markdown, "Follows espresso brewing"));
+    CHECK(file_contains(s_fx.markdown, "- preference (refs=1)"));
+    CHECK(file_contains(s_fx.markdown, "- hobby (refs=1)"));
+    CHECK(summary_lookup("preference", &id, &refs));
+    CHECK(id == 7);
+    CHECK(refs == 1);
+    CHECK(summary_lookup("hobby", &id, &refs));
+    CHECK(id == 8);
+    CHECK(refs == 1);
+    CHECK(read_index_json(&root));
+    if (root) {
+        next = cJSON_GetObjectItem(root, "next_summary_id");
+        CHECK(cJSON_IsNumber(next) && next->valueint == 9);
+        cJSON_Delete(root);
+    }
+
+    puts("[revision] a second boot with matching revision does not rewrite the pair");
+    index_before = read_all(s_fx.index, &before_size);
+    CHECK(index_before != NULL);
+    CHECK(fixture_init() == ESP_OK);
+    check_health(false);
+    index_after = read_all(s_fx.index, &after_size);
+    CHECK(index_after != NULL);
+    if (index_before && index_after) {
+        CHECK(before_size == after_size);
+        CHECK(before_size == after_size && memcmp(index_before, index_after, after_size) == 0);
+    }
+    check_records_unchanged(snapshot, records_size);
+    free(index_before);
+    free(index_after);
+    free(snapshot);
+}
+
+static void test_store_pair_failure_duplicate(void)
+{
+    claw_memory_item_t item;
+    claw_memory_item_t duplicate;
+    bool changed = false;
+    unsigned char *snapshot;
+    size_t records_size = 0;
+
+    puts("[duplicate] append succeeds, pair publication fails, then duplicate reconciles");
+    fixture_bind("store-pair-failure");
+    put_text(s_fx.records, "");
+    CHECK(fixture_init() == ESP_OK);
+    check_health(false);
+    set_item(&item, "Loves green tea", "preference", "tea");
+    snapshot = read_all(s_fx.records, &records_size);
+
+    host_alloc_clear();
+    host_io_clear();
+    host_io_fail(HOST_IO_FWRITE, 1, "new.0", ENOSPC);
+    CHECK(claw_memory_store_with_result(&item, &changed) != ESP_OK);
+    host_io_clear();
+    host_alloc_clear();
+    CHECK(!changed);
+    CHECK(item.id[0] != '\0');
+    check_health(true);
+    CHECK(!index_revision_matches_records());
+    CHECK(!file_contains(s_fx.markdown, "Loves green tea"));
+    {
+        size_t size = 0;
+        unsigned char *records = read_all(s_fx.records, &size);
+
+        CHECK(records != NULL);
+        if (records) {
+            CHECK(count_lines(records, size) == 1);
+            free(records);
+        }
+    }
+
+    /* Repeating the exact item must reconcile first and only then report the
+     * duplicate. It must not report success while the derived pair is stale. */
+    duplicate = item;
+    changed = true;
+    CHECK(claw_memory_store_with_result(&duplicate, &changed) == ESP_OK);
+    CHECK(!changed);
+    CHECK(strcmp(duplicate.id, item.id) == 0);
+    check_health(false);
+    CHECK(index_revision_matches_records());
+    CHECK(file_contains(s_fx.markdown, "Loves green tea"));
+    {
+        size_t size = 0;
+        unsigned char *records = read_all(s_fx.records, &size);
+
+        CHECK(records != NULL);
+        if (records) {
+            CHECK(count_lines(records, size) == 1);
+            free(records);
+        }
+    }
+    free(snapshot);
+
+    puts("[reboot] append + failed pair reconciles on the next boot");
+    fixture_bind("store-pair-reboot");
+    put_text(s_fx.records, "");
+    CHECK(fixture_init() == ESP_OK);
+    set_item(&item, "Persists across reboot", "preference", "reboot");
+    host_io_clear();
+    host_io_fail(HOST_IO_FWRITE, 1, "new.0", ENOSPC);
+    CHECK(claw_memory_store(&item) != ESP_OK);
+    host_io_clear();
+    CHECK(fixture_init() == ESP_OK);
+    check_health(false);
+    CHECK(index_revision_matches_records());
+    CHECK(file_contains(s_fx.markdown, "Persists across reboot"));
+}
+
+static void test_update_forget_repeat(void)
+{
+    claw_memory_item_t item;
+    claw_memory_item_t updated;
+    bool changed = false;
+
+    puts("[update/forget] revision advances and repeated operations stay explicit");
+    fixture_bind("update-forget");
+    put_text(s_fx.records, "");
+    CHECK(fixture_init() == ESP_OK);
+    set_item(&item, "Original preference", "preference", "tea");
+    CHECK(claw_memory_store_with_result(&item, &changed) == ESP_OK);
+    CHECK(changed);
+    CHECK(item.id[0] != '\0');
+    CHECK(index_revision_matches_records());
+
+    updated = item;
+    snprintf(updated.content, sizeof(updated.content), "%s", "Updated preference");
+    snprintf(updated.tags, sizeof(updated.tags), "%s", "preference;updated");
+    changed = false;
+    CHECK(claw_memory_update_with_result(&updated, &changed) == ESP_OK);
+    CHECK(changed);
+    CHECK(strcmp(updated.content, "Updated preference") == 0);
+    check_health(false);
+    CHECK(index_revision_matches_records());
+    CHECK(file_contains(s_fx.markdown, "Updated preference"));
+    CHECK(!file_contains(s_fx.markdown, "Original preference"));
+
+    /* Equivalent update is a no-op success but the revision must still match. */
+    {
+        claw_memory_item_t same = updated;
+        bool same_changed = true;
+
+        CHECK(claw_memory_update_with_result(&same, &same_changed) == ESP_OK);
+        CHECK(!same_changed);
+        CHECK(index_revision_matches_records());
+    }
+
+    CHECK(claw_memory_forget(updated.id) == ESP_OK);
+    check_health(false);
+    CHECK(index_revision_matches_records());
+    CHECK(!file_contains(s_fx.markdown, "Updated preference"));
+
+    /* A second forget is not a success and must not corrupt the revision. */
+    CHECK(claw_memory_forget(updated.id) == ESP_ERR_NOT_FOUND);
+    CHECK(index_revision_matches_records());
+}
+
+static void test_compaction_divergence(void)
+{
+    unsigned char *snapshot;
+    size_t snapshot_size = 0;
+    char txn[PATH_CAP];
+
+    puts("[compaction] pair published before records failure is reconciled from old records");
+    fixture_bind("compact-divergence");
+    put_text(s_fx.records, s_record_m1);
+    {
+        FILE *file = fopen(s_fx.records, "ab");
+
+        CHECK(file != NULL);
+        if (file) {
+            fputs(s_record_m2, file);
+            fputs(s_record_m3, file);
+            fclose(file);
+        }
+    }
+    put_text(s_fx.index, PRIOR_INDEX);
+    put_text(s_fx.markdown, PRIOR_MARKDOWN);
+    CHECK(fixture_init() == ESP_OK);
+    check_health(false);
+    CHECK(index_revision_matches_records());
+    snapshot = read_all(s_fx.records, &snapshot_size);
+    CHECK(snapshot != NULL);
+
+    host_alloc_clear();
+    host_io_clear();
+    host_io_fail(HOST_IO_FWRITE, 1, "memory_records.jsonl", ENOSPC);
+    CHECK(run_compact() != ESP_OK);
+    host_io_clear();
+    host_alloc_clear();
+    check_health(true);
+    CHECK(!index_revision_matches_records());
+    check_records_unchanged(snapshot, snapshot_size);
+
+    /* Reboot must detect the index-newer-than-records divergence and rebuild
+     * from the retained (superset) old records, never from the published new
+     * index. */
+    CHECK(fixture_init() == ESP_OK);
+    check_health(false);
+    CHECK(index_revision_matches_records());
+    check_records_unchanged(snapshot, snapshot_size);
+    CHECK(file_contains(s_fx.markdown, "Loves green tea"));
+    CHECK(file_contains(s_fx.markdown, "loves green tea!"));
+    CHECK(file_contains(s_fx.markdown, "Follows espresso brewing"));
+
+    snprintf(txn, sizeof(txn), "%s.claw-txn", s_fx.records);
+    if (path_exists(txn)) {
+        remove_tree(txn);
+    }
+    CHECK(run_compact() == ESP_OK);
+    CHECK(index_revision_matches_records());
+    check_success_files(2);
+    free(snapshot);
+}
+
+static void test_corrupt_records_degraded(void)
+{
+    static const char *const corrupt =
+        "{\"id\":\"m1\",\"content\":\"valid\"}\n{\"id\":\"torn\",\"content\":";
+    claw_memory_item_t item;
+    unsigned char *snapshot;
+    size_t snapshot_size = 0;
+    claw_memory_health_t health;
+
+    puts("[corrupt] boot stays up, health is degraded, writes and reads fail explicitly");
+    fixture_bind("corrupt-records");
+    put_text(s_fx.records, corrupt);
+    put_text(s_fx.index, PRIOR_INDEX);
+    put_text(s_fx.markdown, PRIOR_MARKDOWN);
+    snapshot = read_all(s_fx.records, &snapshot_size);
+    CHECK(snapshot != NULL);
+
+    CHECK(fixture_init() == ESP_OK);
+    check_health(true);
+    CHECK(claw_memory_get_health(&health) == ESP_OK);
+    CHECK(health.state == CLAW_MEMORY_HEALTH_DEGRADED);
+    CHECK(health.last_error != ESP_OK);
+    CHECK(health.detail[0] != '\0');
+    set_item(&item, "Cannot be written", "preference", "corrupt");
+    CHECK(claw_memory_store(&item) != ESP_OK);
+    {
+        char *json = NULL;
+
+        CHECK(claw_memory_list(&json) == ESP_ERR_INVALID_STATE);
+        CHECK(json == NULL);
+    }
+    check_records_unchanged(snapshot, snapshot_size);
+
+    puts("[corrupt] repairing the append log lets the next write reconcile and recover");
+    put_text(s_fx.records, "{\"id\":\"repaired\",\"content\":\"Repaired memory\","
+                           "\"tags\":\"repair\",\"summary_ids\":[]}\n");
+    set_item(&item, "Fresh after repair", "repair", "repair");
+    CHECK(claw_memory_store(&item) == ESP_OK);
+    check_health(false);
+    CHECK(index_revision_matches_records());
+    CHECK(file_contains(s_fx.markdown, "Fresh after repair"));
+    free(snapshot);
+}
+
+static void test_forget_pair_failure(void)
+{
+    claw_memory_item_t item;
+    bool changed = false;
+
+    puts("[forget] tombstone append + failed pair is an explicit error, then reconciles");
+    fixture_bind("forget-pair-failure");
+    put_text(s_fx.records, "");
+    CHECK(fixture_init() == ESP_OK);
+    set_item(&item, "Forgotten after failure", "forget", "forget");
+    CHECK(claw_memory_store_with_result(&item, &changed) == ESP_OK);
+    CHECK(changed);
+    CHECK(index_revision_matches_records());
+
+    host_alloc_clear();
+    host_io_clear();
+    host_io_fail(HOST_IO_FWRITE, 1, "new.0", ENOSPC);
+    CHECK(claw_memory_forget(item.id) != ESP_OK);
+    host_io_clear();
+    host_alloc_clear();
+    check_health(true);
+    CHECK(!index_revision_matches_records());
+    CHECK(file_contains(s_fx.markdown, "Forgotten after failure"));
+
+    CHECK(fixture_init() == ESP_OK);
+    check_health(false);
+    CHECK(index_revision_matches_records());
+    CHECK(!file_contains(s_fx.markdown, "Forgotten after failure"));
+}
+
+static void test_update_partial_failure(void)
+{
+    claw_memory_item_t item;
+    claw_memory_item_t updated;
+    bool changed = false;
+
+    puts("[update] replacement published, tombstone pair fails, reboot converges");
+    fixture_bind("update-partial-failure");
+    put_text(s_fx.records, "");
+    CHECK(fixture_init() == ESP_OK);
+    set_item(&item, "Version one", "update", "version");
+    CHECK(claw_memory_store_with_result(&item, &changed) == ESP_OK);
+    CHECK(changed);
+
+    updated = item;
+    snprintf(updated.content, sizeof(updated.content), "%s", "Version two");
+    host_alloc_clear();
+    host_io_clear();
+    /* The update performs two pair publications: replacement, then tombstone.
+     * Fail the second one so records contain both, but the final pair is not
+     * published as success. */
+    host_io_fail(HOST_IO_FWRITE, 2, "new.0", ENOSPC);
+    CHECK(claw_memory_update_with_result(&updated, &changed) != ESP_OK);
+    host_io_clear();
+    host_alloc_clear();
+    check_health(true);
+    CHECK(!index_revision_matches_records());
+
+    CHECK(fixture_init() == ESP_OK);
+    check_health(false);
+    CHECK(index_revision_matches_records());
+    CHECK(file_contains(s_fx.markdown, "Version two"));
+    CHECK(!file_contains(s_fx.markdown, "Version one"));
+}
+
+/* ------------------------------------------------------------------------- */
+/* 8. Concurrent public writers/readers with real recursive locking           */
+/* ------------------------------------------------------------------------- */
+
+#define CONCURRENT_ITEMS 24
+#define CONCURRENT_RECALLS 60
+#define CONCURRENT_COMPACTIONS 10
+
+typedef struct {
+    unsigned operations;
+    unsigned errors;
+} concurrent_worker_t;
+
+static void *concurrent_store_worker(void *arg)
+{
+    concurrent_worker_t *worker = arg;
+    unsigned i;
+
+    for (i = 0; i < CONCURRENT_ITEMS; i++) {
+        claw_memory_item_t item;
+        char content[64];
+
+        snprintf(content, sizeof(content), "Concurrent fact %c", (int)('A' + i));
+        set_item(&item, content, "concurrent", "concurrency");
+        if (claw_memory_store(&item) == ESP_OK) {
+            worker->operations++;
+        } else {
+            worker->errors++;
+        }
+    }
+    return NULL;
+}
+
+static void *concurrent_recall_worker(void *arg)
+{
+    concurrent_worker_t *worker = arg;
+    unsigned i;
+
+    for (i = 0; i < CONCURRENT_RECALLS; i++) {
+        claw_memory_query_t query;
+        char *json = NULL;
+
+        memset(&query, 0, sizeof(query));
+        if (claw_memory_recall(&query, &json) == ESP_OK) {
+            worker->operations++;
+        } else {
+            worker->errors++;
+        }
+        host_free(json);
+    }
+    return NULL;
+}
+
+static void *concurrent_compaction_worker(void *arg)
+{
+    concurrent_worker_t *worker = arg;
+    unsigned i;
+
+    for (i = 0; i < CONCURRENT_COMPACTIONS; i++) {
+        esp_err_t err;
+
+        (void)claw_memory_write_guard_begin();
+        err = claw_memory_compact_internal(false);
+        claw_memory_write_guard_end();
+        if (err == ESP_OK) {
+            worker->operations++;
+        } else {
+            worker->errors++;
+        }
+    }
+    return NULL;
+}
+
+static void test_concurrent_operations(void)
+{
+    pthread_t threads[3];
+    concurrent_worker_t workers[3];
+    claw_memory_item_list_t list;
+    unsigned i;
+
+    puts("[concurrent] store/recall/compaction serialize on the production write lock");
+    fixture_bind("concurrent");
+    put_text(s_fx.records, "");
+    CHECK(fixture_init() == ESP_OK);
+    check_health(false);
+    memset(workers, 0, sizeof(workers));
+    CHECK(pthread_create(&threads[0], NULL, concurrent_store_worker, &workers[0]) == 0);
+    CHECK(pthread_create(&threads[1], NULL, concurrent_recall_worker, &workers[1]) == 0);
+    CHECK(pthread_create(&threads[2], NULL, concurrent_compaction_worker, &workers[2]) == 0);
+    for (i = 0; i < 3; i++) {
+        CHECK(pthread_join(threads[i], NULL) == 0);
+    }
+    for (i = 0; i < 3; i++) {
+        CHECK(workers[i].errors == 0);
+    }
+    CHECK(workers[0].operations == CONCURRENT_ITEMS);
+    CHECK(workers[1].operations == CONCURRENT_RECALLS);
+    CHECK(workers[2].operations == CONCURRENT_COMPACTIONS);
+    check_health(false);
+    CHECK(index_revision_matches_records());
+    CHECK(claw_memory_load_current_items(&list) == ESP_OK);
+    if (list.count != CONCURRENT_ITEMS) {
+        fprintf(stderr, "concurrent count=%zu ops=%u errors=%u\n",
+                list.count, workers[0].operations, workers[0].errors);
+    }
+    CHECK(list.count == CONCURRENT_ITEMS);
+    claw_memory_item_list_free(&list);
+    CHECK(host_alloc_live() == 0);
+}
+
+/* ------------------------------------------------------------------------- */
 
 int main(void)
 {
@@ -896,6 +1502,14 @@ int main(void)
     test_io_sweep();
     test_retry_after_failure();
     test_full_fs();
+    test_boot_reconciliation();
+    test_store_pair_failure_duplicate();
+    test_update_forget_repeat();
+    test_forget_pair_failure();
+    test_update_partial_failure();
+    test_compaction_divergence();
+    test_corrupt_records_degraded();
+    test_concurrent_operations();
 
     remove_tree(s_base);
     printf("SUMMARY: checks=%u compactions=%u oom_cases=%u io_cases=%u\n",

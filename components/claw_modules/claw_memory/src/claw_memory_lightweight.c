@@ -24,6 +24,9 @@ static esp_err_t claw_memory_long_term_lightweight_collect(const claw_core_reque
     }
 
     memset(out_context, 0, sizeof(*out_context));
+    if (s_memory.records_degraded) {
+        return ESP_ERR_INVALID_STATE;
+    }
     err = read_file_dup(s_memory.markdown_path, &content);
     if (err != ESP_OK) {
         return err;

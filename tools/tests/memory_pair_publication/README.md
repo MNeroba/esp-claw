@@ -154,11 +154,16 @@ Covered boundaries:
   keeps `claw_memory_init()` failing closed until an operator removes it or
   restores the pair. This is deliberate: v1 has no prior CRC, so size alone is
   not accepted.
-- `memory_records.jsonl` is not in the pair. A crash after a successful pair
-  publication but before the compaction log rewrite leaves the prior superset
-  log; the next compaction converges. Store/forget append the record before
-  the pair; a failed pair leaves one extra log record, which is monotonic and
-  converges on the next successful publication.
+- `memory_records.jsonl` is not part of the pair. The append log is the source
+  of truth; the index root now carries a `records_revision`
+  (`fnv1a64:<hex>:<size>`) and boot/next-write reconciliation detects and
+  repairs divergence. A crash after a successful pair publication but before
+  the compaction log rewrite leaves the prior superset log and an index that is
+  newer than records; the next boot/operation rebuilds the derived pair from
+  those retained records. Store/forget append the record before the pair; a
+  failed pair leaves one extra (monotonic) log record, reports failure, marks
+  health DEGRADED, and reconciles on the next write/boot. The full contract is
+  documented in `tools/tests/memory_compaction/README.md`.
 - An ambiguous retained transaction makes `claw_memory_init()` fail closed
   until an operator resolves or removes it; there is deliberately no automatic
   guess or DATA migration.

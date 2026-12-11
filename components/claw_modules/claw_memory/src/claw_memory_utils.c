@@ -689,7 +689,10 @@ esp_err_t read_file_dup(const char *path, char **out_buf)
     }
 
     read_bytes = fread(buf, 1, (size_t)size, file);
-    fclose(file);
+    if (fclose(file) != 0 || read_bytes != (size_t)size) {
+        free(buf);
+        return ESP_FAIL;
+    }
     buf[read_bytes] = '\0';
     *out_buf = buf;
     return ESP_OK;
@@ -725,7 +728,10 @@ esp_err_t append_file_text(const char *path, const char *text)
         fclose(file);
         return ESP_FAIL;
     }
-    fclose(file);
+    /* A close/flush failure means the appended bytes are not proven durable. */
+    if (fclose(file) != 0) {
+        return ESP_FAIL;
+    }
     return ESP_OK;
 }
 

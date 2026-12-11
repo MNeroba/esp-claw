@@ -67,6 +67,22 @@ typedef struct {
     size_t limit;
 } claw_memory_query_t;
 
+#define CLAW_MEMORY_HEALTH_DETAIL_MAX 96
+
+typedef enum {
+    CLAW_MEMORY_HEALTH_OK = 0,
+    /* Long-term memory is initialized but the derived index/MEMORY.md pair is
+     * not proven current with the append log. Writes fail explicitly. */
+    CLAW_MEMORY_HEALTH_DEGRADED,
+} claw_memory_health_state_t;
+
+typedef struct {
+    claw_memory_health_state_t state;
+    esp_err_t last_error;
+    uint32_t failure_count;
+    char detail[CLAW_MEMORY_HEALTH_DETAIL_MAX];
+} claw_memory_health_t;
+
 esp_err_t claw_memory_init(const claw_memory_config_t *config);
 esp_err_t claw_memory_register_group(void);
 esp_err_t claw_memory_store(const claw_memory_item_t *item);
@@ -112,6 +128,21 @@ esp_err_t claw_memory_stage_note_callback(const claw_core_request_t *request,
 
 /** Cheap readiness probe for product UIs; no allocation, no I/O. */
 bool claw_memory_is_ready(void);
+
+/**
+ * @brief Report whether the long-term records and derived files agree.
+ *
+ * Long-term memory source of truth is memory_records.jsonl. The derived
+ * memory_index.json + MEMORY.md pair is current only when the index's
+ * `records_revision` matches the append log. The health state is DEGRADED when
+ * a write could not publish the derived pair, compaction could not rewrite the
+ * append log, or boot reconciliation could not rebuild the pair (for example
+ * a corrupt append log). While DEGRADED, memory writes fail explicitly and
+ * callers should surface the retained error instead of assuming success.
+ *
+ * This is an in-memory snapshot; no allocation and no I/O.
+ */
+esp_err_t claw_memory_get_health(claw_memory_health_t *out);
 
 /**
  * @brief Fold the oldest messages of a session into a stored summary.

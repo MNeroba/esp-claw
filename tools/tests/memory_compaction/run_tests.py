@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Host regression for long-term memory JSONL reads and compaction (P0).
+"""Host regression for long-term memory records/derived consistency (P0).
 
-Compiles the complete production `claw_memory_storage.c`,
-`claw_memory_text_buffer.c`, `claw_memory_utils.c`, the real cJSON sources and
-the real staged pair helper/recovery sources. Allocation entry points and the
+Compiles the complete production `claw_memory.c`, `claw_memory_storage.c`,
+`claw_memory_text_buffer.c`, `claw_memory_utils.c`,
+`claw_memory_lightweight.c`, the real cJSON sources and the real staged
+pair/single-file helper and recovery sources. Allocation entry points and the
 libc I/O entry points used by the publication helpers are redirected only as
 seams so OOM, short-write, close, fsync, open, mkdir, read and rename failures
-can be injected without replacing production logic.
+can be injected without replacing production logic. The FreeRTOS recursive
+mutex is backed by a real pthread recursive mutex pool so boot/write
+serialization and the concurrency case run against the production lock usage.
 
 Run from the repository root:
     python3 tools/tests/memory_compaction/run_tests.py --sanitize
@@ -28,10 +31,20 @@ DEFAULT_CJSON = ROOT / "application/edge_agent/managed_components/espressif__cjs
 STORAGE = MEMORY / "src/claw_memory_storage.c"
 TEXT_BUFFER = MEMORY / "src/claw_memory_text_buffer.c"
 MEMORY_UTILS = MEMORY / "src/claw_memory_utils.c"
+MEMORY_CORE = MEMORY / "src/claw_memory.c"
 EXTRACT = MEMORY / "src/claw_memory_extract.c"
 
 EXTRACT_FUNCTIONS = [
+    "text_contains_token",
+    "claw_memory_csv_contains_term",
+    "claw_memory_term_is_grounded",
+    "claw_memory_append_csv_terms",
+    "claw_memory_normalize_item_metadata",
+    "claw_memory_build_semantic_key",
+    "claw_memory_items_semantically_match",
+    "claw_memory_items_equivalent_for_update",
     "claw_memory_label_exists",
+    "claw_memory_make_id",
     "claw_memory_build_item_key",
     "claw_memory_collect_summary_labels",
 ]
@@ -106,7 +119,7 @@ def main():
         parser.error("--cjson-dir must contain cJSON.c and cJSON.h")
 
     flags = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-Wall",
-             "-Wextra", "-Werror", "-fno-omit-frame-pointer"]
+             "-Wextra", "-Werror", "-fno-omit-frame-pointer", "-pthread"]
     if args.sanitize:
         flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
         if sys.platform != "darwin":
@@ -124,7 +137,17 @@ def main():
             "typedef unsigned int TickType_t;\n"
             "#define portMAX_DELAY 0xffffffffu\n")
         (work / "freertos/semphr.h").write_text(
-            "#pragma once\ntypedef void *SemaphoreHandle_t;\n")
+            "#pragma once\n"
+            "typedef void *SemaphoreHandle_t;\n"
+            "void *host_recursive_mutex_create(void);\n"
+            "int host_recursive_mutex_take(void *sem);\n"
+            "int host_recursive_mutex_give(void *sem);\n"
+            "static inline SemaphoreHandle_t xSemaphoreCreateRecursiveMutex(void) "
+            "{ return host_recursive_mutex_create(); }\n"
+            "static inline int xSemaphoreTakeRecursive(SemaphoreHandle_t sem, TickType_t ticks) "
+            "{ (void)ticks; return host_recursive_mutex_take(sem); }\n"
+            "static inline int xSemaphoreGiveRecursive(SemaphoreHandle_t sem) "
+            "{ return host_recursive_mutex_give(sem); }\n")
         (work / "esp_err.h").write_text(
             "#pragma once\n"
             "typedef int esp_err_t;\n"
@@ -141,9 +164,16 @@ def main():
             "#define ESP_LOGI ESP_LOGW\n")
         (work / "claw_core.h").write_text(
             "#pragma once\n"
-            "typedef struct { int unused; } claw_core_request_t;\n"
+            "#include \"esp_err.h\"\n"
+            "typedef enum { CLAW_CORE_CONTEXT_KIND_SYSTEM_PROMPT = 0 } "
+            "claw_core_context_kind_t;\n"
+            "typedef struct { claw_core_context_kind_t kind; char *content; } "
+            "claw_core_context_t;\n"
+            "typedef struct { const char *user_text; } claw_core_request_t;\n"
             "typedef struct { int unused; } claw_core_context_persist_batch_t;\n"
-            "typedef struct { int unused; } claw_core_context_provider_t;\n")
+            "typedef struct { const char *name; esp_err_t (*collect)("
+            "const claw_core_request_t *, claw_core_context_t *, void *); "
+            "void *user_ctx; } claw_core_context_provider_t;\n")
         (work / "llm/claw_llm_runtime.h").write_text(
             "#pragma once\ntypedef struct claw_llm_runtime claw_llm_runtime_t;\n")
 
@@ -164,6 +194,13 @@ def main():
         wrappers["utils_wrap.c"] = (
             PRELUDE + "#include \"claw_memory_internal.h\"\n" + ALLOC_MACROS
             + IO_MACROS + "#include \"" + str(MEMORY_UTILS) + "\"\n")
+        wrappers["memory_core_wrap.c"] = (
+            PRELUDE + "#include \"claw_memory_internal.h\"\n" + ALLOC_MACROS
+            + IO_MACROS + "#include \"" + str(MEMORY_CORE) + "\"\n")
+        wrappers["lightweight_wrap.c"] = (
+            PRELUDE + "#include \"claw_memory_internal.h\"\n" + ALLOC_MACROS
+            + IO_MACROS + "#include \"" + str(MEMORY / "src/claw_memory_lightweight.c")
+            + "\"\n")
         utils_prelude = (
             PRELUDE + "#include \"claw_utils_file.h\"\n"
             + "#include \"claw_utils_file_txn_journal.h\"\n"
@@ -184,8 +221,12 @@ def main():
             + "\n".join(function(extract_source, name) for name in EXTRACT_FUNCTIONS))
         wrappers["deps_wrap.c"] = (
             PRELUDE + "#include \"claw_memory_internal.h\"\n"
-            "#include \"extract.inc\"\n"
-            "claw_memory_state_t s_memory;\n")
+            "#include \"extract.inc\"\n")
+        wrappers["stubs_wrap.c"] = (
+            PRELUDE + "#include \"claw_memory_internal.h\"\n"
+            "esp_err_t claw_memory_profile_init_defaults(void) { return ESP_OK; }\n"
+            "esp_err_t claw_memory_async_extract_init(const claw_memory_config_t *config)\n"
+            "{ (void)config; return ESP_OK; }\n")
 
         objects = []
         for name, text in wrappers.items():

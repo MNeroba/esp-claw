@@ -4096,7 +4096,9 @@ esp_err_t claw_memory_read_session_messages(const char *session_id, size_t befor
 
 bool claw_memory_is_ready(void)
 {
-    return s_memory.initialized && s_memory.memory_root_dir[0] != '\0';
+    return s_memory.initialized &&
+           !s_memory.records_degraded &&
+           s_memory.memory_root_dir[0] != '\0';
 }
 
 /* ------------------------------------------------------------------------ */

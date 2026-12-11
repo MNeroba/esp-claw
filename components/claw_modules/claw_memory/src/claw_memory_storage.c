@@ -17,6 +17,97 @@
 
 static const char *TAG = "claw_memory";
 
+/* FNV-1a 64. The revision text also carries the byte size, so a truncated or
+ * extended log can never collide with the original just because the hash of
+ * the prefix is unchanged. */
+#define CLAW_MEMORY_FNV1A64_OFFSET 14695981039346656037ULL
+#define CLAW_MEMORY_FNV1A64_PRIME  1099511628211ULL
+#define CLAW_MEMORY_RECORDS_REVISION_FORMAT "fnv1a64:%016" PRIx64 ":%zu"
+
+void claw_memory_records_revision(const void *data, size_t size,
+                                  char *out, size_t out_size)
+{
+    const unsigned char *bytes = data;
+    uint64_t hash = CLAW_MEMORY_FNV1A64_OFFSET;
+    size_t i;
+
+    if (!out || out_size == 0) {
+        return;
+    }
+    for (i = 0; i < size && bytes; i++) {
+        hash ^= bytes[i];
+        hash *= CLAW_MEMORY_FNV1A64_PRIME;
+    }
+    snprintf(out, out_size, CLAW_MEMORY_RECORDS_REVISION_FORMAT, hash, size);
+}
+
+esp_err_t claw_memory_read_records_snapshot(char **out_bytes, size_t *out_size)
+{
+    FILE *file = NULL;
+    long file_size = 0;
+    char *buffer = NULL;
+    size_t read_bytes;
+
+    if (!out_bytes || !out_size) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_bytes = NULL;
+    *out_size = 0;
+
+    file = fopen(s_memory.records_path, "rb");
+    if (!file) {
+        return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    }
+    if (fseek(file, 0, SEEK_END) != 0 ||
+        (file_size = ftell(file)) < 0 ||
+        fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return ESP_FAIL;
+    }
+    buffer = calloc(1, (size_t)file_size + 1);
+    if (!buffer) {
+        fclose(file);
+        return ESP_ERR_NO_MEM;
+    }
+    read_bytes = file_size > 0 ? fread(buffer, 1, (size_t)file_size, file) : 0;
+    if (read_bytes != (size_t)file_size) {
+        free(buffer);
+        fclose(file);
+        return ESP_FAIL;
+    }
+    if (fclose(file) != 0) {
+        free(buffer);
+        return ESP_FAIL;
+    }
+    buffer[file_size] = '\0';
+    *out_bytes = buffer;
+    *out_size = (size_t)file_size;
+    return ESP_OK;
+}
+
+esp_err_t claw_memory_read_records_revision(char *out, size_t out_size)
+{
+    char *bytes = NULL;
+    size_t size = 0;
+    esp_err_t err;
+
+    if (!out || out_size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    err = claw_memory_read_records_snapshot(&bytes, &size);
+    if (err == ESP_ERR_NOT_FOUND) {
+        claw_memory_records_revision(NULL, 0, out, out_size);
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    claw_memory_records_revision(bytes, size, out, out_size);
+    free(bytes);
+    return ESP_OK;
+}
+
+
 static cJSON *claw_memory_new_index_root(void)
 {
     cJSON *root = cJSON_CreateObject();
@@ -71,6 +162,33 @@ static esp_err_t claw_memory_index_replace_number(cJSON *root, const char *key, 
     }
     cJSON_DeleteItemFromObject(root, key);
     if (!cJSON_AddNumberToObject(root, key, value)) {
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+static const char *claw_memory_index_records_revision(cJSON *index_root)
+{
+    const char *revision;
+
+    if (!index_root) {
+        return NULL;
+    }
+    revision = cJSON_GetStringValue(cJSON_GetObjectItem(index_root, "records_revision"));
+    if (!revision || !revision[0]) {
+        return NULL;
+    }
+    return revision;
+}
+
+esp_err_t claw_memory_index_set_records_revision(cJSON *index_root,
+                                                 const char *revision)
+{
+    if (!index_root || !revision || !revision[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON_DeleteItemFromObject(index_root, "records_revision");
+    if (!cJSON_AddStringToObject(index_root, "records_revision", revision)) {
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -136,6 +254,15 @@ esp_err_t claw_memory_load_index(cJSON **out_root)
         if (err != ESP_OK) {
             cJSON_Delete(root);
             return err;
+        }
+    }
+    {
+        /* An absent revision is a legacy/first-boot index and forces boot
+         * reconciliation. A non-string value is never accepted as proof. */
+        cJSON *revision = cJSON_GetObjectItem(root, "records_revision");
+
+        if (revision && (!cJSON_IsString(revision) || !revision->valuestring[0])) {
+            cJSON_DeleteItemFromObject(root, "records_revision");
         }
     }
     {
@@ -600,6 +727,8 @@ esp_err_t claw_memory_append_record(const claw_memory_item_t *item)
     cJSON *json = NULL;
     char *text = NULL;
     char *line = NULL;
+    size_t size_before;
+    size_t line_size;
     esp_err_t err;
 
     if (!item) {
@@ -621,10 +750,23 @@ esp_err_t claw_memory_append_record(const claw_memory_item_t *item)
     if (!line) {
         return ESP_ERR_NO_MEM;
     }
+    line_size = strlen(line);
 
+    /* Verify that the append retained exactly the bytes built above. The
+     * revision published by the caller is computed from the file after this
+     * check, so a partial append can never be paired with a derived document
+     * that claims a complete record. */
+    size_before = file_size_bytes(s_memory.records_path);
     err = append_file_text(s_memory.records_path, line);
     free(line);
-    return err;
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (file_size_bytes(s_memory.records_path) != size_before + line_size) {
+        ESP_LOGE(TAG, "Memory append size verification failed: %s", s_memory.records_path);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
 }
 
 static esp_err_t claw_memory_load_record_line(claw_memory_item_list_t *list,
@@ -658,16 +800,16 @@ static esp_err_t claw_memory_load_record_line(claw_memory_item_list_t *list,
     return claw_memory_item_list_push(list, item);
 }
 
-esp_err_t claw_memory_load_current_items(claw_memory_item_list_t *out_list)
+esp_err_t claw_memory_parse_items_buffer(const char *bytes, size_t size,
+                                         claw_memory_item_list_t *out_list)
 {
-    FILE *file = NULL;
     claw_memory_item_t *item = NULL;
     claw_memory_item_list_t list = {0};
     claw_memory_text_buffer_t line = {0};
-    char chunk[128];
+    size_t offset;
     esp_err_t err = ESP_OK;
 
-    if (!out_list) {
+    if (!out_list || (!bytes && size > 0)) {
         return ESP_ERR_INVALID_ARG;
     }
     memset(out_list, 0, sizeof(*out_list));
@@ -678,62 +820,33 @@ esp_err_t claw_memory_load_current_items(claw_memory_item_list_t *out_list)
     }
     claw_memory_text_buffer_init(&line, CLAW_MEMORY_RECORD_LINE_MAX);
 
-    file = fopen(s_memory.records_path, "rb");
-    if (!file) {
-        free(item);
-        claw_memory_text_buffer_free(&line);
-        if (errno == ENOENT) {
-            return ESP_OK;
-        }
-        ESP_LOGE(TAG, "Failed to open memory records: %s", s_memory.records_path);
-        return ESP_FAIL;
-    }
+    for (offset = 0; offset < size; offset++) {
+        char ch = bytes[offset];
 
-    while (!feof(file)) {
-        size_t got = fread(chunk, 1, sizeof(chunk), file);
-        size_t i;
-
-        if (got == 0) {
-            if (ferror(file)) {
-                err = ESP_FAIL;
-                goto out;
+        if (ch == '\n') {
+            if (line.length > 0 && line.data[line.length - 1] == '\r') {
+                line.data[--line.length] = '\0';
             }
-            /* A zero return without EOF is not a clean end of file. */
-            if (!feof(file)) {
-                err = ESP_FAIL;
-                goto out;
-            }
-            break;
-        }
-
-        for (i = 0; i < got; i++) {
-            char ch = chunk[i];
-
-            if (ch == '\n') {
-                if (line.length > 0 && line.data[line.length - 1] == '\r') {
-                    line.data[--line.length] = '\0';
-                }
-                /* Blank records are malformed; a trailing newline at EOF is
-                 * consumed here and never becomes an empty record. */
-                if (line.length == 0) {
-                    err = ESP_ERR_INVALID_STATE;
-                    goto out;
-                }
-                err = claw_memory_load_record_line(&list, line.data, item);
-                if (err != ESP_OK) {
-                    goto out;
-                }
-                claw_memory_text_buffer_reset(&line);
-                continue;
-            }
-            if (ch == '\0') {
+            /* Blank records are malformed; a trailing newline at EOF is
+             * consumed here and never becomes an empty record. */
+            if (line.length == 0) {
                 err = ESP_ERR_INVALID_STATE;
                 goto out;
             }
-            err = claw_memory_text_buffer_append(&line, &ch, 1);
+            err = claw_memory_load_record_line(&list, line.data, item);
             if (err != ESP_OK) {
                 goto out;
             }
+            claw_memory_text_buffer_reset(&line);
+            continue;
+        }
+        if (ch == '\0') {
+            err = ESP_ERR_INVALID_STATE;
+            goto out;
+        }
+        err = claw_memory_text_buffer_append(&line, &ch, 1);
+        if (err != ESP_OK) {
+            goto out;
         }
     }
 
@@ -746,12 +859,6 @@ esp_err_t claw_memory_load_current_items(claw_memory_item_list_t *out_list)
     }
 
 out:
-    if (file) {
-        if (fclose(file) != 0 && err == ESP_OK) {
-            err = ESP_FAIL;
-        }
-        file = NULL;
-    }
     claw_memory_text_buffer_free(&line);
     free(item);
     if (err != ESP_OK) {
@@ -760,6 +867,30 @@ out:
     }
     *out_list = list;
     return ESP_OK;
+}
+
+esp_err_t claw_memory_load_current_items(claw_memory_item_list_t *out_list)
+{
+    char *bytes = NULL;
+    size_t size = 0;
+    esp_err_t err;
+
+    if (!out_list) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out_list, 0, sizeof(*out_list));
+
+    err = claw_memory_read_records_snapshot(&bytes, &size);
+    if (err == ESP_ERR_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to read memory records: %s", s_memory.records_path);
+        return err;
+    }
+    err = claw_memory_parse_items_buffer(bytes, size, out_list);
+    free(bytes);
+    return err;
 }
 
 int claw_memory_sort_by_priority_desc(const void *a, const void *b)
@@ -1105,6 +1236,369 @@ static esp_err_t claw_memory_set_index_last_compact_digest_size(cJSON *index_roo
                                             (double)size);
 }
 
+void claw_memory_mark_records_degraded(esp_err_t err, const char *detail)
+{
+    s_memory.records_degraded = true;
+    s_memory.records_last_error = err;
+    if (s_memory.records_failure_count < UINT32_MAX) {
+        s_memory.records_failure_count++;
+    }
+    snprintf(s_memory.records_health_detail,
+             sizeof(s_memory.records_health_detail),
+             "%s",
+             detail ? detail : "records/derived divergence");
+    ESP_LOGE(TAG,
+             "Long-term memory degraded (%s): %s; writes require reconciliation",
+             esp_err_to_name(err),
+             s_memory.records_health_detail);
+}
+
+void claw_memory_mark_records_healthy(void)
+{
+    s_memory.records_degraded = false;
+    s_memory.records_last_error = ESP_OK;
+    s_memory.records_health_detail[0] = '\0';
+}
+
+/* Seed the rebuilt index with the old summary label/ID catalog. Ref counts are
+ * recomputed from records, while IDs, labels, next_summary_id and the digest
+ * watermark are retained so callers see stable IDs after a repair. */
+static esp_err_t claw_memory_seed_index_metadata(cJSON *new_index, cJSON *old_index)
+{
+    cJSON *old_summaries = old_index ? cJSON_GetObjectItem(old_index, "summaries") : NULL;
+    cJSON *new_summaries = cJSON_GetObjectItem(new_index, "summaries");
+    cJSON *summary;
+    int max_id = 0;
+    int next_id = 1;
+    size_t digest_size;
+
+    if (!cJSON_IsArray(new_summaries)) {
+        return ESP_FAIL;
+    }
+
+    cJSON_ArrayForEach(summary, old_summaries) {
+        cJSON *id_item = cJSON_GetObjectItem(summary, "summary_id");
+        const char *label = cJSON_GetStringValue(cJSON_GetObjectItem(summary, "label"));
+        cJSON *copy;
+        int summary_id;
+
+        if (!cJSON_IsNumber(id_item) || !label || !label[0]) {
+            continue;
+        }
+        summary_id = id_item->valueint;
+        if (summary_id <= 0) {
+            continue;
+        }
+        /* Keep the historical catalog deterministic: first label/ID wins. */
+        if (claw_memory_find_summary_by_label(new_index, label) ||
+            claw_memory_find_summary_by_id(new_index, summary_id)) {
+            continue;
+        }
+        copy = cJSON_CreateObject();
+        if (!copy ||
+            !cJSON_AddNumberToObject(copy, "summary_id", summary_id) ||
+            !cJSON_AddStringToObject(copy, "label", label) ||
+            !cJSON_AddNumberToObject(copy, "ref_count", 0)) {
+            cJSON_Delete(copy);
+            return ESP_ERR_NO_MEM;
+        }
+        if (!cJSON_AddItemToArray(new_summaries, copy)) {
+            cJSON_Delete(copy);
+            return ESP_ERR_NO_MEM;
+        }
+        if (summary_id > max_id) {
+            max_id = summary_id;
+        }
+    }
+
+    if (old_index) {
+        cJSON *old_next = cJSON_GetObjectItem(old_index, "next_summary_id");
+
+        if (cJSON_IsNumber(old_next) && old_next->valueint > next_id) {
+            next_id = old_next->valueint;
+        }
+    }
+    if (next_id <= max_id) {
+        next_id = max_id + 1;
+    }
+    if (claw_memory_set_next_summary_id(new_index, next_id) != ESP_OK) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    digest_size = file_size_bytes(s_memory.digest_path);
+    {
+        size_t offset = claw_memory_index_last_compact_digest_size(old_index);
+
+        if (offset > digest_size) {
+            offset = digest_size;
+        }
+        return claw_memory_set_index_last_compact_digest_size(new_index, offset);
+    }
+}
+
+static bool claw_memory_labels_contain(char labels[][CLAW_MEMORY_MAX_LABEL_TEXT],
+                                       size_t count,
+                                       const char *label)
+{
+    size_t i;
+
+    for (i = 0; i < count; i++) {
+        if (strcmp(labels[i], label) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void claw_memory_labels_add(char labels[][CLAW_MEMORY_MAX_LABEL_TEXT],
+                                   size_t *count,
+                                   const char *label)
+{
+    if (!count || *count >= CLAW_MEMORY_MAX_SUMMARIES ||
+        !label || !label[0] || claw_memory_labels_contain(labels, *count, label)) {
+        return;
+    }
+    safe_copy(labels[*count], CLAW_MEMORY_MAX_LABEL_TEXT, label);
+    (*count)++;
+}
+
+/* Resolve an item's summary labels against the retained catalog first, then
+ * fall back to the item's tag-derived labels when the numeric IDs cannot be
+ * mapped (for example after a lost/corrupt old index). */
+static void claw_memory_resolve_item_labels(cJSON *index_root,
+                                            const claw_memory_item_t *item,
+                                            char labels[][CLAW_MEMORY_MAX_LABEL_TEXT],
+                                            size_t *label_count)
+{
+    char derived[CLAW_MEMORY_MAX_SUMMARIES][CLAW_MEMORY_MAX_LABEL_TEXT];
+    size_t derived_count = 0;
+    size_t i;
+
+    *label_count = 0;
+    for (i = 0; i < item->summary_id_count && i < CLAW_MEMORY_MAX_SUMMARIES; i++) {
+        cJSON *summary = claw_memory_find_summary_by_id(index_root, item->summary_ids[i]);
+        const char *label = summary
+            ? cJSON_GetStringValue(cJSON_GetObjectItem(summary, "label"))
+            : NULL;
+
+        claw_memory_labels_add(labels, label_count, label);
+    }
+    if (*label_count > 0) {
+        return;
+    }
+    claw_memory_collect_summary_labels(item, derived, &derived_count);
+    for (i = 0; i < derived_count; i++) {
+        claw_memory_labels_add(labels, label_count, derived[i]);
+    }
+}
+
+static esp_err_t claw_memory_rebuild_derived_locked(cJSON *old_index,
+                                                    const claw_memory_item_list_t *items,
+                                                    const char *revision,
+                                                    cJSON **out_index,
+                                                    char **out_markdown)
+{
+    cJSON *new_index = NULL;
+    claw_memory_item_list_t active = {0};
+    char *markdown = NULL;
+    size_t i;
+    esp_err_t err;
+
+    if (!items || !revision || !out_index || !out_markdown) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_index = NULL;
+    *out_markdown = NULL;
+
+    for (i = 0; i < items->count; i++) {
+        if (items->items[i].deleted) {
+            continue;
+        }
+        err = claw_memory_item_list_push(&active, &items->items[i]);
+        if (err != ESP_OK) {
+            goto out;
+        }
+    }
+
+    new_index = claw_memory_new_index_root();
+    if (!new_index) {
+        err = ESP_ERR_NO_MEM;
+        goto out;
+    }
+    err = claw_memory_seed_index_metadata(new_index, old_index);
+    if (err != ESP_OK) {
+        goto out;
+    }
+
+    for (i = 0; i < active.count; i++) {
+        claw_memory_item_t *item = &active.items[i];
+        char labels[CLAW_MEMORY_MAX_SUMMARIES][CLAW_MEMORY_MAX_LABEL_TEXT];
+        size_t label_count = 0;
+        size_t j;
+
+        claw_memory_resolve_item_labels(new_index, item, labels, &label_count);
+        item->summary_id_count = 0;
+        for (j = 0; j < label_count && j < CLAW_MEMORY_MAX_SUMMARIES; j++) {
+            int summary_id = 0;
+
+            err = claw_memory_ensure_summary_label(new_index, labels[j], 0, &summary_id);
+            if (err != ESP_OK) {
+                goto out;
+            }
+            item->summary_ids[item->summary_id_count++] = (uint16_t)summary_id;
+        }
+        err = claw_memory_adjust_summary_stats(new_index, item, 1);
+        if (err != ESP_OK) {
+            goto out;
+        }
+    }
+
+    err = claw_memory_rebuild_keyword_index(new_index, &active);
+    if (err != ESP_OK) {
+        goto out;
+    }
+    err = claw_memory_index_set_records_revision(new_index, revision);
+    if (err != ESP_OK) {
+        goto out;
+    }
+    err = claw_memory_export_markdown_internal(&markdown, &active, new_index);
+    if (err != ESP_OK) {
+        goto out;
+    }
+    if (!markdown || !markdown[0]) {
+        err = ESP_ERR_INVALID_STATE;
+        goto out;
+    }
+
+    *out_index = new_index;
+    *out_markdown = markdown;
+    new_index = NULL;
+    markdown = NULL;
+    err = ESP_OK;
+
+out:
+    free(markdown);
+    cJSON_Delete(new_index);
+    claw_memory_item_list_free(&active);
+    return err;
+}
+
+static esp_err_t claw_memory_reconcile_snapshot_locked(const char *bytes,
+                                                       size_t size,
+                                                       const char *revision,
+                                                       const char *reason)
+{
+    claw_memory_item_list_t items = {0};
+    cJSON *old_index = NULL;
+    cJSON *new_index = NULL;
+    char *markdown = NULL;
+    esp_err_t err;
+
+    err = claw_memory_load_index(&old_index);
+    if (err != ESP_OK) {
+        /* A corrupt old index must not block rebuilding the derived pair; the
+         * append log remains the source of truth and loses no records. */
+        ESP_LOGW(TAG,
+                 "Rebuilding derived memory without old index metadata (%s): %s",
+                 esp_err_to_name(err),
+                 reason ? reason : "records changed");
+        cJSON_Delete(old_index);
+        old_index = NULL;
+    }
+
+    err = claw_memory_parse_items_buffer(bytes, size, &items);
+    if (err != ESP_OK) {
+        claw_memory_item_list_free(&items);
+        cJSON_Delete(old_index);
+        claw_memory_mark_records_degraded(err, "append log is unreadable/corrupt");
+        return err;
+    }
+
+    err = claw_memory_rebuild_derived_locked(old_index, &items, revision,
+                                             &new_index, &markdown);
+    if (err == ESP_OK) {
+        err = claw_memory_publish_index_markdown(new_index, markdown);
+    }
+    if (err == ESP_OK) {
+        claw_memory_mark_records_healthy();
+        ESP_LOGW(TAG,
+                 "Reconciled derived memory from records (%s): revision=%s items=%u",
+                 reason ? reason : "unspecified",
+                 revision,
+                 (unsigned)items.count);
+    } else {
+        claw_memory_mark_records_degraded(err, "derived rebuild/publication failed");
+    }
+
+    free(markdown);
+    cJSON_Delete(new_index);
+    cJSON_Delete(old_index);
+    claw_memory_item_list_free(&items);
+    return err;
+}
+
+esp_err_t claw_memory_ensure_records_consistent(const char *reason,
+                                                bool force_rebuild,
+                                                bool *out_reconciled)
+{
+    char *bytes = NULL;
+    size_t size = 0;
+    char revision[CLAW_MEMORY_RECORDS_REVISION_TEXT_MAX];
+    cJSON *index_root = NULL;
+    bool matches = false;
+    esp_err_t err;
+
+    if (out_reconciled) {
+        *out_reconciled = false;
+    }
+
+    /* Resolve any interrupted pair publication before comparing. A retained
+     * transaction is an explicit error: publishing or exposing a mixed pair
+     * would be worse than failing writes until an operator recovers it. */
+    err = claw_memory_recover_pair_publication();
+    if (err != ESP_OK) {
+        claw_memory_mark_records_degraded(err, "pair transaction requires recovery");
+        return err;
+    }
+
+    err = claw_memory_read_records_snapshot(&bytes, &size);
+    if (err == ESP_ERR_NOT_FOUND) {
+        bytes = NULL;
+        size = 0;
+        err = ESP_OK;
+    }
+    if (err != ESP_OK) {
+        claw_memory_mark_records_degraded(err, "append log cannot be read");
+        return err;
+    }
+    claw_memory_records_revision(bytes, size, revision, sizeof(revision));
+
+    err = claw_memory_load_index(&index_root);
+    if (err == ESP_OK) {
+        const char *published = claw_memory_index_records_revision(index_root);
+
+        matches = published && strcmp(published, revision) == 0;
+    }
+    cJSON_Delete(index_root);
+    index_root = NULL;
+
+    if (!force_rebuild && matches) {
+        /* A previous transient read/parse failure is resolved once the exact
+         * revision is proven again. */
+        claw_memory_mark_records_healthy();
+        free(bytes);
+        return ESP_OK;
+    }
+
+    err = claw_memory_reconcile_snapshot_locked(bytes, size, revision,
+                                                reason ? reason : "records/index mismatch");
+    free(bytes);
+    if (err == ESP_OK && out_reconciled) {
+        *out_reconciled = true;
+    }
+    return err;
+}
+
 static esp_err_t claw_memory_apply_digest_recall_deltas(claw_memory_item_list_t *items,
                                                         cJSON *index_root,
                                                         size_t digest_size)
@@ -1183,6 +1677,7 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
     claw_memory_item_t *scratch_item = NULL;
     char *records_text = NULL;
     char *markdown = NULL;
+    char records_revision[CLAW_MEMORY_RECORDS_REVISION_TEXT_MAX];
     size_t digest_size = 0;
     size_t serialized_count = 0;
     size_t i;
@@ -1192,6 +1687,7 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
      * must not be blocked forever by a retained transaction directory. */
     err = claw_memory_recover_pair_publication();
     if (err != ESP_OK) {
+        claw_memory_mark_records_degraded(err, "pair recovery before compaction failed");
         return err;
     }
 
@@ -1202,11 +1698,21 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
 
     err = claw_memory_load_current_items(&items);
     if (err != ESP_OK) {
+        /* The append log is the source of truth: an unreadable/corrupt log is
+         * an explicit degraded state, not a silent reset. */
+        claw_memory_mark_records_degraded(err, "append log is unreadable/corrupt");
         goto out;
     }
     err = claw_memory_load_index(&old_index);
     if (err != ESP_OK) {
-        goto out;
+        /* Labels/IDs can be restored from record tags; do not block the
+         * records rewrite on a damaged derived index. */
+        ESP_LOGW(TAG,
+                 "Compaction rebuilding without old index metadata: %s",
+                 esp_err_to_name(err));
+        cJSON_Delete(old_index);
+        old_index = NULL;
+        err = ESP_OK;
     }
     digest_size = file_size_bytes(s_memory.digest_path);
     err = claw_memory_apply_digest_recall_deltas(&items, old_index, digest_size);
@@ -1361,6 +1867,15 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
         goto out;
     }
 
+    /* The published revision is computed from the exact bytes handed to the
+     * atomic records rewrite below, never from a later re-serialization. */
+    claw_memory_records_revision(records_text, strlen(records_text),
+                                 records_revision, sizeof(records_revision));
+    err = claw_memory_index_set_records_revision(new_index, records_revision);
+    if (err != ESP_OK) {
+        goto out;
+    }
+
     err = claw_memory_export_markdown_internal(&markdown, &compacted, new_index);
     if (err != ESP_OK) {
         goto out;
@@ -1373,9 +1888,9 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
     /* Publication order is explicit: the derived pair (index + MEMORY.md) is
      * replaced first, then the append log. All documents are fully built above,
      * so any build/validation error leaves every live file untouched. If the
-     * final log rewrite fails the prior (superset) append log is retained and
-     * write_changes_since_compact is not cleared, so the next compaction
-     * converges. */
+     * final log rewrite fails the prior (superset) append log is retained while
+     * the published index carries the new revision; the next boot/operation
+     * detects the mismatch and reconciles from those retained records. */
     err = claw_memory_publish_index_markdown(new_index, markdown);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Memory pair publication failed: %s", esp_err_to_name(err));
@@ -1387,11 +1902,14 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
                  "Index/MEMORY.md published but records rewrite failed (%s); "
                  "prior records retained",
                  esp_err_to_name(err));
+        claw_memory_mark_records_degraded(err,
+                                          "compaction pair published before records rewrite");
         goto out;
     }
     if (file_size_bytes(s_memory.records_path) != strlen(records_text)) {
         ESP_LOGE(TAG, "Records size verification failed: %s", s_memory.records_path);
         err = ESP_FAIL;
+        claw_memory_mark_records_degraded(err, "compaction records size verification failed");
         goto out;
     }
 
@@ -1399,6 +1917,7 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
         claw_memory_append_digest_line("compact", NULL, "rebuild=index+markdown");
     }
     s_memory.write_changes_since_compact = 0;
+    claw_memory_mark_records_healthy();
 
 out:
     free(records_text);

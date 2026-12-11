@@ -24,6 +24,15 @@ static const char *TAG = "claw_memory";
 
 claw_memory_state_t s_memory = {0};
 
+/* Serialized writers call this under the recursive write lock (boot calls it
+ * single-threaded). It repairs a stale derived pair before any mutation and is
+ * what makes a duplicate-store early return safe: the operation either starts
+ * from a reconciled index/MEMORY.md pair or fails explicitly. */
+static esp_err_t claw_memory_prepare_write_locked(void)
+{
+    return claw_memory_ensure_records_consistent("write", false, NULL);
+}
+
 /* Append a formatted chunk into buf[off..buf_size) and return the number of
  * bytes ACTUALLY written (never the snprintf "would-have-written" value), so
  * a running offset can never advance past the buffer. */
@@ -150,9 +159,18 @@ static esp_err_t claw_memory_store_prepared_item_internal(claw_memory_item_t *it
 
     err = claw_memory_append_record(item);
     if (err == ESP_OK) {
+        char records_revision[CLAW_MEMORY_RECORDS_REVISION_TEXT_MAX];
         char *markdown = NULL;
 
-        err = claw_memory_adjust_summary_stats(index_root, item, 1);
+        /* Publish the revision of the bytes actually retained by the append. */
+        err = claw_memory_read_records_revision(records_revision,
+                                                sizeof(records_revision));
+        if (err == ESP_OK) {
+            err = claw_memory_index_set_records_revision(index_root, records_revision);
+        }
+        if (err == ESP_OK) {
+            err = claw_memory_adjust_summary_stats(index_root, item, 1);
+        }
         if (err == ESP_OK) {
             err = claw_memory_item_list_push(&items, item);
         }
@@ -166,10 +184,18 @@ static esp_err_t claw_memory_store_prepared_item_internal(claw_memory_item_t *it
             err = claw_memory_publish_index_markdown(index_root, markdown);
         }
         free(markdown);
+        if (err != ESP_OK) {
+            /* The record is durable but the derived pair is not. Failure is
+             * explicit; the next write/boot reconciles before trusting the
+             * index or MEMORY.md again. */
+            claw_memory_mark_records_degraded(err,
+                                              "store append published, derived pair failed");
+        }
     }
     if (err == ESP_OK) {
         claw_memory_append_digest_line(digest_action, item, digest_extra);
         s_memory.write_changes_since_compact++;
+        claw_memory_mark_records_healthy();
         if (out_changed) {
             *out_changed = true;
         }
@@ -392,6 +418,28 @@ esp_err_t claw_memory_init(const claw_memory_config_t *config)
     }
 
     s_memory.initialized = 1;
+
+    /* The append log (memory_records.jsonl) is the source of truth; the
+     * index/MEMORY.md pair is derived. Reconcile after pair recovery and file
+     * ensure so a crash after an append or after a compaction pair publication
+     * cannot expose stale derived files. A failed rebuild does not abort boot:
+     * it is reported through claw_memory_get_health(), makes reads/writes fail
+     * explicitly, and is retried on the next boot or write. */
+    {
+        bool reconciled = false;
+        esp_err_t reconcile_err =
+            claw_memory_ensure_records_consistent("boot", false, &reconciled);
+
+        if (reconcile_err != ESP_OK) {
+            ESP_LOGE(TAG,
+                     "Long-term memory boot reconciliation failed (%s); "
+                     "running degraded until a later repair succeeds",
+                     esp_err_to_name(reconcile_err));
+        } else if (reconciled) {
+            ESP_LOGW(TAG, "Long-term memory derived files rebuilt from records at boot");
+        }
+    }
+
     {
         esp_err_t async_err = claw_memory_async_extract_init(config);
 
@@ -406,6 +454,33 @@ esp_err_t claw_memory_init(const claw_memory_config_t *config)
 uint32_t claw_memory_items_generation(void)
 {
     return s_memory.items_generation;
+}
+
+esp_err_t claw_memory_get_health(claw_memory_health_t *out)
+{
+    if (!out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    out->failure_count = s_memory.records_failure_count;
+    if (!s_memory.initialized) {
+        out->state = CLAW_MEMORY_HEALTH_DEGRADED;
+        out->last_error = ESP_ERR_INVALID_STATE;
+        snprintf(out->detail, sizeof(out->detail), "%s", "not initialized");
+        return ESP_OK;
+    }
+    if (s_memory.records_degraded) {
+        out->state = CLAW_MEMORY_HEALTH_DEGRADED;
+        out->last_error = s_memory.records_last_error;
+        snprintf(out->detail, sizeof(out->detail), "%s",
+                 s_memory.records_health_detail[0]
+                     ? s_memory.records_health_detail
+                     : "records/derived divergence");
+        return ESP_OK;
+    }
+    out->state = CLAW_MEMORY_HEALTH_OK;
+    out->last_error = ESP_OK;
+    return ESP_OK;
 }
 
 uint32_t claw_memory_write_revision(void)
@@ -725,14 +800,19 @@ static esp_err_t claw_memory_forget_with_result_unlocked(const char *memory_id,
     }
 
     err = claw_memory_load_index(&index_root);
-    if (err != ESP_OK) {
-        claw_memory_item_list_free(&items);
-        free(forgotten);
-        return err;
-    }
+    if (err == ESP_OK) {
+        char records_revision[CLAW_MEMORY_RECORDS_REVISION_TEXT_MAX];
 
-    items.items[idx] = *forgotten;
-    err = claw_memory_adjust_summary_stats(index_root, forgotten, -1);
+        err = claw_memory_read_records_revision(records_revision,
+                                                sizeof(records_revision));
+        if (err == ESP_OK) {
+            err = claw_memory_index_set_records_revision(index_root, records_revision);
+        }
+    }
+    if (err == ESP_OK) {
+        items.items[idx] = *forgotten;
+        err = claw_memory_adjust_summary_stats(index_root, forgotten, -1);
+    }
     if (err == ESP_OK) {
         claw_memory_remove_unused_summaries(index_root);
         err = claw_memory_rebuild_keyword_index(index_root, &items);
@@ -760,9 +840,13 @@ static esp_err_t claw_memory_forget_with_result_unlocked(const char *memory_id,
     if (err == ESP_OK) {
         claw_memory_append_digest_line("forget", forgotten, NULL);
         s_memory.write_changes_since_compact++;
+        claw_memory_mark_records_healthy();
         if (out_changed) {
             *out_changed = true;
         }
+    } else {
+        claw_memory_mark_records_degraded(err,
+                                          "forget append published, derived pair failed");
     }
 
     cJSON_Delete(index_root);
@@ -1002,6 +1086,9 @@ static esp_err_t claw_memory_long_term_collect(const claw_core_request_t *reques
         return ESP_ERR_INVALID_ARG;
     }
     memset(out_context, 0, sizeof(*out_context));
+    if (s_memory.records_degraded) {
+        return ESP_ERR_INVALID_STATE;
+    }
 
     err = claw_memory_load_index(&index_root);
     if (err != ESP_OK) {
@@ -1063,9 +1150,14 @@ const claw_core_context_provider_t claw_memory_long_term_provider = {
  * failures. The lock is recursive for update -> forget and extraction apply. */
 esp_err_t claw_memory_store(const claw_memory_item_t *item)
 {
+    esp_err_t err;
+
     if (!s_memory.initialized || !s_memory.write_lock) return ESP_ERR_INVALID_STATE;
     (void)claw_memory_write_guard_begin();
-    esp_err_t err = claw_memory_store_unlocked(item);
+    err = claw_memory_prepare_write_locked();
+    if (err == ESP_OK) {
+        err = claw_memory_store_unlocked(item);
+    }
     claw_memory_write_revision_bump();
     claw_memory_write_guard_end();
     return err;
@@ -1075,9 +1167,17 @@ esp_err_t claw_memory_store(const claw_memory_item_t *item)
  * failures. The lock is recursive for update -> forget and extraction apply. */
 esp_err_t claw_memory_store_with_result(claw_memory_item_t *item, bool *out_changed)
 {
+    esp_err_t err;
+
     if (!s_memory.initialized || !s_memory.write_lock) return ESP_ERR_INVALID_STATE;
+    if (out_changed) {
+        *out_changed = false;
+    }
     (void)claw_memory_write_guard_begin();
-    esp_err_t err = claw_memory_store_with_result_unlocked(item, out_changed);
+    err = claw_memory_prepare_write_locked();
+    if (err == ESP_OK) {
+        err = claw_memory_store_with_result_unlocked(item, out_changed);
+    }
     claw_memory_write_revision_bump();
     claw_memory_write_guard_end();
     return err;
@@ -1087,9 +1187,17 @@ esp_err_t claw_memory_store_with_result(claw_memory_item_t *item, bool *out_chan
  * failures. The lock is recursive for update -> forget and extraction apply. */
 esp_err_t claw_memory_update_with_result(claw_memory_item_t *item, bool *out_changed)
 {
+    esp_err_t err;
+
     if (!s_memory.initialized || !s_memory.write_lock) return ESP_ERR_INVALID_STATE;
+    if (out_changed) {
+        *out_changed = false;
+    }
     (void)claw_memory_write_guard_begin();
-    esp_err_t err = claw_memory_update_with_result_unlocked(item, out_changed);
+    err = claw_memory_prepare_write_locked();
+    if (err == ESP_OK) {
+        err = claw_memory_update_with_result_unlocked(item, out_changed);
+    }
     claw_memory_write_revision_bump();
     claw_memory_write_guard_end();
     return err;
@@ -1101,9 +1209,17 @@ esp_err_t claw_memory_forget_with_result(const char *memory_id,
                                          claw_memory_item_t *out_item,
                                          bool *out_changed)
 {
+    esp_err_t err;
+
     if (!s_memory.initialized || !s_memory.write_lock) return ESP_ERR_INVALID_STATE;
+    if (out_changed) {
+        *out_changed = false;
+    }
     (void)claw_memory_write_guard_begin();
-    esp_err_t err = claw_memory_forget_with_result_unlocked(memory_id, out_item, out_changed);
+    err = claw_memory_prepare_write_locked();
+    if (err == ESP_OK) {
+        err = claw_memory_forget_with_result_unlocked(memory_id, out_item, out_changed);
+    }
     claw_memory_write_revision_bump();
     claw_memory_write_guard_end();
     return err;
@@ -1111,18 +1227,26 @@ esp_err_t claw_memory_forget_with_result(const char *memory_id,
 
 esp_err_t claw_memory_recall(const claw_memory_query_t *query, char **out_json)
 {
+    esp_err_t err;
+
     if (!s_memory.initialized || !s_memory.write_lock) return ESP_ERR_INVALID_STATE;
     (void)claw_memory_write_guard_begin();
-    esp_err_t err = claw_memory_recall_unlocked(query, out_json);
+    err = s_memory.records_degraded
+        ? ESP_ERR_INVALID_STATE
+        : claw_memory_recall_unlocked(query, out_json);
     claw_memory_write_guard_end();
     return err;
 }
 
 esp_err_t claw_memory_list(char **out_json)
 {
+    esp_err_t err;
+
     if (!s_memory.initialized || !s_memory.write_lock) return ESP_ERR_INVALID_STATE;
     (void)claw_memory_write_guard_begin();
-    esp_err_t err = claw_memory_list_unlocked(out_json);
+    err = s_memory.records_degraded
+        ? ESP_ERR_INVALID_STATE
+        : claw_memory_list_unlocked(out_json);
     claw_memory_write_guard_end();
     return err;
 }

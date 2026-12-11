@@ -94,6 +94,14 @@ int host_unlink(const char *path);
 int host_rename(const char *oldpath, const char *newpath);
 int host_mkdir(const char *path, mode_t mode);
 
+/* Real recursive mutexes for the generated FreeRTOS stub in the host build.
+ * The pool is static, so no allocation is tracked and no cleanup is needed.
+ * Production takes the same recursive write lock in store/update/forget and
+ * recall, so the host concurrency test exercises the real serialization. */
+void *host_recursive_mutex_create(void);
+int host_recursive_mutex_take(void *sem);
+int host_recursive_mutex_give(void *sem);
+
 #ifdef __cplusplus
 }
 #endif

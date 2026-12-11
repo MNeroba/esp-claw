@@ -42,6 +42,10 @@
 #define CLAW_MEMORY_INDEX_FILE                   "memory_index.json"
 #define CLAW_MEMORY_DIGEST_FILE                  "memory_digest.log"
 #define CLAW_MEMORY_MARKDOWN_FILE                "MEMORY.md"
+/* records_revision is a bounded printable value: "fnv1a64:" + 16 hex digits
+ * + ':' + the decimal byte size. It identifies the exact append-log bytes the
+ * derived index was built from. */
+#define CLAW_MEMORY_RECORDS_REVISION_TEXT_MAX    48
 #define CLAW_MEMORY_SOUL_FILE                    "soul.md"
 #define CLAW_MEMORY_IDENTITY_FILE                "identity.md"
 #define CLAW_MEMORY_USER_FILE                    "user.md"
@@ -80,6 +84,16 @@ typedef struct {
     uint32_t write_revision;
     /* True while at least one stored item may carry the "pinned" tag. */
     bool pinned_hint;
+    /* Explicit records/derived divergence state. records_degraded is set when
+     * a write appends a record but cannot publish the derived pair, when
+     * compaction publishes the pair but cannot rewrite the records, or when
+     * boot reconciliation cannot rebuild a valid derived pair. While set,
+     * writes fail with ESP_ERR_INVALID_STATE and the health API reports the
+     * retained error/detail instead of exposing a mixed view. */
+    bool records_degraded;
+    esp_err_t records_last_error;
+    uint32_t records_failure_count;
+    char records_health_detail[CLAW_MEMORY_HEALTH_DETAIL_MAX];
 } claw_memory_state_t;
 
 typedef struct {
@@ -181,6 +195,33 @@ cJSON *claw_memory_parse_llm_json_document(const char *text);
 char *claw_memory_summary_catalog_dup(void);
 
 esp_err_t claw_memory_load_index(cJSON **out_root);
+/* Source-of-truth revision helpers.
+ *
+ * The revision is FNV-1a 64 over the exact append-log bytes plus the byte size
+ * (encoded in the printable value). It is stored in the index root as
+ * `records_revision`. Callers must compute it from the bytes that will be
+ * retained: the newly appended file after a checked append, the built
+ * records_text after compaction, or the file read back during reconciliation.
+ */
+void claw_memory_records_revision(const void *data, size_t size,
+                                  char *out, size_t out_size);
+esp_err_t claw_memory_read_records_snapshot(char **out_bytes, size_t *out_size);
+esp_err_t claw_memory_parse_items_buffer(const char *bytes, size_t size,
+                                         claw_memory_item_list_t *out_list);
+esp_err_t claw_memory_read_records_revision(char *out, size_t out_size);
+esp_err_t claw_memory_index_set_records_revision(cJSON *index_root,
+                                                 const char *revision);
+/* Compare the index revision with the append log and rebuild the derived
+ * index/MEMORY.md pair from the append log when they differ (or when
+ * force_rebuild is true). Never rewrites or deletes raw records. The caller
+ * must hold the write lock (or be in single-threaded boot). Returns the
+ * rebuild/publication error and leaves the degraded health state set on
+ * failure; out_reconciled reports whether a rebuild was published. */
+esp_err_t claw_memory_ensure_records_consistent(const char *reason,
+                                                bool force_rebuild,
+                                                bool *out_reconciled);
+void claw_memory_mark_records_healthy(void);
+void claw_memory_mark_records_degraded(esp_err_t err, const char *detail);
 /* Publish the derived index and its rendered MEMORY.md as one recoverable
  * pair. Both buffers are fully built before either live file is replaced. */
 esp_err_t claw_memory_publish_index_markdown(cJSON *index_root, const char *markdown);
@@ -203,6 +244,7 @@ esp_err_t claw_memory_item_list_push(claw_memory_item_list_t *list,
                                      const claw_memory_item_t *item);
 int claw_memory_find_item_index(const claw_memory_item_list_t *list, const char *memory_id);
 cJSON *claw_memory_item_to_json(const claw_memory_item_t *item, cJSON *index_root);
+/* Append one record and verify the file grew by exactly the serialized line. */
 esp_err_t claw_memory_append_record(const claw_memory_item_t *item);
 /* Read the append log with a bounded dynamic line reader.
  *
@@ -223,10 +265,12 @@ esp_err_t claw_memory_export_markdown_internal(char **out_markdown,
                                                const claw_memory_item_list_t *items,
                                                cJSON *index_root);
 /* Build every derived document first, then publish the index/MEMORY.md pair
- * and finally the append log. Errors before the first publication leave all
- * three live files untouched; a failure of the final log rewrite keeps the
- * prior (superset) log. write_changes_since_compact is cleared only after the
- * complete publication succeeds. */
+ * (carrying records_revision of the built records bytes) and finally the
+ * append log. Errors before the first publication leave all three live files
+ * untouched; a failure of the final log rewrite keeps the prior (superset)
+ * log while the published index becomes newer, which the next boot/operation
+ * detects and reconciles from those retained records. write_changes_since_compact
+ * and the digest marker advance only after the complete publication succeeds. */
 esp_err_t claw_memory_compact_internal(bool append_digest);
 esp_err_t claw_memory_maybe_compact(void);
 

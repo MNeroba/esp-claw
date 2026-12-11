@@ -13,6 +13,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -23,6 +24,49 @@
 #define HOST_PATH_CAP 1024
 #define HOST_FD_TRACK_MAX 96
 #define HOST_NEEDLE_CAP 512
+#define HOST_MUTEX_MAX 64
+
+/* ------------------------------------------------------------------------- */
+/* Recursive mutex pool for the FreeRTOS stub                                 */
+/* ------------------------------------------------------------------------- */
+
+static pthread_mutex_t s_mutexes[HOST_MUTEX_MAX];
+static bool s_mutex_used[HOST_MUTEX_MAX];
+
+void *host_recursive_mutex_create(void)
+{
+    size_t i;
+
+    for (i = 0; i < HOST_MUTEX_MAX; ++i) {
+        pthread_mutexattr_t attr;
+
+        if (s_mutex_used[i]) {
+            continue;
+        }
+        if (pthread_mutexattr_init(&attr) != 0) {
+            return NULL;
+        }
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+        if (pthread_mutex_init(&s_mutexes[i], &attr) != 0) {
+            pthread_mutexattr_destroy(&attr);
+            return NULL;
+        }
+        pthread_mutexattr_destroy(&attr);
+        s_mutex_used[i] = true;
+        return &s_mutexes[i];
+    }
+    return NULL;
+}
+
+int host_recursive_mutex_take(void *sem)
+{
+    return sem && pthread_mutex_lock((pthread_mutex_t *)sem) == 0 ? 1 : 0;
+}
+
+int host_recursive_mutex_give(void *sem)
+{
+    return sem && pthread_mutex_unlock((pthread_mutex_t *)sem) == 0 ? 1 : 0;
+}
 
 /* ------------------------------------------------------------------------- */
 /* Allocation tracking                                                        */
@@ -32,6 +76,7 @@ static size_t s_alloc_live;
 #define HOST_LIVE_MAX 512
 static void *s_live_ptr[HOST_LIVE_MAX];
 static size_t s_live_size[HOST_LIVE_MAX];
+static pthread_mutex_t s_alloc_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void host_live_add(void *ptr, size_t size)
 {
@@ -51,37 +96,54 @@ static void host_live_remove(void *ptr)
 
 void host_alloc_dump(void)
 {
+    pthread_mutex_lock(&s_alloc_lock);
     for (size_t i = 0; i < HOST_LIVE_MAX; i++) {
         if (s_live_ptr[i]) {
             fprintf(stderr, "live block %p size=%zu\n", s_live_ptr[i], s_live_size[i]);
         }
     }
+    pthread_mutex_unlock(&s_alloc_lock);
 }
 static size_t s_alloc_attempts;
 static int s_alloc_fail_after = -1;
 
 void host_alloc_fail_after(int skip)
 {
+    pthread_mutex_lock(&s_alloc_lock);
     s_alloc_attempts = 0;
     s_alloc_fail_after = skip;
+    pthread_mutex_unlock(&s_alloc_lock);
 }
 
 void host_alloc_clear(void)
 {
+    pthread_mutex_lock(&s_alloc_lock);
     s_alloc_attempts = 0;
     s_alloc_fail_after = -1;
+    pthread_mutex_unlock(&s_alloc_lock);
 }
 
 size_t host_alloc_live(void)
 {
-    return s_alloc_live;
+    size_t live;
+
+    pthread_mutex_lock(&s_alloc_lock);
+    live = s_alloc_live;
+    pthread_mutex_unlock(&s_alloc_lock);
+    return live;
 }
 
 size_t host_alloc_attempts(void)
 {
-    return s_alloc_attempts;
+    size_t attempts;
+
+    pthread_mutex_lock(&s_alloc_lock);
+    attempts = s_alloc_attempts;
+    pthread_mutex_unlock(&s_alloc_lock);
+    return attempts;
 }
 
+/* Caller holds s_alloc_lock. */
 static bool host_alloc_should_fail(void)
 {
     const size_t attempt = s_alloc_attempts++;
@@ -95,47 +157,65 @@ static bool host_alloc_should_fail(void)
 
 void *host_malloc(size_t size)
 {
+    void *ptr;
+
+    pthread_mutex_lock(&s_alloc_lock);
     if (host_alloc_should_fail()) {
+        pthread_mutex_unlock(&s_alloc_lock);
         return NULL;
     }
-    void *ptr = malloc(size ? size : 1);
-
+    ptr = malloc(size ? size : 1);
     if (ptr) {
         ++s_alloc_live;
         host_live_add(ptr, size);
     }
+    pthread_mutex_unlock(&s_alloc_lock);
     return ptr;
 }
 
 void *host_calloc(size_t count, size_t size)
 {
+    void *ptr;
+
+    pthread_mutex_lock(&s_alloc_lock);
     if (host_alloc_should_fail()) {
+        pthread_mutex_unlock(&s_alloc_lock);
         return NULL;
     }
-    void *ptr = calloc(count ? count : 1, size ? size : 1);
-
+    ptr = calloc(count ? count : 1, size ? size : 1);
     if (ptr) {
         ++s_alloc_live;
         host_live_add(ptr, count * size);
     }
+    pthread_mutex_unlock(&s_alloc_lock);
     return ptr;
 }
 
 void *host_realloc(void *ptr, size_t size)
 {
+    void *grown;
+
     if (!ptr) {
         return host_malloc(size);
     }
+    pthread_mutex_lock(&s_alloc_lock);
     if (size == 0) {
-        free(ptr);
         --s_alloc_live;
+        host_live_remove(ptr);
+        pthread_mutex_unlock(&s_alloc_lock);
+        free(ptr);
         return NULL;
     }
     if (host_alloc_should_fail()) {
+        pthread_mutex_unlock(&s_alloc_lock);
         return NULL;
     }
-    void *grown = realloc(ptr, size);
-    if (grown) { host_live_remove(ptr); host_live_add(grown, size); }
+    grown = realloc(ptr, size);
+    if (grown) {
+        host_live_remove(ptr);
+        host_live_add(grown, size);
+    }
+    pthread_mutex_unlock(&s_alloc_lock);
     return grown;
 }
 
@@ -144,6 +224,7 @@ void host_free(void *ptr)
     if (!ptr) {
         return;
     }
+    pthread_mutex_lock(&s_alloc_lock);
     if (s_alloc_live == 0) {
         /* Keep the invariant visible without corrupting the counter. */
         fprintf(stderr, "host_free: live counter underflow\n");
@@ -151,6 +232,7 @@ void host_free(void *ptr)
     }
     --s_alloc_live;
     host_live_remove(ptr);
+    pthread_mutex_unlock(&s_alloc_lock);
     free(ptr);
 }
 
