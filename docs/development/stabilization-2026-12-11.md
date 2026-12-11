@@ -16,10 +16,10 @@ separate and require owner agreement.
 | 4 | P1 | Automation consistency | **DONE** | `e68e1337`: readdir errors fail closed; store mutex around definition/instruction publication and execution snapshot; recovery tests. |
 | 5 | P1 | Agent Core lifecycle | **DONE** | `4cefeb9f`: per-receiver wake bits, teardown mask, multi-receiver dispatch and lifecycle/tool-loop tests. |
 | 6 | P1 | API/config security | **DONE** | `e745cebb`: 16-container/2048-token pre-parse bound, config rollback fail-closed, endpoint matrix and fault tests. |
-| 7 | P1 | Attachment lifecycle | IN PROGRESS | Manifest capacity/recovery already host-tested; final audit pending. |
-| 8 | P1 | Backup/export | IN PROGRESS | TAR/export checks exist; pagination/hash/readdir audit pending. |
+| 7 | P1 | Attachment lifecycle | **HOST-VERIFIED** | 48-row table is statically bounded at 448 B/row and 21 KiB/handle; store recursive lock, TTL/GC, quarantine, corrupt/missing manifest, fence reuse and pin tests pass. Residual: non-cooperating writers bypass the store lock. |
+| 8 | P1 | Backup/export | **HOST-VERIFIED** | 17 backup tests + 24 folder-archive tests pass: pagination, readdir/stat errors, Unicode/long names, TAR bounds, hash budget, post-download re-list and replacement rejection. Residual: mutation after the final re-list; files >1 MiB cannot be hashed and force an explicit export error. |
 | 9 | P1 | RGB indicator | **DONE (host)** | `e167f103`: 1/50/100% scaling and channel order tests; RU/EN wording clarifies "Applied" is driver acknowledgement, not physical brightness. Device visual check pending. |
-| 10 | P1 | Memory/perf | IN PROGRESS | Bounded estimators and context tests exist; image/long-session/PSRAM measurements pending. |
+| 10 | P1 | Memory/perf | **HOST-VERIFIED / PARTIAL** | Context-budget, session-memory and history-checkpoint suites pass; estimators reject oversized/deep input and preserve messages. Actual 128/256/512 image and PSRAM/heap measurements require the board and remain a hardware gate. |
 
 ## Memory consistency contract
 
