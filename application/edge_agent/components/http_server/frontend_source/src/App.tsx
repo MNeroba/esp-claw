@@ -36,12 +36,18 @@ import {
 } from './state/config';
 import { pushToast } from './state/toast';
 import {
+  clearRestartIntent,
+  rememberRestartIntent,
+  restartIntentState,
+} from './state/restartIntent';
+import {
   pollRestartLifetime,
   RESTART_COOLDOWN_MS,
   RESTART_DEADLINE_MS,
   type RestartPollFailure,
   type RestartPollOutcome,
 } from './utils/restartPoll';
+import { resumePendingRestart } from './utils/restartResume';
 
 const StatusPage = lazy(() =>
   import('./pages/StatusPage').then((mod) => ({ default: mod.StatusPage })),
@@ -149,6 +155,8 @@ const App: Component = () => {
   });
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
   let restartController: AbortController | null = null;
+  let restartResumeController: AbortController | null = null;
+  let restartResumeActive = false;
   let restartStartedAt = 0;
   let restartTarget: TabId | null = null;
   let restartReloadOnSuccess = false;
@@ -203,6 +211,10 @@ const App: Component = () => {
       setAuthError((error as Error).message || (t('authLoginFailed') as string));
     } finally {
       setAuthBusy(false);
+      // A restart that was paused for an expired session resumes automatically
+      // once the new administrator session is usable. The intent itself has a
+      // single-consumption deadline, so this is safe to call on every login.
+      if (authAuthenticated()) void resumeRestartAfterLogin();
     }
   };
 
@@ -211,6 +223,9 @@ const App: Component = () => {
     try {
       await logoutAdmin();
       ++authRevision;
+      // An explicit sign-out abandons the verified session, so a pending
+      // restart intent must not surprise the user after a later login.
+      clearRestartIntent();
       closeSession();
       setAuthError('');
     } catch (error) {
@@ -226,19 +241,35 @@ const App: Component = () => {
     }
     restartController?.abort();
     restartController = null;
+    restartResumeController?.abort();
+    restartResumeController = null;
     restartReloadOnSuccess = false;
     restartPreviousBootId = null;
     restartTarget = null;
   };
 
   const closeRestartOverlay = () => {
+    clearRestartIntent();
     clearRestartFlow();
     setRestartOverlay({ open: false, phase: 'requesting', error: null });
   };
 
-  /** The device drops RAM-only admin sessions on reboot; retrying cannot read a boot ID. */
-  const stopForExpiredSession = () => {
-    closeRestartOverlay();
+  type ExpiredSessionIntent = {
+    previousBootId: string;
+    deadlineAt: number;
+    targetTab: TabId | null;
+  };
+
+  /**
+   * The device drops RAM-only admin sessions on reboot, so a 401 is terminal
+   * for this verification attempt. When the restart poll (not the POST itself)
+   * was interrupted, keep a bounded intent so a later sign-in can resume
+   * verification without replaying `POST /api/restart`.
+   */
+  const stopForExpiredSession = (pending?: ExpiredSessionIntent) => {
+    if (pending) rememberRestartIntent(pending);
+    clearRestartFlow();
+    setRestartOverlay({ open: false, phase: 'requesting', error: null });
     pushToast(t('restartOverlayAuthRequired') as string, 'error', 8000);
     void refreshAuthStatus();
   };
@@ -304,7 +335,18 @@ const App: Component = () => {
       polling = true;
       try {
         const auth = await refreshAuthStatus();
-        if (auth?.authenticated) await reloadStatus().catch(() => undefined);
+        if (auth?.authenticated) {
+          // The restart flow owns status reads while it is verifying a new
+          // lifetime; a concurrent background snapshot could still describe
+          // the old boot and undo a just-confirmed restart. Normal polling
+          // resumes as soon as the flow ends.
+          if (!restartActive && !restartResumeActive) {
+            await reloadStatus().catch(() => undefined);
+          }
+          // Also covers a session restored outside this tab's sign-in form.
+          // The consume-once intent makes this a no-op on ordinary polls.
+          void resumeRestartAfterLogin();
+        }
       } finally {
         polling = false;
       }
@@ -319,6 +361,7 @@ const App: Component = () => {
   });
 
   onCleanup(() => {
+    clearRestartIntent();
     clearRestartFlow();
     window.removeEventListener('hashchange', onHashChange);
   });
@@ -381,7 +424,11 @@ const App: Component = () => {
         return;
       }
       case 'auth-required':
-        stopForExpiredSession();
+        stopForExpiredSession({
+          previousBootId,
+          deadlineAt,
+          targetTab: restartTarget,
+        });
         return;
       case 'timeout':
         restartActive = false;
@@ -406,7 +453,93 @@ const App: Component = () => {
     }
   };
 
+  /**
+   * Continue a restart verification that was paused by an expired session.
+   * The intent is consumed exactly once, so repeated login/visibility triggers
+   * cannot loop; the poll keeps the original deadline and only reads status.
+   */
+  const resumeRestartAfterLogin = async () => {
+    if (!authAuthenticated() || restartResumeActive) return;
+    const pending = restartIntentState();
+    if (pending.status !== 'live') return;
+
+    restartResumeActive = true;
+    const controller = new AbortController();
+    restartResumeController = controller;
+    const intent = pending.intent;
+    setRestartOverlay({
+      open: true,
+      phase: 'polling',
+      error: null,
+      deadlineAt: intent.deadlineAt,
+    });
+
+    try {
+      const outcome = await resumePendingRestart({
+        signal: controller.signal,
+        fetchStatus,
+      });
+      if (controller.signal.aborted || restartResumeController !== controller) return;
+
+      switch (outcome.kind) {
+        case 'confirmed': {
+          // Same effect as the normal confirmation: the verified snapshot
+          // emits the existing device-restarted toast and invalidates
+          // boot-initialized configuration exactly when the boot changed.
+          const previousStatus = appStatus();
+          applyStatusSnapshot(outcome.status);
+          if (!previousStatus) {
+            // Sign-in's status refresh may have failed, leaving no cached
+            // lifetime to compare. The resumed poll is still proof, so refresh
+            // configuration and surface the success exactly once.
+            invalidateConfig();
+            pushToast(t('deviceRestarted'), 'info', 8000);
+          }
+          closeRestartOverlay();
+          if (outcome.targetTab && LEAF_IDS.includes(outcome.targetTab)) {
+            void handleSelectTab(outcome.targetTab);
+          }
+          return;
+        }
+        case 'auth-required':
+          // The new session expired too; re-arm the same bounded deadline and
+          // wait for another sign-in instead of retrying in a loop.
+          stopForExpiredSession(intent);
+          return;
+        case 'timeout':
+          setRestartOverlay({
+            open: true,
+            phase: 'error',
+            error: restartTimeoutError(outcome.lastFailure),
+            deadlineAt: intent.deadlineAt,
+          });
+          return;
+        case 'unverifiable-previous':
+          setRestartOverlay({
+            open: true,
+            phase: 'error',
+            error: t('restartOverlayBootUnknown') as string,
+            deadlineAt: intent.deadlineAt,
+          });
+          return;
+        case 'stale':
+        case 'none':
+          // The deadline expired between sign-in and the first probe. The
+          // intent is already gone; close quietly instead of claiming success.
+          setRestartOverlay({ open: false, phase: 'requesting', error: null });
+          return;
+        case 'cancelled':
+          return;
+      }
+    } finally {
+      if (restartResumeController === controller) restartResumeController = null;
+      restartResumeActive = false;
+    }
+  };
+
   const handleRestartRequest = async (options?: RestartRequestOptions) => {
+    // A new request supersedes any verification left pending by an earlier one.
+    clearRestartIntent();
     // A restart cannot be verified without a prior lifetime marker. Refusing
     // here is safer than accepting the first 200 from an old server.
     const previousBootId = appStatus()?.boot_id;

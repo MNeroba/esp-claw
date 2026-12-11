@@ -557,7 +557,7 @@ export const en = {
   restartOverlayStatusUnusable:
     'The device answered, but its status was incomplete. Restart was not confirmed.',
   restartOverlayAuthRequired:
-    'The administrator session expired, so the restart could not be verified. Sign in again and check the status.',
+    'The administrator session expired, so the restart could not be verified yet. Sign in again to resume verification automatically within the restart window.',
   restartOverlayBootUnknown:
     'The current boot ID is unavailable, so the restart cannot be verified. Reload the status and try again.',
   restartOverlayTimeout:
