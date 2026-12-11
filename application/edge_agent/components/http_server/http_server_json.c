@@ -92,7 +92,13 @@ esp_err_t http_server_send_json_response(httpd_req_t *req, cJSON *root)
 esp_err_t http_server_parse_json_body(httpd_req_t *req, cJSON **out_root)
 {
     http_server_runtime_diag_mark(HTTP_SERVER_DIAG_STAGE_JSON_PARSE, 0);
-    if (!out_root || req->content_len <= 0 || req->content_len > HTTP_SERVER_JSON_MAX_BODY) {
+    if (!out_root) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* A rejected body never exposes a tree, so handlers cannot mutate state
+     * from a partially accepted document. */
+    *out_root = NULL;
+    if (req->content_len <= 0 || req->content_len > HTTP_SERVER_JSON_MAX_BODY) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -112,23 +118,16 @@ esp_err_t http_server_parse_json_body(httpd_req_t *req, cJSON **out_root)
         received += ret;
     }
 
-    /* Reject embedded NULs and trailing documents: cJSON_Parse accepts a
-     * valid prefix, which could mask a malformed or smuggled mutation body. */
-    if (memchr(body, '\0', (size_t)received) != NULL) {
-        free(body);
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    while (received > 0) {
-        char last = body[received - 1];
-        if (last != ' ' && last != '\t' && last != '\r' && last != '\n') break;
-        body[--received] = '\0';
-    }
-    const char *parse_end = NULL;
-    cJSON *root = cJSON_ParseWithOpts(body, &parse_end, true);
+    /* Reject embedded NULs, trailing documents and duplicate object keys
+     * before the tree is exposed to a mutation handler. */
+    cJSON *root = NULL;
+    http_server_json_body_result_t parse_result =
+        http_server_json_body_parse(body, (size_t)received, &root);
     free(body);
-    if (!root || !parse_end || *parse_end != '\0') {
-        cJSON_Delete(root);
-        return ESP_ERR_INVALID_RESPONSE;
+    if (parse_result != HTTP_SERVER_JSON_BODY_OK) {
+        /* Keep every invalid-body path on the same generic 400 contract; the
+         * helper never returns a tree for a rejected document. */
+        return ESP_ERR_INVALID_ARG;
     }
 
     *out_root = root;

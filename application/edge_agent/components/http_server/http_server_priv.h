@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "http_server.h"
+#include "http_server_json_body.h"
 #include "http_server_ws_lease.h"
 
 #define HTTP_SERVER_CTRL_PORT         32769
@@ -22,9 +23,6 @@
 #define HTTP_SERVER_PATH_MAX          256
 #define HTTP_SERVER_UPLOAD_MAX_SIZE   (64 * 1024 * 1024)
 #define HTTP_SERVER_JSON_MAX_RESPONSE (256 * 1024)
-/* Endpoint bodies still enforce their own text limits; 32 KiB leaves room for
- * JSON escaping around the 8 KiB WebIM message and file-editor limits. */
-#define HTTP_SERVER_JSON_MAX_BODY (32 * 1024)
 
 #define HTTP_WEBIM_RECEIPTS 16
 typedef struct {

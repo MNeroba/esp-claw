@@ -125,8 +125,10 @@ static esp_err_t read_auth_body(httpd_req_t *req, char **out_body, cJSON **out_j
         received += n;
     }
 
-    cJSON *json = cJSON_Parse(body);
-    if (!json) {
+    cJSON *json = NULL;
+    http_server_json_body_result_t parse_result =
+        http_server_json_body_parse(body, (size_t)received, &json);
+    if (parse_result != HTTP_SERVER_JSON_BODY_OK) {
         secure_zero(body, (size_t)req->content_len + 1);
         free(body);
         return ESP_ERR_INVALID_RESPONSE;

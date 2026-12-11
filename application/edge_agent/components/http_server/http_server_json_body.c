@@ -1,0 +1,147 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#include "http_server_json_body.h"
+
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Small objects are checked without touching the heap. Larger objects sort a
+ * pointer array by key, which is bounded by the document and avoids the
+ * quadratic comparison cost of a naive pairwise scan. */
+#define HTTP_SERVER_JSON_INLINE_KEYS 8U
+
+static bool json_body_is_whitespace(char value)
+{
+    return value == ' ' || value == '\t' || value == '\r' || value == '\n';
+}
+
+static int compare_object_keys(const void *left, const void *right)
+{
+    const cJSON *const *left_item = (const cJSON *const *)left;
+    const cJSON *const *right_item = (const cJSON *const *)right;
+
+    return strcmp((*left_item)->string, (*right_item)->string);
+}
+
+static bool object_has_duplicate_keys(const cJSON *object)
+{
+    size_t count = 0;
+
+    for (const cJSON *item = object->child; item; item = item->next) {
+        count++;
+    }
+    if (count < 2) {
+        return false;
+    }
+
+    const cJSON *inline_keys[HTTP_SERVER_JSON_INLINE_KEYS];
+    const cJSON **keys = inline_keys;
+    bool heap_keys = false;
+
+    if (count > HTTP_SERVER_JSON_INLINE_KEYS) {
+        keys = malloc(count * sizeof(*keys));
+        if (!keys) {
+            /* Allocation failure must not turn an ambiguous body into an
+             * accepted one. The bounded fallback is still O(n^2) only for the
+             * current object, and the whole request is capped at 32 KiB. */
+            for (const cJSON *left = object->child; left; left = left->next) {
+                for (const cJSON *right = left->next; right; right = right->next) {
+                    if (strcmp(left->string, right->string) == 0) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        heap_keys = true;
+    }
+
+    size_t index = 0;
+    for (const cJSON *item = object->child; item; item = item->next) {
+        keys[index++] = item;
+    }
+    qsort(keys, count, sizeof(*keys), compare_object_keys);
+
+    bool duplicate = false;
+    for (index = 1; index < count; index++) {
+        if (strcmp(keys[index - 1]->string, keys[index]->string) == 0) {
+            duplicate = true;
+            break;
+        }
+    }
+
+    if (heap_keys) {
+        free(keys);
+    }
+    return duplicate;
+}
+
+/* Walk every container, including objects nested in arrays. cJSON's own
+ * nesting limit bounds the recursion; scalar values need no further scan. */
+static bool node_has_duplicate_keys(const cJSON *node)
+{
+    if (!node) {
+        return false;
+    }
+    if (cJSON_IsObject(node) && object_has_duplicate_keys(node)) {
+        return true;
+    }
+    if (!cJSON_IsObject(node) && !cJSON_IsArray(node)) {
+        return false;
+    }
+    for (const cJSON *child = node->child; child; child = child->next) {
+        if (node_has_duplicate_keys(child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+http_server_json_body_result_t http_server_json_body_parse(const char *body,
+                                                           size_t body_length,
+                                                           cJSON **out_root)
+{
+    if (!out_root) {
+        return HTTP_SERVER_JSON_BODY_INVALID;
+    }
+    *out_root = NULL;
+    if (!body || body_length == 0) {
+        return HTTP_SERVER_JSON_BODY_INVALID;
+    }
+    if (body_length > HTTP_SERVER_JSON_MAX_BODY) {
+        return HTTP_SERVER_JSON_BODY_TOO_LARGE;
+    }
+    /* A literal NUL can never appear in valid JSON and would terminate the
+     * C-string cJSON hands to later cJSON_GetObjectItem* lookups. */
+    if (memchr(body, '\0', body_length) != NULL) {
+        return HTTP_SERVER_JSON_BODY_INVALID;
+    }
+
+    /* Do not ask cJSON to skip trailing bytes: parse one value with the exact
+     * received length and verify the remainder here, so the declared request
+     * body cannot hide a second document behind valid whitespace-like bytes. */
+    const char *parse_end = NULL;
+    cJSON *root = cJSON_ParseWithLengthOpts(body, body_length, &parse_end, false);
+    if (!root || !parse_end || parse_end < body ||
+        (size_t)(parse_end - body) > body_length) {
+        cJSON_Delete(root);
+        return HTTP_SERVER_JSON_BODY_INVALID;
+    }
+
+    const char *cursor = parse_end;
+    const char *end = body + body_length;
+    while (cursor < end && json_body_is_whitespace(*cursor)) {
+        cursor++;
+    }
+    if (cursor != end || node_has_duplicate_keys(root)) {
+        cJSON_Delete(root);
+        return HTTP_SERVER_JSON_BODY_INVALID;
+    }
+
+    *out_root = root;
+    return HTTP_SERVER_JSON_BODY_OK;
+}
