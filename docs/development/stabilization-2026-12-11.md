@@ -19,7 +19,7 @@ separate and require owner agreement.
 | 7 | P1 | Attachment lifecycle | **HOST-VERIFIED** | 48-row table is statically bounded at 448 B/row and 21 KiB/handle; store recursive lock, TTL/GC, quarantine, corrupt/missing manifest, fence reuse and pin tests pass. Residual: non-cooperating writers bypass the store lock. |
 | 8 | P1 | Backup/export | **HOST-VERIFIED** | 17 backup tests + 24 folder-archive tests pass: pagination, readdir/stat errors, Unicode/long names, TAR bounds, hash budget, post-download re-list and replacement rejection. Residual: mutation after the final re-list; files above the 8 MiB per-request hash budget force an explicit export error. Streaming SHA-256 is covered for 0 B–8 MiB by `tools/tests/files_hash_budget` (`789857f5`). |
 | 9 | P1 | RGB indicator | **DONE (host)** | `e167f103`: 1/50/100% scaling and channel order tests; RU/EN wording clarifies "Applied" is driver acknowledgement, not physical brightness. Device visual check pending. |
-| 10 | P1 | Memory/perf | **HOST-VERIFIED / PARTIAL** | Context-budget, session-memory and history-checkpoint suites pass; estimators reject oversized/deep input and preserve messages. Actual 128/256/512 image and PSRAM/heap measurements require the board and remain a hardware gate. |
+| 10 | P1 | Memory/perf | **HOST-VERIFIED / PARTIAL** | Context-budget, session-memory and history-checkpoint suites pass; estimators reject oversized/deep input and preserve messages. Encoded-image payloads are measured in [media-memory-bounds](media-memory-bounds.md): 128/256/512 KiB inputs produce 174,786/349,550/699,074 B data URLs (1.33x), with raw+payload peaks ≈305/605/1.21 MiB. PSRAM/internal-heap placement and the real request peak still require the board. |
 
 ## Memory consistency contract
 

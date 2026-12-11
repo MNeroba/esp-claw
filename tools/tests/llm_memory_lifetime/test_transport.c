@@ -5,6 +5,7 @@
 #undef main
 
 #include "esp_heap_caps.h"
+#include "llm/media/claw_media_pipeline.h"
 
 static bool watch_resize, fail_resize;
 static size_t watched_size, resize_calls;
@@ -127,10 +128,67 @@ static void test_transport_handoff(void)
     puts("PASS: real HTTP transport trims before handing off; shrink OOM keeps successful reply");
 }
 
+/* Encoded image payload sizes for the three Web Chat quality presets. These
+ * are byte sizes, not pixel dimensions: the pipeline never decodes the image,
+ * it verifies the encoded bytes and builds one data: URL. */
+static void test_media_payload_sizes(void)
+{
+    static const size_t sizes[] = {128U * 1024U, 256U * 1024U, 512U * 1024U};
+    claw_llm_model_profile_t profile = {.supports_vision = true};
+
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        size_t size = sizes[i];
+        char path[96];
+        unsigned char *bytes = calloc(1, size);
+        assert(bytes);
+        memcpy(bytes, "\x89PNG\r\n\x1a\n", 8);
+        snprintf(path, sizeof(path), "/tmp/claw-media-%ld-%zu.png", (long)getpid(), size);
+        FILE *file = fopen(path, "wb");
+        assert(file);
+        assert(fwrite(bytes, 1, size, file) == size);
+        assert(fclose(file) == 0);
+
+        claw_media_asset_t asset = {.kind = CLAW_MEDIA_ASSET_KIND_LOCAL_PATH,
+                                    .path = path, .mime_type = "image/png"};
+        claw_media_prepared_t prepared = {0};
+        char *error = NULL;
+        assert(claw_media_prepare_asset(&asset, &profile, 512U * 1024U,
+                                        &prepared, &error) == ESP_OK);
+        size_t expected = strlen("data:image/png;base64,") + 4U * ((size + 2U) / 3U);
+        assert(prepared.kind == CLAW_MEDIA_PREPARED_KIND_DATA_URL);
+        assert(prepared.original_size == size);
+        assert(strlen(prepared.payload) == expected);
+        printf("media local bytes=%zu payload=%zu ratio=%.2fx\n",
+               size, strlen(prepared.payload),
+               (double)strlen(prepared.payload) / (double)size);
+        claw_media_prepared_free(&prepared);
+        free(error);
+
+        claw_media_asset_t inline_asset = {.kind = CLAW_MEDIA_ASSET_KIND_INLINE_BYTES,
+                                           .bytes = bytes, .byte_count = size,
+                                           .mime_type = "image/png"};
+        assert(claw_media_prepare_asset(&inline_asset, &profile, 512U * 1024U,
+                                        &prepared, &error) == ESP_OK);
+        assert(strlen(prepared.payload) == expected);
+        claw_media_prepared_free(&prepared);
+        free(error);
+
+        asset.path = path;
+        assert(claw_media_prepare_asset(&asset, &profile, size - 1U,
+                                        &prepared, &error) == ESP_ERR_INVALID_SIZE);
+        assert(prepared.payload == NULL);
+        free(error);
+        unlink(path);
+        free(bytes);
+    }
+    puts("PASS: 128/256/512 KiB encoded images produce bounded data URLs; over-limit is rejected");
+}
+
 int main(void)
 {
     assert(endpoint_regression_main() == 0);
     test_buffer_lifecycle();
     test_transport_handoff();
+    test_media_payload_sizes();
     return 0;
 }
