@@ -1,8 +1,8 @@
 # Hardware validation — 2026-12-11
 
 Board: ESP32-S3 N16R8, `/dev/cu.usbmodem5D010888401`, WiFi `192.168.8.207`.
-Firmware: final `v0.1.0-457-gde8827f6`, clean git commit, IDF 5.5.3, app
-2,630,960 B, SHA-256 `585f72a1c184ffaae80a650cf6615fac19a547835b8b1876c02ac737a13fcf40`
+Firmware: final `v0.1.0-460-g94334000`, clean git commit, IDF 5.5.3, app
+2,632,112 B, SHA-256 `7fd296f3f158439328bec6176cd26ca342be63ffdf3ea2816a5939e1f7c2004f`
 (earlier clean `v0.1.0-425-g398d3625` used for the first smoke).
 Both `ota_0` and `ota_1` were written with this image; otadata reports the active
 entry valid.
@@ -29,6 +29,8 @@ entry valid.
   `/api/capabilities` return 200.
 - `hash=1` listing returns SHA-256 per regular file and `hash_complete=true`; `/memory/identity.md` matched the downloaded digest exactly (7e1cf620…f990).
 - Restart overlay (UI-02): clicking Restart showed the waiting overlay; after reboot the old RAM session expired and the app moved to administrator sign-in rather than claiming success. Re-login reported a new boot_id and the same clean firmware.
+- Restart auto-resume: clicking Restart, rebooting into sign-in, then setting a fresh admin session returned the page to Status without a second restart request; the pending intent resumed and the overlay closed.
+- JSON root type: POST `/api/config` with `[]` returns 400 and changes nothing.
 - LLM registry validation: POST with `llm_backend_type=bogus` returns 400 `unknown LLM backend type` and does not save.
 - Config validation: a valid partial `led_indicator` save returns 200; an unknown field returns 400 without changing status/config.
 - Duplicate-key rejection: POST /api/config with a duplicated `led_indicator` returned HTTP 400 `Invalid JSON body`; status still reported `owned=false, result=off`, proving no mutation.

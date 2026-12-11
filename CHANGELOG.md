@@ -45,6 +45,15 @@
 
 ## 2026-12-10
 
+### JSON object roots, automation pair and live restart resume
+
+* Require object roots for all JSON mutation bodies; arrays/scalars/null get the
+  existing generic 400 before mutation. Device `[]` config POST returns 400.
+* Publish automation definition+instruction through the bounded pair
+  transaction with boot recovery; legacy instruction files migrate lazily.
+* Live UI restart auto-resume after re-login verified: page returns to Status
+  without replaying restart. Final clean v0.1.0-460-g94334000 on both slots.
+
 ### Restart resume, live LLM registries and memory pairs
 
 * Resume restart verification after re-login with one bounded in-memory intent;

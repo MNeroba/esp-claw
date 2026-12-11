@@ -1314,3 +1314,10 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - SEC-02/PARTIAL: live read-only backend/provider registries; unknown configured IDs rejected before save after boot probes install, boot load remains compatible. Device bogus backend returns 400.
 - STO-01/PARTIAL: memory index+MEMORY.md use a bounded phased pair transaction with CRC/size, rollback and fail-closed boot recovery; 11 fault/restart tests PASS. Other multi-file groups, append/generation and FATFS power loss remain.
 - HW-01: final clean v0.1.0-457-gde8827f6 on both slots; registry rejection, memory hashes, UI byte identity and DATA checks pass. BLE/Wi-Fi/Telegram/FATFS gates remain.
+
+### Round 20 implementation slices
+
+- SEC-01/PARTIAL: JSON mutation bodies require object roots centrally; arrays/scalars/null rejected before mutation with no echo. Device `[]` returns 400; per-route field schemas remain.
+- STO-01/PARTIAL: automation definition+instruction pair transaction with legacy fallback, exact pair recovery and fail-closed foreign directories; 22 pair/fault/restart tests PASS. Other multi-file groups and FATFS power loss remain.
+- UI-02/PARTIAL: live device test confirms restart overlay, auth expiry and automatic resume to Status after a fresh admin session without restart replay. In-memory intent still lost on page reload.
+- HW-01: final clean v0.1.0-460-g94334000 on both slots; root rejection, UI byte identity, memory/data hashes pass. BLE/Wi-Fi/Telegram/FATFS gates remain.
