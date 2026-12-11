@@ -1,8 +1,8 @@
 # Hardware validation — 2026-12-11
 
 Board: ESP32-S3 N16R8, `/dev/cu.usbmodem5D010888401`, WiFi `192.168.8.207`.
-Firmware: final `v0.1.0-435-g5a00c8e5`, clean git commit, IDF 5.5.3, app
-2,614,400 B, SHA-256 `29c885e60e22f93fd5d0ec6ed08674ddddb4a6a07577acfe03c4ce83dc352bbd`
+Firmware: final `v0.1.0-439-gf1b27039`, clean git commit, IDF 5.5.3, app
+2,615,120 B, SHA-256 `08d0137a28033117c1a9645ddb15434cd96f1b4d037803d20cb3d03a78ea35a4`
 (earlier clean `v0.1.0-425-g398d3625` used for the first smoke).
 Both `ota_0` and `ota_1` were written with this image; otadata reports the active
 entry valid.
@@ -12,7 +12,7 @@ entry valid.
 - Power-on boot and two authenticated software restarts; each returned a new
   `boot_id`, `Software restart`, same clean git version, no unexpected reset.
 - UI served from the device is byte-identical to the tracked gzip:
-  230,669 B, SHA-256 `eb87f5add071343e11243bb97e04bb83ea6b2a26065976dd248d78ffc0a42fba`,
+  230,701 B, SHA-256 `e896f6d5d3ecf2e296131ac1596072c39bcaac32dca17d32b581e701011027c4`,
   `Content-Encoding: gzip`, one `Cache-Control: no-store, max-age=0`.
 - DATA memory files unchanged before/after flash and restarts:
   `identity.md 7e1cf620…f990`, `soul.md ff897c18…3fdf`,
@@ -27,6 +27,7 @@ entry valid.
 - Authenticated routes `/api/status`, `/api/config`, `/api/automations`,
   `/api/webim/sessions`, `/api/files`, `/api/skills`, `/api/lua-modules`,
   `/api/capabilities` return 200.
+- `hash=1` listing returns SHA-256 per regular file; `/memory/identity.md` matched the downloaded digest exactly (7e1cf620…f990).
 - Manifest self-protection: uploading `/attachment_manifest.txt` returns
   HTTP 409 `attachment_manifest_conflict` and creates no file.
 - Internal heap ≈184.6 KiB free, PSRAM ≈5.39 MiB free after boot.

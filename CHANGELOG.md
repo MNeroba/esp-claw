@@ -23,6 +23,15 @@
 
 ## 2026-12-10
 
+### Export content hashes and final board build
+
+* Add opt-in `hash=1` listing SHA-256 for regular files (1 MiB per file,
+  8 MiB per page) and request it from folder export, activating same-size
+  content-change detection within budget.
+* Final clean firmware `v0.1.0-439-gf1b27039` flashed to both OTA slots; device
+  hash listing matches downloaded memory digests, UI gzip still byte-identical.
+* Device responsive matrix remains 130/130; DATA/config unchanged.
+
 ### Export change detection, Lua path safety and responsive device UI
 
 * Re-list the exported tree after downloads and abort on path/type/size/ETag/

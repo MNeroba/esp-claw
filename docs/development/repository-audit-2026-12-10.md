@@ -1277,3 +1277,8 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - STO-03/PARTIAL: relative Lua mutations resolve under DATA and are fenced for mkdir/write/remove/remove_tree/rename; traversal/root/overlong/backslash/NUL fail closed. Read-only relative paths remain CWD-relative.
 - UI-05/VAL-02: 320px capability overflow fixed via fixed table layout; device 130-check responsive matrix PASS at 320/390/768/1280/1920 EN/RU.
 - HW-01/PARTIAL: final clean `v0.1.0-435-g5a00c8e5` flashed both slots; boot, UI byte identity, DATA/config and manifest checks pass. BLE/Wi-Fi stress, Telegram and FATFS power loss remain.
+
+### Round 14 implementation slices
+
+- BKP-01/PARTIAL: opt-in `/api/files?hash=1` hashes regular files (1 MiB/file, 8 MiB/page) and export requests it; same-size content changes are detected within budget. Beyond-budget entries remain size/ETag-only; post-relist race remains.
+- HW-01/PARTIAL: final clean `v0.1.0-439-gf1b27039` on both slots; device listing SHA-256 matches downloaded digests, UI gzip 230,701 B byte-identical, DATA/config stable. BLE/Wi-Fi stress, Telegram and FATFS power loss remain.
