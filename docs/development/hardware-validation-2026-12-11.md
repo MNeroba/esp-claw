@@ -117,3 +117,12 @@ appear in `hwmap` after the mode is changed and the next status sample runs.
 
 `hwmap` also showed every other GPIO/SPI/I2C/UART/I2S/ADC/LEDC resource free;
 no leaked hardware lease was observed at idle.
+
+### Scheduler UTF-8 finding and re-check
+
+Before the fix, `cap call scheduler_list {}` returned long Russian schedule
+text ending in `Ф�`; the fixed 256-byte field had been cut byte-wise. After
+`d932a41a` (UTF-8-bounded scheduler text copier), the same serial query returned
+6 entries with **no U+FFFD / replacement character**; long text now ends on a
+complete Cyrillic glyph. Firmware built from `d932a41a`: 2,640,288 B,
+SHA-256 `2e7714b2b39f9f1902ced19bc921175db9126d21eec4973461f8a6c7d166a0a8`.
