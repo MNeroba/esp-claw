@@ -52,3 +52,48 @@ browser matrix and LLM requests. These remain HW/VAL gates.
 - Telegram live send/retry needs explicit authorization to message the configured admin.
 - FATFS power-loss needs a physical power cut during a disposable write.
 - MCP-04 needs the resolved SDK/target; RESTORE/MIG need live DATA and explicit owner approval.
+
+## Stabilization build — second pass (2026-12-11 evening)
+
+Flashed both OTA slots with the stabilization firmware built from `92b22f06`:
+
+- `edge_agent.bin`: 2,640,160 B, SHA-256
+  `caa042839213db2b4f580027a847c14c912fdd96a02c550c9655e38661f4c7ad`.
+- Embedded UI gzip: 232,903 B, SHA-256
+  `f6d7b0d771c53c0df2e318991ccbcb19e9184ee41583be7eabc6ca2d2063efce`.
+- Boot version reported by the serial console:
+  `v0.1.0-484-g92b22f06`, ESP-IDF `v5.5.3`.
+- HTTP console answered `200`; auth remains enabled.
+
+### Serial-console evidence (no HTTP credentials used)
+
+`cap call get_system_info {"sections":["version","memory"]}`:
+
+```json
+{"version":{"esp_claw":"0.1.0","esp_claw_git":"v0.1.0-484-g92b22f06"},
+ "memory":{"internal_free":184463,"internal_total":326723,
+           "internal_min_free":174567,"internal_largest_free_block":102400,
+           "psram_free":5364044,"psram_total":5836980,
+           "psram_largest_free_block":5242880}}
+```
+
+`cap call memory_list {}` returned the existing BLE identity item. Reading
+`/fatfs/memory/memory_index.json` and `memory_records.jsonl` after reboot:
+
+- records size **485 B**;
+- index `records_revision = fnv1a64:d64f7be7a9aa1e81:485`;
+- an independent FNV-1a 64 calculation over the exact 485-byte records file
+  produced the same value, proving the derived index is current after reboot.
+
+`cap call automation_list {}` and `automation_history {}` returned `[]` without
+failing store initialization. The unreadable `/automations/state/?` entry still
+exists and still makes recursive `ls`/file listing fail; recovery now skips it
+and the automation manager starts. Removing that orphan entry requires a
+DATA-side operation and was left to the owner.
+
+### Still open
+
+Visual RGB (manual white 100%, 1/10% scaling), real 128/256/512 image
+heap/PSRAM deltas during an LLM request, FATFS power-loss, BLE/Wi-Fi stress and
+Telegram live send/retry still need the interactive hardware pass. The numbers
+above are idle-after-boot measurements, not request peaks.
