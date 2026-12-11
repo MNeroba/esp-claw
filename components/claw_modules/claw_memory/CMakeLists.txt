@@ -10,6 +10,7 @@ idf_component_register(
         "src/claw_memory_session_gen.c"
         "src/claw_history_checkpoint.c"
         "src/claw_memory_storage.c"
+        "src/claw_memory_text_buffer.c"
         "src/claw_memory_utils.c"
     INCLUDE_DIRS
         "include"

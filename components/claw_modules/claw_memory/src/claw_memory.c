@@ -152,10 +152,14 @@ static esp_err_t claw_memory_store_prepared_item_internal(claw_memory_item_t *it
     if (err == ESP_OK) {
         char *markdown = NULL;
 
-        claw_memory_adjust_summary_stats(index_root, item, 1);
-        err = claw_memory_item_list_push(&items, item);
+        err = claw_memory_adjust_summary_stats(index_root, item, 1);
         if (err == ESP_OK) {
-            claw_memory_rebuild_keyword_index(index_root, &items);
+            err = claw_memory_item_list_push(&items, item);
+        }
+        if (err == ESP_OK) {
+            err = claw_memory_rebuild_keyword_index(index_root, &items);
+        }
+        if (err == ESP_OK) {
             err = claw_memory_export_markdown_internal(&markdown, &items, index_root);
         }
         if (err == ESP_OK) {
@@ -728,10 +732,12 @@ static esp_err_t claw_memory_forget_with_result_unlocked(const char *memory_id,
     }
 
     items.items[idx] = *forgotten;
-    claw_memory_adjust_summary_stats(index_root, forgotten, -1);
-    claw_memory_remove_unused_summaries(index_root);
-    claw_memory_rebuild_keyword_index(index_root, &items);
-    {
+    err = claw_memory_adjust_summary_stats(index_root, forgotten, -1);
+    if (err == ESP_OK) {
+        claw_memory_remove_unused_summaries(index_root);
+        err = claw_memory_rebuild_keyword_index(index_root, &items);
+    }
+    if (err == ESP_OK) {
         claw_memory_item_list_t active = {0};
         char *markdown = NULL;
         size_t i;

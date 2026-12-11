@@ -24,17 +24,56 @@ static cJSON *claw_memory_new_index_root(void)
     cJSON *keyword_index = cJSON_CreateObject();
 
     if (!root || !summaries || !keyword_index) {
-        cJSON_Delete(root);
-        cJSON_Delete(summaries);
-        cJSON_Delete(keyword_index);
-        return NULL;
+        goto fail;
     }
-    cJSON_AddNumberToObject(root, "version", 3);
-    cJSON_AddNumberToObject(root, "next_summary_id", 1);
-    cJSON_AddNumberToObject(root, "last_compact_digest_size", 0);
-    cJSON_AddItemToObject(root, "summaries", summaries);
-    cJSON_AddItemToObject(root, "keyword_index", keyword_index);
+    if (!cJSON_AddNumberToObject(root, "version", 3) ||
+        !cJSON_AddNumberToObject(root, "next_summary_id", 1) ||
+        !cJSON_AddNumberToObject(root, "last_compact_digest_size", 0)) {
+        goto fail;
+    }
+    if (!cJSON_AddItemToObject(root, "summaries", summaries)) {
+        goto fail;
+    }
+    summaries = NULL;
+    if (!cJSON_AddItemToObject(root, "keyword_index", keyword_index)) {
+        goto fail;
+    }
+    keyword_index = NULL;
     return root;
+
+fail:
+    cJSON_Delete(root);
+    cJSON_Delete(summaries);
+    cJSON_Delete(keyword_index);
+    return NULL;
+}
+
+/* Replace a root member without leaking the fresh node when the add fails:
+ * cJSON_AddItemToObject only takes ownership on success. */
+static esp_err_t claw_memory_index_replace_item(cJSON *root, const char *key, cJSON *item)
+{
+    if (!root || !key || !item) {
+        cJSON_Delete(item);
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON_DeleteItemFromObject(root, key);
+    if (!cJSON_AddItemToObject(root, key, item)) {
+        cJSON_Delete(item);
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t claw_memory_index_replace_number(cJSON *root, const char *key, double value)
+{
+    if (!root || !key) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON_DeleteItemFromObject(root, key);
+    if (!cJSON_AddNumberToObject(root, key, value)) {
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
 }
 
 esp_err_t claw_memory_load_index(cJSON **out_root)
@@ -69,23 +108,35 @@ esp_err_t claw_memory_load_index(cJSON **out_root)
         return ESP_FAIL;
     }
 
-    /* cJSON_ReplaceItemInObject only takes ownership of the new node when the
-     * key already exists; on a malformed/legacy index that is MISSING the key
-     * entirely it returns false and leaks the freshly-created node. Delete +
-     * add handles both the absent and wrong-type cases without leaking. */
+    /* Repair legacy/malformed members without leaking a fresh node when an
+     * add fails (cJSON takes ownership only on success). */
     if (!cJSON_IsArray(cJSON_GetObjectItem(root, "summaries"))) {
-        cJSON_DeleteItemFromObject(root, "summaries");
-        cJSON_AddItemToObject(root, "summaries", cJSON_CreateArray());
+        err = claw_memory_index_replace_item(root, "summaries", cJSON_CreateArray());
+        if (err != ESP_OK) {
+            cJSON_Delete(root);
+            return err;
+        }
     }
     if (!cJSON_IsNumber(cJSON_GetObjectItem(root, "next_summary_id"))) {
-        cJSON_AddNumberToObject(root, "next_summary_id", 1);
+        err = claw_memory_index_replace_number(root, "next_summary_id", 1);
+        if (err != ESP_OK) {
+            cJSON_Delete(root);
+            return err;
+        }
     }
     if (!cJSON_IsNumber(cJSON_GetObjectItem(root, "last_compact_digest_size"))) {
-        cJSON_AddNumberToObject(root, "last_compact_digest_size", 0);
+        err = claw_memory_index_replace_number(root, "last_compact_digest_size", 0);
+        if (err != ESP_OK) {
+            cJSON_Delete(root);
+            return err;
+        }
     }
     if (!cJSON_IsObject(cJSON_GetObjectItem(root, "keyword_index"))) {
-        cJSON_DeleteItemFromObject(root, "keyword_index");
-        cJSON_AddItemToObject(root, "keyword_index", cJSON_CreateObject());
+        err = claw_memory_index_replace_item(root, "keyword_index", cJSON_CreateObject());
+        if (err != ESP_OK) {
+            cJSON_Delete(root);
+            return err;
+        }
     }
     {
         cJSON *summaries = cJSON_GetObjectItem(root, "summaries");
@@ -94,11 +145,11 @@ esp_err_t claw_memory_load_index(cJSON **out_root)
         for (i = cJSON_GetArraySize(summaries) - 1; i >= 0; i--) {
             cJSON *summary = cJSON_GetArrayItem(summaries, i);
             cJSON *clean = NULL;
+            cJSON *summary_id_item = cJSON_GetObjectItem(summary, "summary_id");
+            cJSON *ref_count_item = cJSON_GetObjectItem(summary, "ref_count");
             const char *label = cJSON_GetStringValue(cJSON_GetObjectItem(summary, "label"));
-            int summary_id = cJSON_GetObjectItem(summary, "summary_id") ?
-                cJSON_GetObjectItem(summary, "summary_id")->valueint : 0;
-            int ref_count = cJSON_GetObjectItem(summary, "ref_count") ?
-                cJSON_GetObjectItem(summary, "ref_count")->valueint : 0;
+            int summary_id = cJSON_IsNumber(summary_id_item) ? summary_id_item->valueint : 0;
+            int ref_count = cJSON_IsNumber(ref_count_item) ? ref_count_item->valueint : 0;
 
             if (!label || !label[0]) {
                 cJSON_DeleteItemFromArray(summaries, i);
@@ -106,14 +157,19 @@ esp_err_t claw_memory_load_index(cJSON **out_root)
             }
 
             clean = cJSON_CreateObject();
-            if (!clean) {
+            if (!clean ||
+                !cJSON_AddNumberToObject(clean, "summary_id", summary_id > 0 ? summary_id : 0) ||
+                !cJSON_AddStringToObject(clean, "label", label) ||
+                !cJSON_AddNumberToObject(clean, "ref_count", ref_count > 0 ? ref_count : 0)) {
+                cJSON_Delete(clean);
                 cJSON_Delete(root);
                 return ESP_ERR_NO_MEM;
             }
-            cJSON_AddNumberToObject(clean, "summary_id", summary_id > 0 ? summary_id : 0);
-            cJSON_AddStringToObject(clean, "label", label);
-            cJSON_AddNumberToObject(clean, "ref_count", ref_count > 0 ? ref_count : 0);
-            cJSON_ReplaceItemInArray(summaries, i, clean);
+            if (!cJSON_ReplaceItemInArray(summaries, i, clean)) {
+                cJSON_Delete(clean);
+                cJSON_Delete(root);
+                return ESP_ERR_NO_MEM;
+            }
         }
     }
 
@@ -205,17 +261,17 @@ static int claw_memory_next_summary_id(cJSON *index_root)
     cJSON *item = cJSON_GetObjectItem(index_root, "next_summary_id");
 
     if (!cJSON_IsNumber(item) || item->valueint <= 0) {
-        cJSON_DeleteItemFromObject(index_root, "next_summary_id");
-        cJSON_AddNumberToObject(index_root, "next_summary_id", 1);
+        if (claw_memory_index_replace_number(index_root, "next_summary_id", 1) != ESP_OK) {
+            return 0;
+        }
         item = cJSON_GetObjectItem(index_root, "next_summary_id");
     }
-    return item->valueint;
+    return cJSON_IsNumber(item) ? item->valueint : 0;
 }
 
-static void claw_memory_set_next_summary_id(cJSON *index_root, int next_id)
+static esp_err_t claw_memory_set_next_summary_id(cJSON *index_root, int next_id)
 {
-    cJSON_DeleteItemFromObject(index_root, "next_summary_id");
-    cJSON_AddNumberToObject(index_root, "next_summary_id", next_id);
+    return claw_memory_index_replace_number(index_root, "next_summary_id", next_id);
 }
 
 esp_err_t claw_memory_ensure_summary_label(cJSON *index_root,
@@ -225,7 +281,9 @@ esp_err_t claw_memory_ensure_summary_label(cJSON *index_root,
 {
     cJSON *summary;
     cJSON *summaries;
+    cJSON *summary_id_item;
     int next_id;
+    int current_next_id;
 
     if (!index_root || !label || !label[0] || !out_summary_id) {
         return ESP_ERR_INVALID_ARG;
@@ -233,7 +291,11 @@ esp_err_t claw_memory_ensure_summary_label(cJSON *index_root,
 
     summary = claw_memory_find_summary_by_label(index_root, label);
     if (summary) {
-        *out_summary_id = cJSON_GetObjectItem(summary, "summary_id")->valueint;
+        summary_id_item = cJSON_GetObjectItem(summary, "summary_id");
+        if (!cJSON_IsNumber(summary_id_item) || summary_id_item->valueint <= 0) {
+            return ESP_FAIL;
+        }
+        *out_summary_id = summary_id_item->valueint;
         return ESP_OK;
     }
 
@@ -242,7 +304,11 @@ esp_err_t claw_memory_ensure_summary_label(cJSON *index_root,
         return ESP_FAIL;
     }
 
-    next_id = claw_memory_next_summary_id(index_root);
+    current_next_id = claw_memory_next_summary_id(index_root);
+    if (current_next_id <= 0) {
+        return ESP_ERR_NO_MEM;
+    }
+    next_id = current_next_id;
     if (preferred_id > 0 && !claw_memory_find_summary_by_id(index_root, preferred_id)) {
         next_id = preferred_id;
     }
@@ -251,25 +317,33 @@ esp_err_t claw_memory_ensure_summary_label(cJSON *index_root,
     if (!summary) {
         return ESP_ERR_NO_MEM;
     }
-    cJSON_AddNumberToObject(summary, "summary_id", next_id);
-    cJSON_AddStringToObject(summary, "label", label);
-    cJSON_AddNumberToObject(summary, "ref_count", 0);
-    cJSON_AddItemToArray(summaries, summary);
-    if (next_id >= claw_memory_next_summary_id(index_root)) {
-        claw_memory_set_next_summary_id(index_root, next_id + 1);
+    if (!cJSON_AddNumberToObject(summary, "summary_id", next_id) ||
+        !cJSON_AddStringToObject(summary, "label", label) ||
+        !cJSON_AddNumberToObject(summary, "ref_count", 0)) {
+        cJSON_Delete(summary);
+        return ESP_ERR_NO_MEM;
+    }
+    if (next_id >= current_next_id &&
+        claw_memory_set_next_summary_id(index_root, next_id + 1) != ESP_OK) {
+        cJSON_Delete(summary);
+        return ESP_ERR_NO_MEM;
+    }
+    if (!cJSON_AddItemToArray(summaries, summary)) {
+        cJSON_Delete(summary);
+        return ESP_ERR_NO_MEM;
     }
     *out_summary_id = next_id;
     return ESP_OK;
 }
 
-void claw_memory_adjust_summary_stats(cJSON *index_root,
-                                      const claw_memory_item_t *item,
-                                      int ref_delta)
+esp_err_t claw_memory_adjust_summary_stats(cJSON *index_root,
+                                           const claw_memory_item_t *item,
+                                           int ref_delta)
 {
     size_t i;
 
     if (!index_root || !item) {
-        return;
+        return ESP_ERR_INVALID_ARG;
     }
 
     for (i = 0; i < item->summary_id_count && i < CLAW_MEMORY_MAX_SUMMARIES; i++) {
@@ -281,9 +355,13 @@ void claw_memory_adjust_summary_stats(cJSON *index_root,
         }
         ref_count = cJSON_GetObjectItem(summary, "ref_count");
         if (!cJSON_IsNumber(ref_count)) {
-            cJSON_DeleteItemFromObject(summary, "ref_count");
-            cJSON_AddNumberToObject(summary, "ref_count", 0);
+            if (claw_memory_index_replace_number(summary, "ref_count", 0) != ESP_OK) {
+                return ESP_ERR_NO_MEM;
+            }
             ref_count = cJSON_GetObjectItem(summary, "ref_count");
+            if (!cJSON_IsNumber(ref_count)) {
+                return ESP_FAIL;
+            }
         }
 
         ref_count->valueint += ref_delta;
@@ -292,6 +370,7 @@ void claw_memory_adjust_summary_stats(cJSON *index_root,
         }
         ref_count->valuedouble = (double)ref_count->valueint;
     }
+    return ESP_OK;
 }
 
 void claw_memory_remove_unused_summaries(cJSON *index_root)
@@ -378,6 +457,22 @@ static void claw_memory_read_item_field_string(cJSON *json,
     }
 }
 
+static uint32_t claw_memory_json_u32(cJSON *json, const char *name, uint32_t fallback)
+{
+    cJSON *value = cJSON_GetObjectItem(json, name);
+    double number;
+
+    if (!cJSON_IsNumber(value)) {
+        return fallback;
+    }
+    number = cJSON_GetNumberValue(value);
+    /* NaN compares false, so test the positive bound explicitly. */
+    if (!(number >= 0.0) || number > (double)UINT32_MAX) {
+        return fallback;
+    }
+    return (uint32_t)number;
+}
+
 static void claw_memory_item_from_json(cJSON *json, claw_memory_item_t *item)
 {
     cJSON *summary_ids;
@@ -389,9 +484,12 @@ static void claw_memory_item_from_json(cJSON *json, claw_memory_item_t *item)
     claw_memory_read_item_field_string(json, "content", item->content, sizeof(item->content));
     claw_memory_read_item_field_string(json, "tags", item->tags, sizeof(item->tags));
     claw_memory_read_item_field_string(json, "keywords", item->keywords, sizeof(item->keywords));
-    item->created_at = (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItem(json, "created_at"));
-    item->updated_at = (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItem(json, "updated_at"));
-    item->access_count = (uint16_t)cJSON_GetNumberValue(cJSON_GetObjectItem(json, "access_count"));
+    item->created_at = claw_memory_json_u32(json, "created_at", 0);
+    item->updated_at = claw_memory_json_u32(json, "updated_at", 0);
+    item->access_count = (uint16_t)claw_memory_json_u32(json, "access_count", 0);
+    if (item->access_count > UINT16_MAX) {
+        item->access_count = UINT16_MAX;
+    }
     item->deleted = (uint8_t)cJSON_IsTrue(cJSON_GetObjectItem(json, "deleted"));
 
     summary_ids = cJSON_GetObjectItem(json, "summary_ids");
@@ -407,11 +505,12 @@ static void claw_memory_item_from_json(cJSON *json, claw_memory_item_t *item)
     }
 }
 
-cJSON *claw_memory_item_to_json(const claw_memory_item_t *item, cJSON *index_root)
+/* The append-log schema. Every cJSON creation/adoption is checked so a failed
+ * allocation can never produce a truncated or half-populated record. */
+static cJSON *claw_memory_item_record_to_json(const claw_memory_item_t *item)
 {
     cJSON *json = NULL;
     cJSON *summary_ids = NULL;
-    cJSON *summary_labels = NULL;
     size_t i;
 
     if (!item) {
@@ -420,36 +519,80 @@ cJSON *claw_memory_item_to_json(const claw_memory_item_t *item, cJSON *index_roo
 
     json = cJSON_CreateObject();
     summary_ids = cJSON_CreateArray();
-    summary_labels = cJSON_CreateArray();
-    if (!json || !summary_ids || !summary_labels) {
-        cJSON_Delete(json);
-        cJSON_Delete(summary_ids);
-        cJSON_Delete(summary_labels);
+    if (!json || !summary_ids) {
+        goto fail;
+    }
+    if (!cJSON_AddStringToObject(json, "id", item->id) ||
+        !cJSON_AddStringToObject(json, "source", item->source) ||
+        !cJSON_AddStringToObject(json, "content", item->content) ||
+        !cJSON_AddStringToObject(json, "tags", item->tags) ||
+        !cJSON_AddStringToObject(json, "keywords", item->keywords) ||
+        !cJSON_AddNumberToObject(json, "created_at", item->created_at) ||
+        !cJSON_AddNumberToObject(json, "updated_at", item->updated_at) ||
+        !cJSON_AddNumberToObject(json, "access_count", item->access_count) ||
+        !cJSON_AddBoolToObject(json, "deleted", item->deleted != 0)) {
+        goto fail;
+    }
+
+    for (i = 0; i < item->summary_id_count && i < CLAW_MEMORY_MAX_SUMMARIES; i++) {
+        cJSON *entry = cJSON_CreateNumber(item->summary_ids[i]);
+
+        if (!entry || !cJSON_AddItemToArray(summary_ids, entry)) {
+            cJSON_Delete(entry);
+            goto fail;
+        }
+    }
+    if (!cJSON_AddItemToObject(json, "summary_ids", summary_ids)) {
+        goto fail;
+    }
+    summary_ids = NULL;
+    return json;
+
+fail:
+    cJSON_Delete(json);
+    cJSON_Delete(summary_ids);
+    return NULL;
+}
+
+cJSON *claw_memory_item_to_json(const claw_memory_item_t *item, cJSON *index_root)
+{
+    cJSON *json = NULL;
+    cJSON *summary_labels = NULL;
+    size_t i;
+
+    if (!item) {
         return NULL;
     }
 
-    cJSON_AddStringToObject(json, "id", item->id);
-    cJSON_AddStringToObject(json, "source", item->source);
-    cJSON_AddStringToObject(json, "content", item->content);
-    cJSON_AddStringToObject(json, "tags", item->tags);
-    cJSON_AddStringToObject(json, "keywords", item->keywords);
-    cJSON_AddNumberToObject(json, "created_at", item->created_at);
-    cJSON_AddNumberToObject(json, "updated_at", item->updated_at);
-    cJSON_AddNumberToObject(json, "access_count", item->access_count);
-    cJSON_AddBoolToObject(json, "deleted", item->deleted != 0);
+    json = claw_memory_item_record_to_json(item);
+    summary_labels = cJSON_CreateArray();
+    if (!json || !summary_labels) {
+        goto fail;
+    }
 
     for (i = 0; i < item->summary_id_count && i < CLAW_MEMORY_MAX_SUMMARIES; i++) {
         cJSON *summary = index_root ? claw_memory_find_summary_by_id(index_root, item->summary_ids[i]) : NULL;
         const char *label = summary ? cJSON_GetStringValue(cJSON_GetObjectItem(summary, "label")) : NULL;
 
-        cJSON_AddItemToArray(summary_ids, cJSON_CreateNumber(item->summary_ids[i]));
         if (label) {
-            cJSON_AddItemToArray(summary_labels, cJSON_CreateString(label));
+            cJSON *entry = cJSON_CreateString(label);
+
+            if (!entry || !cJSON_AddItemToArray(summary_labels, entry)) {
+                cJSON_Delete(entry);
+                goto fail;
+            }
         }
     }
-    cJSON_AddItemToObject(json, "summary_ids", summary_ids);
-    cJSON_AddItemToObject(json, "summary_labels", summary_labels);
+    if (!cJSON_AddItemToObject(json, "summary_labels", summary_labels)) {
+        goto fail;
+    }
+    summary_labels = NULL;
     return json;
+
+fail:
+    cJSON_Delete(json);
+    cJSON_Delete(summary_labels);
+    return NULL;
 }
 
 esp_err_t claw_memory_append_record(const claw_memory_item_t *item)
@@ -463,33 +606,10 @@ esp_err_t claw_memory_append_record(const claw_memory_item_t *item)
         return ESP_ERR_INVALID_ARG;
     }
 
-    json = cJSON_CreateObject();
+    json = claw_memory_item_record_to_json(item);
     if (!json) {
         return ESP_ERR_NO_MEM;
     }
-    cJSON_AddStringToObject(json, "id", item->id);
-    cJSON_AddStringToObject(json, "source", item->source);
-    cJSON_AddStringToObject(json, "content", item->content);
-    cJSON_AddStringToObject(json, "tags", item->tags);
-    cJSON_AddStringToObject(json, "keywords", item->keywords);
-    cJSON_AddNumberToObject(json, "created_at", item->created_at);
-    cJSON_AddNumberToObject(json, "updated_at", item->updated_at);
-    cJSON_AddNumberToObject(json, "access_count", item->access_count);
-    cJSON_AddBoolToObject(json, "deleted", item->deleted != 0);
-    {
-        cJSON *summary_ids = cJSON_CreateArray();
-        size_t i;
-
-        if (!summary_ids) {
-            cJSON_Delete(json);
-            return ESP_ERR_NO_MEM;
-        }
-        for (i = 0; i < item->summary_id_count && i < CLAW_MEMORY_MAX_SUMMARIES; i++) {
-            cJSON_AddItemToArray(summary_ids, cJSON_CreateNumber(item->summary_ids[i]));
-        }
-        cJSON_AddItemToObject(json, "summary_ids", summary_ids);
-    }
-
     text = cJSON_PrintUnformatted(json);
     cJSON_Delete(json);
     if (!text) {
@@ -507,31 +627,61 @@ esp_err_t claw_memory_append_record(const claw_memory_item_t *item)
     return err;
 }
 
+static esp_err_t claw_memory_load_record_line(claw_memory_item_list_t *list,
+                                              const char *line,
+                                              claw_memory_item_t *item)
+{
+    cJSON *json;
+    int idx;
+
+    if (!line || !line[0] || !list || !item) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    json = cJSON_Parse(line);
+    if (!json) {
+        ESP_LOGE(TAG, "Malformed memory record in %s", s_memory.records_path);
+        return ESP_ERR_INVALID_STATE;
+    }
+    claw_memory_item_from_json(json, item);
+    cJSON_Delete(json);
+    if (!item->id[0]) {
+        ESP_LOGE(TAG, "Memory record without id in %s", s_memory.records_path);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    idx = claw_memory_find_item_index(list, item->id);
+    if (idx >= 0) {
+        list->items[idx] = *item;
+        return ESP_OK;
+    }
+    return claw_memory_item_list_push(list, item);
+}
+
 esp_err_t claw_memory_load_current_items(claw_memory_item_list_t *out_list)
 {
     FILE *file = NULL;
-    char *line = NULL;
     claw_memory_item_t *item = NULL;
     claw_memory_item_list_t list = {0};
-    const size_t line_size = 1024;
+    claw_memory_text_buffer_t line = {0};
+    char chunk[128];
+    esp_err_t err = ESP_OK;
 
     if (!out_list) {
         return ESP_ERR_INVALID_ARG;
     }
     memset(out_list, 0, sizeof(*out_list));
 
-    line = calloc(1, line_size);
     item = calloc(1, sizeof(*item));
-    if (!line || !item) {
-        free(line);
-        free(item);
+    if (!item) {
         return ESP_ERR_NO_MEM;
     }
+    claw_memory_text_buffer_init(&line, CLAW_MEMORY_RECORD_LINE_MAX);
 
-    file = fopen(s_memory.records_path, "r");
+    file = fopen(s_memory.records_path, "rb");
     if (!file) {
-        free(line);
         free(item);
+        claw_memory_text_buffer_free(&line);
         if (errno == ENOENT) {
             return ESP_OK;
         }
@@ -539,39 +689,75 @@ esp_err_t claw_memory_load_current_items(claw_memory_item_list_t *out_list)
         return ESP_FAIL;
     }
 
-    while (fgets(line, (int)line_size, file)) {
-        cJSON *json = NULL;
-        int idx;
+    while (!feof(file)) {
+        size_t got = fread(chunk, 1, sizeof(chunk), file);
+        size_t i;
 
-        line[strcspn(line, "\r\n")] = '\0';
-        if (!line[0]) {
-            continue;
+        if (got == 0) {
+            if (ferror(file)) {
+                err = ESP_FAIL;
+                goto out;
+            }
+            /* A zero return without EOF is not a clean end of file. */
+            if (!feof(file)) {
+                err = ESP_FAIL;
+                goto out;
+            }
+            break;
         }
 
-        json = cJSON_Parse(line);
-        if (!json) {
-            continue;
-        }
-        claw_memory_item_from_json(json, item);
-        cJSON_Delete(json);
-        if (!item->id[0]) {
-            continue;
-        }
+        for (i = 0; i < got; i++) {
+            char ch = chunk[i];
 
-        idx = claw_memory_find_item_index(&list, item->id);
-        if (idx >= 0) {
-            list.items[idx] = *item;
-        } else if (claw_memory_item_list_push(&list, item) != ESP_OK) {
-            fclose(file);
-            free(line);
-            free(item);
-            claw_memory_item_list_free(&list);
-            return ESP_ERR_NO_MEM;
+            if (ch == '\n') {
+                if (line.length > 0 && line.data[line.length - 1] == '\r') {
+                    line.data[--line.length] = '\0';
+                }
+                /* Blank records are malformed; a trailing newline at EOF is
+                 * consumed here and never becomes an empty record. */
+                if (line.length == 0) {
+                    err = ESP_ERR_INVALID_STATE;
+                    goto out;
+                }
+                err = claw_memory_load_record_line(&list, line.data, item);
+                if (err != ESP_OK) {
+                    goto out;
+                }
+                claw_memory_text_buffer_reset(&line);
+                continue;
+            }
+            if (ch == '\0') {
+                err = ESP_ERR_INVALID_STATE;
+                goto out;
+            }
+            err = claw_memory_text_buffer_append(&line, &ch, 1);
+            if (err != ESP_OK) {
+                goto out;
+            }
         }
     }
-    fclose(file);
-    free(line);
+
+    /* A final record without its newline is a torn/partial append. Compaction
+     * must fail closed rather than silently dropping or accepting it. */
+    if (line.length > 0) {
+        ESP_LOGE(TAG, "Partial memory record at end of %s", s_memory.records_path);
+        err = ESP_ERR_INVALID_STATE;
+        goto out;
+    }
+
+out:
+    if (file) {
+        if (fclose(file) != 0 && err == ESP_OK) {
+            err = ESP_FAIL;
+        }
+        file = NULL;
+    }
+    claw_memory_text_buffer_free(&line);
     free(item);
+    if (err != ESP_OK) {
+        claw_memory_item_list_free(&list);
+        return err;
+    }
     *out_list = list;
     return ESP_OK;
 }
@@ -633,9 +819,9 @@ void claw_memory_append_digest_line(const char *action,
     free(line);
 }
 
-static void claw_memory_keyword_index_add_term(cJSON *keyword_index,
-                                               const char *memory_id,
-                                               const char *term)
+static esp_err_t claw_memory_keyword_index_add_term(cJSON *keyword_index,
+                                                    const char *memory_id,
+                                                    const char *term)
 {
     cJSON *entry = NULL;
     cJSON *id_item = NULL;
@@ -643,22 +829,25 @@ static void claw_memory_keyword_index_add_term(cJSON *keyword_index,
     bool exists = false;
 
     if (!keyword_index || !memory_id || !memory_id[0] || !term || !term[0]) {
-        return;
+        return ESP_OK;
     }
 
     safe_copy(normalized, sizeof(normalized), term);
     trim_whitespace(normalized);
     if (!normalized[0]) {
-        return;
+        return ESP_OK;
     }
 
     entry = cJSON_GetObjectItem(keyword_index, normalized);
     if (!cJSON_IsArray(entry)) {
         entry = cJSON_CreateArray();
         if (!entry) {
-            return;
+            return ESP_ERR_NO_MEM;
         }
-        cJSON_AddItemToObject(keyword_index, normalized, entry);
+        if (!cJSON_AddItemToObject(keyword_index, normalized, entry)) {
+            cJSON_Delete(entry);
+            return ESP_ERR_NO_MEM;
+        }
     }
 
     cJSON_ArrayForEach(id_item, entry) {
@@ -669,39 +858,51 @@ static void claw_memory_keyword_index_add_term(cJSON *keyword_index,
         }
     }
     if (!exists) {
-        cJSON_AddItemToArray(entry, cJSON_CreateString(memory_id));
+        cJSON *value = cJSON_CreateString(memory_id);
+
+        if (!value || !cJSON_AddItemToArray(entry, value)) {
+            cJSON_Delete(value);
+            return ESP_ERR_NO_MEM;
+        }
     }
+    return ESP_OK;
 }
 
-static void claw_memory_keyword_index_add_csv(cJSON *keyword_index,
-                                              const char *memory_id,
-                                              const char *csv_text)
+static esp_err_t claw_memory_keyword_index_add_csv(cJSON *keyword_index,
+                                                   const char *memory_id,
+                                                   const char *csv_text)
 {
     char csv_copy[160];
     char *token = NULL;
     char *saveptr = NULL;
 
     if (!keyword_index || !memory_id || !memory_id[0] || !csv_text || !csv_text[0]) {
-        return;
+        return ESP_OK;
     }
 
     safe_copy(csv_copy, sizeof(csv_copy), csv_text);
     token = strtok_r(csv_copy, ",;/|", &saveptr);
     while (token) {
-        claw_memory_keyword_index_add_term(keyword_index, memory_id, token);
+        esp_err_t err = claw_memory_keyword_index_add_term(keyword_index, memory_id, token);
+
+        if (err != ESP_OK) {
+            return err;
+        }
         token = strtok_r(NULL, ",;/|", &saveptr);
     }
+    return ESP_OK;
 }
 
-void claw_memory_rebuild_keyword_index(cJSON *index_root,
-                                       const claw_memory_item_list_t *items)
+esp_err_t claw_memory_rebuild_keyword_index(cJSON *index_root,
+                                            const claw_memory_item_list_t *items)
 {
     cJSON *keyword_index = cJSON_CreateObject();
+    esp_err_t err;
     size_t i;
 
     if (!index_root || !keyword_index) {
         cJSON_Delete(keyword_index);
-        return;
+        return ESP_ERR_NO_MEM;
     }
 
     for (i = 0; items && i < items->count; i++) {
@@ -710,16 +911,17 @@ void claw_memory_rebuild_keyword_index(cJSON *index_root,
         if (item->deleted || !item->id[0]) {
             continue;
         }
-        claw_memory_keyword_index_add_csv(keyword_index, item->id, item->keywords);
-        if (!item->keywords[0]) {
-            claw_memory_keyword_index_add_csv(keyword_index, item->id, item->tags);
+        err = claw_memory_keyword_index_add_csv(keyword_index, item->id, item->keywords);
+        if (err == ESP_OK && !item->keywords[0]) {
+            err = claw_memory_keyword_index_add_csv(keyword_index, item->id, item->tags);
+        }
+        if (err != ESP_OK) {
+            cJSON_Delete(keyword_index);
+            return err;
         }
     }
-    /* Replace only takes ownership when the key exists; delete+add handles a
-     * root missing keyword_index without leaking the freshly built object
-     * (consistent with claw_memory_load_index). */
-    cJSON_DeleteItemFromObject(index_root, "keyword_index");
-    cJSON_AddItemToObject(index_root, "keyword_index", keyword_index);
+    err = claw_memory_index_replace_item(index_root, "keyword_index", keyword_index);
+    return err;
 }
 
 esp_err_t claw_memory_export_markdown_internal(char **out_markdown,
@@ -728,10 +930,9 @@ esp_err_t claw_memory_export_markdown_internal(char **out_markdown,
 {
     cJSON *summaries = NULL;
     cJSON *summary = NULL;
-    size_t buf_size;
-    size_t off = 0;
-    char *buf;
+    claw_memory_text_buffer_t buffer = {0};
     claw_memory_item_list_t sorted = {0};
+    esp_err_t err = ESP_OK;
     size_t i;
 
     if (!out_markdown) {
@@ -739,58 +940,63 @@ esp_err_t claw_memory_export_markdown_internal(char **out_markdown,
     }
     *out_markdown = NULL;
 
-    buf_size = 1024 + ((items ? items->count : 0) * 512);
-    buf = calloc(1, buf_size);
-    if (!buf) {
-        return ESP_ERR_NO_MEM;
+    claw_memory_text_buffer_init(&buffer, CLAW_MEMORY_MARKDOWN_TEXT_MAX);
+
+    err = claw_memory_text_buffer_append_cstr(&buffer, "# Long-term Memory\n\n");
+    if (err != ESP_OK) {
+        goto out;
     }
 
-    off += snprintf(buf + off, buf_size - off, "# Long-term Memory\n\n");
     summaries = index_root ? cJSON_GetObjectItem(index_root, "summaries") : NULL;
     if (cJSON_IsArray(summaries) && cJSON_GetArraySize(summaries) > 0) {
-        off += snprintf(buf + off,
-                        buf_size - off,
-                        "## Summary Labels\n\n");
+        err = claw_memory_text_buffer_append_cstr(&buffer, "## Summary Labels\n\n");
+        if (err != ESP_OK) {
+            goto out;
+        }
         cJSON_ArrayForEach(summary, summaries) {
+            cJSON *ref_count_item = cJSON_GetObjectItem(summary, "ref_count");
             const char *label = cJSON_GetStringValue(cJSON_GetObjectItem(summary, "label"));
-            int ref_count = cJSON_GetObjectItem(summary, "ref_count") ?
-                cJSON_GetObjectItem(summary, "ref_count")->valueint : 0;
+            int ref_count = cJSON_IsNumber(ref_count_item) ? ref_count_item->valueint : 0;
 
             if (!label) {
                 continue;
             }
-            off += snprintf(buf + off,
-                            buf_size - off,
-                            "- %s (refs=%d)\n",
-                            label,
-                            ref_count);
-            if (off >= buf_size) {
-                break;
+            err = claw_memory_text_buffer_appendf(&buffer,
+                                                  "- %s (refs=%d)\n",
+                                                  label,
+                                                  ref_count);
+            if (err != ESP_OK) {
+                goto out;
             }
         }
-        off += snprintf(buf + off, buf_size - off, "\n");
+        err = claw_memory_text_buffer_append_cstr(&buffer, "\n");
+        if (err != ESP_OK) {
+            goto out;
+        }
     }
 
     if (!items || items->count == 0) {
-        off += snprintf(buf + off,
-                        buf_size - off,
-                        "(empty - Claw will write memories here as it learns)\n");
-        *out_markdown = buf;
-        return ESP_OK;
+        err = claw_memory_text_buffer_append_cstr(
+            &buffer,
+            "(empty - Claw will write memories here as it learns)\n");
+        goto out;
     }
 
     sorted.capacity = items->count;
     sorted.count = items->count;
     sorted.items = calloc(items->count, sizeof(*sorted.items));
     if (!sorted.items) {
-        free(buf);
-        return ESP_ERR_NO_MEM;
+        err = ESP_ERR_NO_MEM;
+        goto out;
     }
     memcpy(sorted.items, items->items, items->count * sizeof(*sorted.items));
     qsort(sorted.items, sorted.count, sizeof(*sorted.items), claw_memory_sort_by_priority_desc);
 
-    off += snprintf(buf + off, buf_size - off, "## Active Memories\n\n");
-    for (i = 0; i < sorted.count && off + 64 < buf_size; i++) {
+    err = claw_memory_text_buffer_append_cstr(&buffer, "## Active Memories\n\n");
+    if (err != ESP_OK) {
+        goto out;
+    }
+    for (i = 0; i < sorted.count; i++) {
         cJSON *item_json;
         char *labels_json;
         char updated_at_text[24];
@@ -800,24 +1006,44 @@ esp_err_t claw_memory_export_markdown_internal(char **out_markdown,
             continue;
         }
         item_json = claw_memory_item_to_json(item, index_root);
-        labels_json = item_json ? cJSON_PrintUnformatted(cJSON_GetObjectItem(item_json, "summary_labels")) : NULL;
+        labels_json = item_json
+            ? cJSON_PrintUnformatted(cJSON_GetObjectItem(item_json, "summary_labels"))
+            : NULL;
+        if (!item_json || !labels_json) {
+            free(labels_json);
+            cJSON_Delete(item_json);
+            err = ESP_ERR_NO_MEM;
+            goto out;
+        }
         claw_memory_format_timestamp(item->updated_at, updated_at_text, sizeof(updated_at_text));
-        off += snprintf(buf + off,
-                        buf_size - off,
-                        "- `%s` %s\n"
-                        "  time=%s access=%u labels=%s\n",
-                        item->id,
-                        item->content,
-                        updated_at_text,
-                        item->access_count,
-                        labels_json ? labels_json : "[]");
+        err = claw_memory_text_buffer_appendf(&buffer,
+                                              "- `%s` %s\n"
+                                              "  time=%s access=%u labels=%s\n",
+                                              item->id,
+                                              item->content,
+                                              updated_at_text,
+                                              (unsigned)item->access_count,
+                                              labels_json);
         free(labels_json);
         cJSON_Delete(item_json);
+        if (err != ESP_OK) {
+            goto out;
+        }
     }
 
+out:
     claw_memory_item_list_free(&sorted);
-    *out_markdown = buf;
-    return ESP_OK;
+    if (err == ESP_OK) {
+        char *text = claw_memory_text_buffer_take(&buffer);
+
+        if (!text) {
+            err = buffer.error != ESP_OK ? buffer.error : ESP_FAIL;
+        } else {
+            *out_markdown = text;
+        }
+    }
+    claw_memory_text_buffer_free(&buffer);
+    return err;
 }
 
 static int claw_memory_capacity_score(const claw_memory_item_t *item)
@@ -869,18 +1095,19 @@ static size_t claw_memory_index_last_compact_digest_size(cJSON *index_root)
     return (size_t)item->valuedouble;
 }
 
-static void claw_memory_set_index_last_compact_digest_size(cJSON *index_root, size_t size)
+static esp_err_t claw_memory_set_index_last_compact_digest_size(cJSON *index_root, size_t size)
 {
     if (!index_root) {
-        return;
+        return ESP_ERR_INVALID_ARG;
     }
-    cJSON_DeleteItemFromObject(index_root, "last_compact_digest_size");
-    cJSON_AddNumberToObject(index_root, "last_compact_digest_size", (double)size);
+    return claw_memory_index_replace_number(index_root,
+                                            "last_compact_digest_size",
+                                            (double)size);
 }
 
-static void claw_memory_apply_digest_recall_deltas(claw_memory_item_list_t *items,
-                                                   cJSON *index_root,
-                                                   size_t digest_size)
+static esp_err_t claw_memory_apply_digest_recall_deltas(claw_memory_item_list_t *items,
+                                                        cJSON *index_root,
+                                                        size_t digest_size)
 {
     FILE *file = NULL;
     char line[256];
@@ -888,24 +1115,21 @@ static void claw_memory_apply_digest_recall_deltas(claw_memory_item_list_t *item
     size_t i;
 
     if (!items || !index_root) {
-        return;
+        return ESP_ERR_INVALID_ARG;
     }
 
     start_offset = claw_memory_index_last_compact_digest_size(index_root);
     if (start_offset >= digest_size) {
-        claw_memory_set_index_last_compact_digest_size(index_root, digest_size);
-        return;
+        return claw_memory_set_index_last_compact_digest_size(index_root, digest_size);
     }
 
     file = fopen(s_memory.digest_path, "r");
     if (!file) {
-        claw_memory_set_index_last_compact_digest_size(index_root, digest_size);
-        return;
+        return claw_memory_set_index_last_compact_digest_size(index_root, digest_size);
     }
     if (fseek(file, (long)start_offset, SEEK_SET) != 0) {
         fclose(file);
-        claw_memory_set_index_last_compact_digest_size(index_root, digest_size);
-        return;
+        return claw_memory_set_index_last_compact_digest_size(index_root, digest_size);
     }
 
     while (fgets(line, sizeof(line), file)) {
@@ -946,7 +1170,7 @@ static void claw_memory_apply_digest_recall_deltas(claw_memory_item_list_t *item
     }
 
     fclose(file);
-    claw_memory_set_index_last_compact_digest_size(index_root, digest_size);
+    return claw_memory_set_index_last_compact_digest_size(index_root, digest_size);
 }
 
 esp_err_t claw_memory_compact_internal(bool append_digest)
@@ -955,12 +1179,21 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
     claw_memory_item_list_t compacted = {0};
     cJSON *old_index = NULL;
     cJSON *new_index = NULL;
+    claw_memory_text_buffer_t records = {0};
+    claw_memory_item_t *scratch_item = NULL;
     char *records_text = NULL;
     char *markdown = NULL;
-    claw_memory_item_t *scratch_item = NULL;
     size_t digest_size = 0;
+    size_t serialized_count = 0;
     size_t i;
-    esp_err_t err;
+    esp_err_t err = ESP_FAIL;
+
+    /* Resolve an interrupted pair first: a retry after a publication failure
+     * must not be blocked forever by a retained transaction directory. */
+    err = claw_memory_recover_pair_publication();
+    if (err != ESP_OK) {
+        return err;
+    }
 
     scratch_item = calloc(1, sizeof(*scratch_item));
     if (!scratch_item) {
@@ -969,17 +1202,17 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
 
     err = claw_memory_load_current_items(&items);
     if (err != ESP_OK) {
-        free(scratch_item);
-        return err;
+        goto out;
     }
     err = claw_memory_load_index(&old_index);
     if (err != ESP_OK) {
-        free(scratch_item);
-        claw_memory_item_list_free(&items);
-        return err;
+        goto out;
     }
     digest_size = file_size_bytes(s_memory.digest_path);
-    claw_memory_apply_digest_recall_deltas(&items, old_index, digest_size);
+    err = claw_memory_apply_digest_recall_deltas(&items, old_index, digest_size);
+    if (err != ESP_OK) {
+        goto out;
+    }
 
     for (i = 0; i < items.count; i++) {
         const claw_memory_item_t *src_item = &items.items[i];
@@ -1028,23 +1261,19 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
                 (!dst->created_at || scratch_item->created_at < dst->created_at)) {
                 dst->created_at = scratch_item->created_at;
             }
-        } else if ((err = claw_memory_item_list_push(&compacted, scratch_item)) != ESP_OK) {
-            free(scratch_item);
-            cJSON_Delete(old_index);
-            claw_memory_item_list_free(&items);
-            claw_memory_item_list_free(&compacted);
-            return err;
+        } else {
+            err = claw_memory_item_list_push(&compacted, scratch_item);
+            if (err != ESP_OK) {
+                goto out;
+            }
         }
     }
 
     claw_memory_trim_to_capacity(&compacted);
     new_index = claw_memory_new_index_root();
     if (!new_index) {
-        free(scratch_item);
-        cJSON_Delete(old_index);
-        claw_memory_item_list_free(&items);
-        claw_memory_item_list_free(&compacted);
-        return ESP_ERR_NO_MEM;
+        err = ESP_ERR_NO_MEM;
+        goto out;
     }
 
     for (i = 0; i < compacted.count; i++) {
@@ -1061,71 +1290,125 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
 
             if (old_index) {
                 cJSON *old_summary = claw_memory_find_summary_by_label(old_index, labels[j]);
-                if (old_summary) {
-                    old_id = cJSON_GetObjectItem(old_summary, "summary_id")->valueint;
+                cJSON *old_id_item = old_summary
+                    ? cJSON_GetObjectItem(old_summary, "summary_id")
+                    : NULL;
+
+                if (cJSON_IsNumber(old_id_item) && old_id_item->valueint > 0) {
+                    old_id = old_id_item->valueint;
                 }
             }
-            if (claw_memory_ensure_summary_label(new_index, labels[j], old_id, &new_id) != ESP_OK) {
-                continue;
+            err = claw_memory_ensure_summary_label(new_index, labels[j], old_id, &new_id);
+            if (err != ESP_OK) {
+                goto out;
             }
             item->summary_ids[item->summary_id_count++] = (uint16_t)new_id;
         }
-        claw_memory_adjust_summary_stats(new_index, item, 1);
-    }
-    claw_memory_rebuild_keyword_index(new_index, &compacted);
-    claw_memory_set_index_last_compact_digest_size(new_index, digest_size);
-
-    {
-        size_t est_size = (compacted.count * 512) + 16;
-        size_t off = 0;
-
-        records_text = calloc(1, est_size);
-        if (!records_text) {
-            free(scratch_item);
-            cJSON_Delete(old_index);
-            cJSON_Delete(new_index);
-            claw_memory_item_list_free(&items);
-            claw_memory_item_list_free(&compacted);
-            return ESP_ERR_NO_MEM;
-        }
-        for (i = 0; i < compacted.count; i++) {
-            cJSON *json = claw_memory_item_to_json(&compacted.items[i], NULL);
-            char *text = json ? cJSON_PrintUnformatted(json) : NULL;
-
-            cJSON_Delete(json);
-            if (!text) {
-                continue;
-            }
-            off += snprintf(records_text + off, est_size - off, "%s\n", text);
-            free(text);
-            if (off >= est_size) {
-                break;
-            }
+        err = claw_memory_adjust_summary_stats(new_index, item, 1);
+        if (err != ESP_OK) {
+            goto out;
         }
     }
+    err = claw_memory_rebuild_keyword_index(new_index, &compacted);
+    if (err != ESP_OK) {
+        goto out;
+    }
+    err = claw_memory_set_index_last_compact_digest_size(new_index, digest_size);
+    if (err != ESP_OK) {
+        goto out;
+    }
 
-    /* Publish the derived pair before rewriting the append log: the raw
-     * records (deduplicated only by this rebuild) are not replaced when the
-     * index/MEMORY.md publication fails. */
+    /* Serialize each retained item exactly once. Any cJSON/print/append failure
+     * aborts before a live file is touched. */
+    claw_memory_text_buffer_init(&records, CLAW_MEMORY_RECORDS_TEXT_MAX);
+    for (i = 0; i < compacted.count; i++) {
+        cJSON *json = claw_memory_item_to_json(&compacted.items[i], NULL);
+        char *text;
+
+        if (!json) {
+            err = ESP_ERR_NO_MEM;
+            goto out;
+        }
+        text = cJSON_PrintUnformatted(json);
+        cJSON_Delete(json);
+        if (!text) {
+            err = ESP_ERR_NO_MEM;
+            goto out;
+        }
+        err = claw_memory_text_buffer_append_cstr(&records, text);
+        free(text);
+        if (err != ESP_OK) {
+            goto out;
+        }
+        err = claw_memory_text_buffer_append_cstr(&records, "\n");
+        if (err != ESP_OK) {
+            goto out;
+        }
+        serialized_count++;
+    }
+    if (serialized_count != compacted.count ||
+        (compacted.count > 0 && records.length == 0)) {
+        ESP_LOGE(TAG,
+                 "Compaction serialized %u of %u records",
+                 (unsigned)serialized_count,
+                 (unsigned)compacted.count);
+        err = ESP_ERR_INVALID_STATE;
+        goto out;
+    }
+    records_text = claw_memory_text_buffer_take(&records);
+    if (!records_text) {
+        err = records.error != ESP_OK ? records.error : ESP_FAIL;
+        goto out;
+    }
+
     err = claw_memory_export_markdown_internal(&markdown, &compacted, new_index);
-    if (err == ESP_OK) {
-        err = claw_memory_publish_index_markdown(new_index, markdown);
+    if (err != ESP_OK) {
+        goto out;
     }
-    free(markdown);
-    if (err == ESP_OK) {
-        err = write_file_text(s_memory.records_path, records_text ? records_text : "");
+    if (!markdown || !markdown[0]) {
+        err = ESP_ERR_INVALID_STATE;
+        goto out;
     }
-    if (err == ESP_OK && append_digest) {
+
+    /* Publication order is explicit: the derived pair (index + MEMORY.md) is
+     * replaced first, then the append log. All documents are fully built above,
+     * so any build/validation error leaves every live file untouched. If the
+     * final log rewrite fails the prior (superset) append log is retained and
+     * write_changes_since_compact is not cleared, so the next compaction
+     * converges. */
+    err = claw_memory_publish_index_markdown(new_index, markdown);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Memory pair publication failed: %s", esp_err_to_name(err));
+        goto out;
+    }
+    err = write_file_text(s_memory.records_path, records_text);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG,
+                 "Index/MEMORY.md published but records rewrite failed (%s); "
+                 "prior records retained",
+                 esp_err_to_name(err));
+        goto out;
+    }
+    if (file_size_bytes(s_memory.records_path) != strlen(records_text)) {
+        ESP_LOGE(TAG, "Records size verification failed: %s", s_memory.records_path);
+        err = ESP_FAIL;
+        goto out;
+    }
+
+    if (append_digest) {
         claw_memory_append_digest_line("compact", NULL, "rebuild=index+markdown");
     }
+    s_memory.write_changes_since_compact = 0;
 
+out:
     free(records_text);
+    free(markdown);
     free(scratch_item);
     cJSON_Delete(old_index);
     cJSON_Delete(new_index);
     claw_memory_item_list_free(&items);
     claw_memory_item_list_free(&compacted);
-    s_memory.write_changes_since_compact = 0;
+    claw_memory_text_buffer_free(&records);
     return err;
 }
 

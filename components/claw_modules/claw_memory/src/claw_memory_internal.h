@@ -26,6 +26,16 @@
 #define CLAW_MEMORY_MAX_ACTIVE_ITEMS             128
 #define CLAW_MEMORY_COMPACT_CHANGE_THRESHOLD     5
 #define CLAW_MEMORY_COMPACT_SIZE_THRESHOLD       (32 * 1024)
+/* One JSONL record can contain five bounded item fields, a timestamp and up to
+ * three summary ids. Worst-case JSON escaping of the bounded fields stays
+ * below 4 KiB; the reader accepts a full line with headroom but rejects a
+ * longer line instead of truncating it. */
+#define CLAW_MEMORY_RECORD_LINE_MAX              8192
+/* Derived documents are built before publication. Their caps are explicit
+ * upper bounds for every record the writer can emit (128 items with 6x JSON
+ * escaping and fixed keys), not sizing heuristics. */
+#define CLAW_MEMORY_RECORDS_TEXT_MAX             ((CLAW_MEMORY_MAX_ACTIVE_ITEMS * 4096) + 4096)
+#define CLAW_MEMORY_MARKDOWN_TEXT_MAX            ((CLAW_MEMORY_MAX_ACTIVE_ITEMS * 2048) + 16384)
 #define CLAW_MEMORY_SESSION_SIZE_LIMIT           (150 * 1024)
 #define CLAW_MEMORY_RECALL_DEFAULT_LIMIT         8
 #define CLAW_MEMORY_RECORDS_FILE                 "memory_records.jsonl"
@@ -77,6 +87,18 @@ typedef struct {
     size_t count;
     size_t capacity;
 } claw_memory_item_list_t;
+
+/* Bounded append-only builder for derived memory text. The first allocation or
+ * append failure is sticky: later operations return the same error and no
+ * partially built buffer can be taken. `limit` counts content bytes, excluding
+ * the trailing NUL. */
+typedef struct {
+    char *data;
+    size_t length;
+    size_t capacity;
+    size_t limit;
+    esp_err_t error;
+} claw_memory_text_buffer_t;
 
 typedef enum {
     CLAW_MEMORY_MESSAGE_INTENT_NONE = 0,
@@ -172,9 +194,9 @@ esp_err_t claw_memory_ensure_summary_label(cJSON *index_root,
                                            const char *label,
                                            int preferred_id,
                                            int *out_summary_id);
-void claw_memory_adjust_summary_stats(cJSON *index_root,
-                                      const claw_memory_item_t *item,
-                                      int ref_delta);
+esp_err_t claw_memory_adjust_summary_stats(cJSON *index_root,
+                                           const claw_memory_item_t *item,
+                                           int ref_delta);
 void claw_memory_remove_unused_summaries(cJSON *index_root);
 void claw_memory_item_list_free(claw_memory_item_list_t *list);
 esp_err_t claw_memory_item_list_push(claw_memory_item_list_t *list,
@@ -182,16 +204,45 @@ esp_err_t claw_memory_item_list_push(claw_memory_item_list_t *list,
 int claw_memory_find_item_index(const claw_memory_item_list_t *list, const char *memory_id);
 cJSON *claw_memory_item_to_json(const claw_memory_item_t *item, cJSON *index_root);
 esp_err_t claw_memory_append_record(const claw_memory_item_t *item);
+/* Read the append log with a bounded dynamic line reader.
+ *
+ * Returns ESP_OK at a clean EOF (including a missing file), ESP_ERR_NOT_FOUND
+ * only through other APIs, ESP_ERR_NO_MEM on allocation failure,
+ * ESP_ERR_INVALID_SIZE for a line above CLAW_MEMORY_RECORD_LINE_MAX,
+ * ESP_ERR_INVALID_STATE for a malformed JSON record, an empty id or a final
+ * partial line without '\n', and ESP_FAIL for open/read/close I/O errors.
+ * On any error *out_list is left empty; records are never partially exposed. */
 esp_err_t claw_memory_load_current_items(claw_memory_item_list_t *out_list);
 int claw_memory_sort_by_priority_desc(const void *a, const void *b);
 void claw_memory_append_digest_line(const char *action,
                                     const claw_memory_item_t *item,
                                     const char *extra);
-void claw_memory_rebuild_keyword_index(cJSON *index_root,
-                                       const claw_memory_item_list_t *items);
+esp_err_t claw_memory_rebuild_keyword_index(cJSON *index_root,
+                                            const claw_memory_item_list_t *items);
 esp_err_t claw_memory_export_markdown_internal(char **out_markdown,
                                                const claw_memory_item_list_t *items,
                                                cJSON *index_root);
+/* Build every derived document first, then publish the index/MEMORY.md pair
+ * and finally the append log. Errors before the first publication leave all
+ * three live files untouched; a failure of the final log rewrite keeps the
+ * prior (superset) log. write_changes_since_compact is cleared only after the
+ * complete publication succeeds. */
 esp_err_t claw_memory_compact_internal(bool append_digest);
 esp_err_t claw_memory_maybe_compact(void);
+
+void claw_memory_text_buffer_init(claw_memory_text_buffer_t *buffer, size_t limit);
+void claw_memory_text_buffer_reset(claw_memory_text_buffer_t *buffer);
+void claw_memory_text_buffer_free(claw_memory_text_buffer_t *buffer);
+esp_err_t claw_memory_text_buffer_append(claw_memory_text_buffer_t *buffer,
+                                         const char *text,
+                                         size_t length);
+esp_err_t claw_memory_text_buffer_append_cstr(claw_memory_text_buffer_t *buffer,
+                                              const char *text);
+esp_err_t claw_memory_text_buffer_appendf(claw_memory_text_buffer_t *buffer,
+                                          const char *format,
+                                          ...);
+/* Transfer ownership of the NUL-terminated contents. Returns NULL (and leaves
+ * the sticky error set) when the builder previously failed. */
+char *claw_memory_text_buffer_take(claw_memory_text_buffer_t *buffer);
+
 esp_err_t claw_memory_profile_init_defaults(void);
