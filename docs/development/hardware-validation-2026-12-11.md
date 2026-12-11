@@ -2,7 +2,8 @@
 
 Board: ESP32-S3 N16R8, `/dev/cu.usbmodem5D010888401`, WiFi `192.168.8.207`.
 Firmware: final `v0.1.0-435-g5a00c8e5`, clean git commit, IDF 5.5.3, app
-2,612,256 B (earlier clean `v0.1.0-425-g398d3625` used for the first smoke).
+2,614,400 B, SHA-256 `29c885e60e22f93fd5d0ec6ed08674ddddb4a6a07577acfe03c4ce83dc352bbd`
+(earlier clean `v0.1.0-425-g398d3625` used for the first smoke).
 Both `ota_0` and `ota_1` were written with this image; otadata reports the active
 entry valid.
 
