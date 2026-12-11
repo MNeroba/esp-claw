@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "cap_lua.h"
+#include "claw_utils_file.h"
 #include "esp_heap_caps.h"
 #include "esp_jpeg_dec.h"
 #include "esp_log.h"
@@ -935,7 +936,6 @@ static int lua_module_image_save_file(lua_State *L)
     const char *path = luaL_checkstring(L, 1);
     lua_image_file_format_t format = lua_image_guess_file_format(path);
     lua_image_view_t view = {0};
-    FILE *file = NULL;
     esp_err_t err;
 
     if (format != LUA_IMAGE_FILE_FORMAT_JPEG) {
@@ -947,23 +947,11 @@ static int lua_module_image_save_file(lua_State *L)
         return luaL_error(L, "image.save_file failed to encode JPEG: %s", esp_err_to_name(err));
     }
 
-    file = fopen(path, "wb");
-    if (file == NULL) {
-        lua_image_release_view(&view);
-        return luaL_error(L, "image.save_file failed to open %s: errno=%d", path, errno);
-    }
-    if (fwrite(view.data, 1, view.bytes, file) != view.bytes) {
-        fclose(file);
-        lua_image_release_view(&view);
-        return luaL_error(L, "image.save_file write failed for %s", path);
-    }
-    if (fclose(file) != 0) {
-        ESP_LOGE(TAG, "close JPEG output file failed: %s errno=%d", path, errno);
-        lua_image_release_view(&view);
-        return luaL_error(L, "image.save_file close failed for %s", path);
-    }
-
+    err = claw_utils_file_write_atomic(path, view.data, view.bytes);
     lua_image_release_view(&view);
+    if (err != ESP_OK) {
+        return luaL_error(L, "image.save_file write failed for %s: %s", path, esp_err_to_name(err));
+    }
     return 0;
 }
 

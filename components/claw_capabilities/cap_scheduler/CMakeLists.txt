@@ -27,6 +27,7 @@ idf_component_register(
         claw_core
         claw_event_router
         claw_manager
+        claw_utils
         console
         nvs_flash
     PRIV_REQUIRES

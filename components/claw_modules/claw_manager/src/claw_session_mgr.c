@@ -16,34 +16,12 @@
 #include <sys/stat.h>
 
 #include "cJSON.h"
+#include "claw_utils_file.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
 static const char *TAG = "claw_session_mgr";
-
-/* FATFS cannot overwrite a destination: retain a recoverable backup. */
-esp_err_t claw_session_file_replace(const char *temporary, const char *path)
-{
-    char *backup = malloc(strlen(path) + 5);
-    if (!backup) return ESP_ERR_NO_MEM;
-    sprintf(backup, "%s.bak", path);
-    bool moved = false;
-    esp_err_t err = ESP_FAIL;
-    if (remove(backup) != 0 && errno != ENOENT) goto done;
-    if (rename(path, backup) == 0) moved = true;
-    else if (errno != ENOENT) goto done;
-    if (rename(temporary, path) == 0) {
-        err = ESP_OK;
-        if (moved && remove(backup) != 0) ESP_LOGW(TAG, "Backup cleanup failed: %d", errno);
-    } else if (moved && rename(backup, path) != 0) {
-        ESP_LOGE(TAG, "Session file rollback failed: %d", errno);
-    }
-done:
-    if (err != ESP_OK) ESP_LOGE(TAG, "Session file replacement failed: %d", errno);
-    free(backup);
-    return err;
-}
 
 static esp_err_t recover_session_files(const char *directory)
 {
@@ -293,7 +271,6 @@ static esp_err_t claw_session_mgr_write_mapping_locked(const claw_session_mgr_al
     cJSON *root = NULL;
     cJSON *sessions = NULL;
     char *json = NULL;
-    FILE *file = NULL;
     esp_err_t err;
 
     err = claw_session_mgr_validate_alias_map(map);
@@ -336,17 +313,9 @@ static esp_err_t claw_session_mgr_write_mapping_locked(const claw_session_mgr_al
     if (!json) {
         return ESP_ERR_NO_MEM;
     }
-    char *temporary = malloc(strlen(path) + 5);
-    if (!temporary) { free(json); return ESP_ERR_NO_MEM; }
-    sprintf(temporary, "%s.tmp", path);
-    file = fopen(temporary, "wb");
-    if (!file) { free(temporary); free(json); return ESP_FAIL; }
-    bool ok = fputs(json, file) >= 0;
-    if (fclose(file) != 0) ok = false;
-    if (ok && claw_session_file_replace(temporary, path) != ESP_OK) ok = false;
-    free(temporary);
+    err = claw_utils_file_write_atomic(path, json, strlen(json));
     free(json);
-    return ok ? ESP_OK : ESP_FAIL;
+    return err;
 }
 
 static esp_err_t claw_session_mgr_load_mapping_locked(const char *chat_key,
@@ -755,7 +724,6 @@ static esp_err_t claw_session_mgr_write_subagent_map_locked(const claw_session_m
     cJSON *root = NULL;
     cJSON *children = NULL;
     char *json = NULL;
-    FILE *file = NULL;
     esp_err_t err;
 
     if (!map || !map->parent_session_id[0] ||
@@ -803,19 +771,9 @@ static esp_err_t claw_session_mgr_write_subagent_map_locked(const claw_session_m
         return ESP_ERR_NO_MEM;
     }
 
-    file = fopen(path, "wb");
-    if (!file) {
-        free(json);
-        return ESP_FAIL;
-    }
-    if (fputs(json, file) < 0) {
-        fclose(file);
-        free(json);
-        return ESP_FAIL;
-    }
-    fclose(file);
+    err = claw_utils_file_write_atomic(path, json, strlen(json));
     free(json);
-    return ESP_OK;
+    return err;
 }
 
 static esp_err_t claw_session_mgr_load_subagent_map_locked(const char *parent_session_id,
@@ -1540,38 +1498,14 @@ static cJSON *claw_session_mgr_load_titles_locked(const char *path)
 static esp_err_t claw_session_mgr_write_titles_locked(const char *path, cJSON *root)
 {
     char *json = cJSON_PrintUnformatted(root);
-    char temporary[CLAW_SESSION_MGR_PATH_SIZE + 5];
-    FILE *file;
-    bool ok;
+    esp_err_t err;
 
     if (!json) {
         return ESP_ERR_NO_MEM;
     }
-    int written = snprintf(temporary, sizeof(temporary), "%s.tmp", path);
-
-    if (written < 0 || (size_t)written >= sizeof(temporary)) {
-        free(json);
-        return ESP_ERR_INVALID_SIZE;
-    }
-    file = fopen(temporary, "wb");
-    if (!file) {
-        free(json);
-        return ESP_FAIL;
-    }
-    ok = fputs(json, file) >= 0;
-    if (fclose(file) != 0) {
-        ok = false;
-    }
+    err = claw_utils_file_write_atomic(path, json, strlen(json));
     free(json);
-    if (!ok) {
-        remove(temporary);
-        return ESP_FAIL;
-    }
-    if (claw_session_file_replace(temporary, path) != ESP_OK) {
-        remove(temporary);
-        return ESP_FAIL;
-    }
-    return ESP_OK;
+    return err;
 }
 
 esp_err_t claw_session_mgr_set_chat_session_title(uint32_t agent_id,

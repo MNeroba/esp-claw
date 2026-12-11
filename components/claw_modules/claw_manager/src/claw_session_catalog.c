@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "claw_utils_file.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
@@ -37,20 +38,12 @@ static const char *str(const cJSON *item, const char *key)
 static esp_err_t save_locked(void)
 {
     s_catalog.dirty = true;
-    char *tmp = malloc(CLAW_SESSION_MGR_PATH_SIZE + 8);
     char *text = cJSON_PrintUnformatted(s_catalog.items);
-    if (!tmp || !text) { free(tmp); free(text); return ESP_ERR_NO_MEM; }
-    snprintf(tmp, CLAW_SESSION_MGR_PATH_SIZE + 8, "%s.tmp", s_catalog.path);
-    FILE *f = fopen(tmp, "wb");
-    esp_err_t err = ESP_FAIL;
-    if (f) {
-        bool ok = fwrite(text, 1, strlen(text), f) == strlen(text);
-        if (fclose(f) != 0) ok = false;
-        if (ok) err = claw_session_file_replace(tmp, s_catalog.path);
-    }
-    if (err != ESP_OK) ESP_LOGE("session_catalog", "Cannot save catalog");
+    if (!text) { return ESP_ERR_NO_MEM; }
+    esp_err_t err = claw_utils_file_write_atomic(s_catalog.path, text, strlen(text));
+    if (err != ESP_OK) ESP_LOGE("session_catalog", "Cannot save catalog: %s", esp_err_to_name(err));
     if (err == ESP_OK) { s_catalog.dirty = false; if (s_catalog.changed) s_catalog.changed(s_catalog.changed_ctx); }
-    free(tmp); free(text);
+    free(text);
     return err;
 }
 

@@ -16,6 +16,8 @@
 #include <sys/time.h>
 #include <sys/types.h>
 
+#include "claw_utils_file.h"
+
 void safe_copy(char *dst, size_t dst_size, const char *src)
 {
     size_t len;
@@ -695,25 +697,13 @@ esp_err_t read_file_dup(const char *path, char **out_buf)
 
 esp_err_t write_file_text(const char *path, const char *text)
 {
-    FILE *file = NULL;
-
     if (!path || !text) {
         return ESP_ERR_INVALID_ARG;
     }
     if (ensure_parent_dir(path) != ESP_OK) {
         return ESP_FAIL;
     }
-
-    file = fopen(path, "wb");
-    if (!file) {
-        return ESP_FAIL;
-    }
-    if (fputs(text, file) < 0) {
-        fclose(file);
-        return ESP_FAIL;
-    }
-    fclose(file);
-    return ESP_OK;
+    return claw_utils_file_write_atomic(path, text, strlen(text));
 }
 
 esp_err_t append_file_text(const char *path, const char *text)

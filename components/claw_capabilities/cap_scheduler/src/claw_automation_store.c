@@ -6,9 +6,10 @@
  * Automation persistence: definitions, instructions, baseline state,
  * execution history and drafts under DATA/automations.
  *
- * Definitions are written atomically (tmp + fsync + rename). Instructions are
- * kept in a separate file so scheduler entries stay small. History is pruned
- * to 20 entries per automation and 512 KiB in total.
+ * Definitions and instructions use the shared staged publication helper
+ * (journaled same-directory replacement). Instructions are kept in a separate
+ * file so scheduler entries stay small. History is pruned to 20 entries per
+ * automation and 512 KiB in total.
  */
 #include "claw_automation_internal.h"
 
@@ -25,6 +26,7 @@
 
 #include "esp_log.h"
 #include "claw_paths.h"
+#include "claw_utils_file.h"
 #include "esp_timer.h"
 
 static const char *TAG = "claw_automation_store";
@@ -71,56 +73,19 @@ static esp_err_t ensure_dir(const char *path)
 
 static esp_err_t write_atomic(const char *path, const char *data, size_t len)
 {
-    char tmp[CLAW_AUTOMATION_PATH_MAX + 8];
-    char bak[CLAW_AUTOMATION_PATH_MAX + 8];
-    FILE *file;
-    bool ok;
-
     if (!path || !data) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (snprintf(tmp, sizeof(tmp), "%s.new", path) >= (int)sizeof(tmp) ||
-            snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak)) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-    file = fopen(tmp, "wb");
-    if (!file) {
-        ESP_LOGE(TAG, "open %s failed: errno=%d", tmp, errno);
-        return ESP_FAIL;
-    }
-    ok = fwrite(data, 1, len, file) == len;
-    if (ok && fflush(file) != 0) {
-        ok = false;
-    }
-    if (ok && fsync(fileno(file)) != 0) {
-        ok = false;
-    }
-    if (fclose(file) != 0) {
-        ok = false;
-    }
-    if (!ok) {
-        remove(tmp);
-        return ESP_FAIL;
-    }
+    esp_err_t err = claw_utils_file_write_atomic(path, data, len);
 
-    /* Journaled replace: the previous file stays as .bak until the new file is
-     * in place. A crash leaves either the old content (.bak) or the complete
-     * new content, never a truncated file. */
-    (void)remove(bak);
-    if (rename(path, bak) != 0 && errno != ENOENT) {
-        remove(tmp);
-        return ESP_FAIL;
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "write %s failed: %s", path, esp_err_to_name(err));
     }
-    if (rename(tmp, path) != 0) {
-        (void)rename(bak, path);
-        remove(tmp);
-        return ESP_FAIL;
-    }
-    (void)remove(bak);
-    return ESP_OK;
+    return err;
 }
 
-/* Restore unfinished journaled writes in one directory. */
+/* Restore unfinished writes left by the former direct .new/.bak writer. New
+ * publications use the shared claw-txn journal and are not handled here. */
 static void recover_atomic_dir(const char *dir)
 {
     DIR *handle = opendir(dir);

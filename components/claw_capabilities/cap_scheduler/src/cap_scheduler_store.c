@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "cap_scheduler_internal.h"
+#include "claw_utils_file.h"
 #include "esp_log.h"
 #include "nvs.h"
 
@@ -348,7 +349,7 @@ static esp_err_t cap_scheduler_ensure_parent_dir(const char *path)
 
 static esp_err_t cap_scheduler_write_file(const char *path, const char *content)
 {
-    FILE *file = NULL;
+    esp_err_t err;
 
     if (!path || !content) {
         return ESP_ERR_INVALID_ARG;
@@ -358,18 +359,11 @@ static esp_err_t cap_scheduler_write_file(const char *path, const char *content)
         return ESP_FAIL;
     }
 
-    file = fopen(path, "wb");
-    if (!file) {
-        cap_scheduler_log_errno_failure("fopen(write)", path);
-        return ESP_FAIL;
+    err = claw_utils_file_write_atomic(path, content, strlen(content));
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "write failed path=%s err=%s", path, esp_err_to_name(err));
     }
-    if (fwrite(content, 1, strlen(content), file) != strlen(content)) {
-        cap_scheduler_log_errno_failure("fwrite", path);
-        fclose(file);
-        return ESP_FAIL;
-    }
-    fclose(file);
-    return ESP_OK;
+    return err;
 }
 
 esp_err_t cap_scheduler_build_aux_path(const char *path, const char *suffix, char *out_path, size_t out_path_size)
