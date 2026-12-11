@@ -293,7 +293,7 @@ static bool file_contains(const char *path, const char *needle)
     if (!data) {
         return false;
     }
-    found = memmem(data, size, needle, strlen(needle)) != NULL;
+    found = count_occurrences(data, size, needle) > 0;
     free(data);
     return found;
 }
