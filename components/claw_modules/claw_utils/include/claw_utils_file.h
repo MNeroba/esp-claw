@@ -53,13 +53,27 @@ esp_err_t claw_utils_file_write_atomic(const char *path, const void *data, size_
  * distinct regular-file names in the same directory. The helper creates an
  * exclusive "<first>.claw-pair" directory with a fixed-format journal, stages
  * both replacements, then renames the first and second target in a journaled,
- * recoverable order. A fault between the renames leaves enough evidence for
+ * recoverable order. The current journal (v2) records both prior sizes, the
+ * CRC of each prior file, the staged sizes and the staged CRCs; recovery
+ * verifies a prior backup's size and CRC before restoring or deleting it, so
+ * a same-size stale/corrupt backup can never be accepted as prior bytes.
+ * Journals written by the previous v1 helper are still decoded, but v1 has no
+ * prior CRC: recovery resolves only states that need no prior-content proof
+ * and never restores or deletes a v1 backup. A v1 transaction that needs the
+ * prior bytes stays retained for an operator.
+ *
+ * A fault between the renames leaves enough evidence for
  * claw_utils_file_pair_txn_recover() to restore the prior pair or keep a
  * fully verified new pair; it never publishes the staged second file from
  * recovery. Existing transaction directories are never adopted. The caller
  * must coordinate writers and enforce path authorization. This is not a FATFS
- * power-loss atomicity guarantee, and a live reader can still observe the two
- * renames in sequence. */
+ * power-loss atomicity guarantee. Recovery must run while writers are
+ * quiesced (boot/startup): a live reader and a writer are not serialized by
+ * the transaction directory, so a reader can observe the two renames in
+ * sequence and must not treat one member as proof that the other belongs to
+ * the same generation. Interrupted cleanup is resolved by recovery: verified
+ * leftovers are removed, while unverifiable leftovers keep the names blocked
+ * until an operator resolves them. */
 typedef struct claw_utils_file_pair_txn *claw_utils_file_pair_txn_t;
 
 /* Owned transaction-directory suffix. The helper creates exactly

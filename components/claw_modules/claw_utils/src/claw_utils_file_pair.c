@@ -44,6 +44,7 @@ struct claw_utils_file_pair_txn {
     const char *second_name;
     uint64_t bytes[2];
     uint64_t old_size[2];
+    uint32_t old_crc[2];
     uint32_t crc[2];
     uint8_t phase;
     uint8_t flags;
@@ -111,18 +112,18 @@ static bool pair_unlink_checked(const char *path)
     return false;
 }
 
-/* Verify size and content.  The CRC catches a same-size torn/corrupt rename
- * before the pair is reported as published, and later tells recovery whether
- * a same-size target holds the staged replacement. */
-static bool pair_content_matches(const char *path, uintmax_t bytes, uint32_t crc)
+/* Hash exactly the bytes currently stored at path.  A size mismatch, read
+ * error or trailing byte is a failure, never a partial CRC.  The fixed buffer
+ * keeps the commit/recovery stack cost independent of the file size. */
+static bool pair_file_crc(const char *path, uintmax_t bytes, uint32_t *out_crc)
 {
     struct stat st;
-    if (pair_file_info(path, &st) != 1 || (uintmax_t)st.st_size != bytes) {
+    if (!out_crc || pair_file_info(path, &st) != 1 || (uintmax_t)st.st_size != bytes) {
         return false;
     }
     FILE *file = fopen(path, "rb");
     if (!file) return false;
-    uint8_t buffer[256];
+    uint8_t buffer[CLAW_UTILS_PAIR_CRC_CHUNK_SIZE];
     uint32_t running = 0xFFFFFFFFu;
     uintmax_t remaining = bytes;
     bool ok = true;
@@ -139,7 +140,26 @@ static bool pair_content_matches(const char *path, uintmax_t bytes, uint32_t crc
     if (ok && fgetc(file) != EOF) ok = false;
     if (ferror(file)) ok = false;
     if (fclose(file) != 0) ok = false;
-    return ok && (uint32_t)~running == crc;
+    if (ok) *out_crc = (uint32_t)~running;
+    return ok;
+}
+
+/* Verify size and content.  The CRC catches a same-size torn/corrupt rename
+ * before the pair is reported as published, and later tells recovery whether
+ * a same-size target holds the staged replacement or the prior bytes. */
+static bool pair_content_matches(const char *path, uintmax_t bytes, uint32_t crc)
+{
+    uint32_t actual = 0;
+    return pair_file_crc(path, bytes, &actual) && actual == crc;
+}
+
+/* A backup proves the recorded prior bytes only when both the size and the
+ * prior CRC match.  A prior name that did not exist must have no backup. */
+static bool pair_backup_matches(const claw_utils_file_pair_txn_t pair, unsigned index)
+{
+    if (!pair->existed[index]) return pair_name_absent(pair->backup[index]);
+    return pair_content_matches(pair->backup[index], pair->old_size[index],
+                                pair->old_crc[index]);
 }
 
 static esp_err_t pair_journal_write(claw_utils_file_pair_txn_t pair, bool create, uint8_t phase)
@@ -150,8 +170,8 @@ static esp_err_t pair_journal_write(claw_utils_file_pair_txn_t pair, bool create
     if (!claw_utils_file_pair_journal_encode(
             phase, pair->flags,
             pair->first_name, pair->second_name,
-            pair->old_size[0], pair->bytes[0], pair->crc[0],
-            pair->old_size[1], pair->bytes[1], pair->crc[1],
+            pair->old_size[0], pair->old_crc[0], pair->bytes[0], pair->crc[0],
+            pair->old_size[1], pair->old_crc[1], pair->bytes[1], pair->crc[1],
             pair->journal_record, sizeof(pair->journal_record))) {
         return ESP_ERR_INVALID_SIZE;
     }
@@ -206,18 +226,18 @@ static void pair_discard_unpublished(claw_utils_file_pair_txn_t pair)
 }
 
 /* Restore one target to its pre-publication state.  The caller has already
- * verified the journal; only owned backup/new artifacts are moved or removed. */
+ * verified the journal; the target is changed only when it is provably the
+ * staged replacement and the prior bytes are provably present in a backup. */
 static bool pair_restore_target(claw_utils_file_pair_txn_t pair, unsigned index)
 {
     const char *target = index == 0 ? pair->first_path : pair->second_path;
     struct stat st;
     int target_state = pair_file_info(target, &st);
     if (target_state < 0) return false;
-    const bool backup_present = pair_size_matches(pair->backup[index], pair->old_size[index]);
 
     if (target_state == 0) {
         if (!pair->existed[index]) return true;
-        if (!backup_present) return false;
+        if (!pair_backup_matches(pair, index)) return false;
         if (rename(pair->backup[index], target) != 0 ||
             !pair_size_matches(target, pair->old_size[index])) {
             return false;
@@ -226,27 +246,51 @@ static bool pair_restore_target(claw_utils_file_pair_txn_t pair, unsigned index)
         return true;
     }
 
-    /* Same-size old and new content is distinguished by the staged CRC. */
-    if ((uintmax_t)st.st_size == pair->old_size[index] &&
-        !pair_content_matches(target, pair->bytes[index], pair->crc[index])) {
+    /* Equal old/new sizes are distinguished by the recorded old_crc and
+     * new_crc.  "Not the new content" is not enough: a same-size stale or
+     * corrupt file must not be mistaken for the prior bytes. */
+    if (pair->existed[index] &&
+        pair_content_matches(target, pair->old_size[index], pair->old_crc[index])) {
         return true;  /* Already the prior bytes. */
     }
-    if ((uintmax_t)st.st_size != pair->bytes[index] ||
-        !pair_content_matches(target, pair->bytes[index], pair->crc[index])) {
+    if (!pair_content_matches(target, pair->bytes[index], pair->crc[index])) {
         return false;
     }
 
     /* The target holds our staged replacement.  Remove it only when the
-     * replacement is provably ours: the prior file was backed up, or no prior
-     * file existed at all. */
-    if (pair->existed[index] && !backup_present) return false;
+     * replacement is provably ours: the prior file is content-verified in the
+     * backup, or no prior file existed at all. */
+    if (pair->existed[index] && !pair_backup_matches(pair, index)) return false;
     if (unlink(target) != 0) return false;
     pair->published[index] = false;
     if (!pair->existed[index]) return true;
+    /* Re-verify immediately before consuming the only prior copy. */
+    if (!pair_backup_matches(pair, index)) return false;
     if (rename(pair->backup[index], target) != 0 ||
         !pair_size_matches(target, pair->old_size[index])) {
         return false;
     }
+    pair->backup_owned[index] = false;
+    return true;
+}
+
+/* Remove a backup only when it is absent or still proves the recorded prior
+ * bytes.  A present but unverifiable backup is retained as ambiguous. */
+static bool pair_drop_backup(claw_utils_file_pair_txn_t pair, unsigned index)
+{
+    struct stat st;
+    const int backup_state = pair_file_info(pair->backup[index], &st);
+    if (backup_state < 0) return false;
+    if (backup_state == 0) {
+        pair->backup_owned[index] = false;
+        return true;
+    }
+    if (!pair_backup_matches(pair, index)) {
+        ESP_LOGW(TAG, "Pair backup %s does not prove prior content; retained",
+                 pair->backup[index]);
+        return false;
+    }
+    if (!pair_unlink_checked(pair->backup[index])) return false;
     pair->backup_owned[index] = false;
     return true;
 }
@@ -262,13 +306,7 @@ static bool pair_rollback(claw_utils_file_pair_txn_t pair)
         }
     }
     for (unsigned i = 0; i < 2; ++i) {
-        if (pair_size_matches(pair->backup[i], pair->old_size[i])) {
-            if (!pair_unlink_checked(pair->backup[i])) return false;
-        } else {
-            struct stat st;
-            if (pair_file_info(pair->backup[i], &st) != 0) return false;
-        }
-        pair->backup_owned[i] = false;
+        if (!pair_drop_backup(pair, i)) return false;
     }
     for (unsigned i = 0; i < 2; ++i) {
         if (pair->stage_owned[i]) {
@@ -295,13 +333,7 @@ static void pair_release(claw_utils_file_pair_txn_t pair)
         }
     }
     for (unsigned i = 0; i < 2; ++i) {
-        if (pair_size_matches(pair->backup[i], pair->old_size[i])) {
-            if (!pair_unlink_checked(pair->backup[i])) return;
-        } else {
-            struct stat st;
-            if (pair_file_info(pair->backup[i], &st) != 0) return;
-        }
-        pair->backup_owned[i] = false;
+        if (!pair_drop_backup(pair, i)) return;
     }
     if (!pair_unlink_checked(pair->journal)) return;
     if (rmdir(pair->dir) != 0 && errno != ENOENT) {
@@ -391,16 +423,20 @@ static bool pair_publish_target(claw_utils_file_pair_txn_t pair, unsigned index)
     return pair_content_matches(target, pair->bytes[index], pair->crc[index]);
 }
 
-/* Move the prior target aside before its stage is published.  Returns false
- * when the operation cannot be proven; the caller retains the rollback
- * evidence and attempts to restore the prior pair. */
+/* Move the prior target aside before its stage is published.  The moved file
+ * must still hash to the prior CRC recorded in the journal; a concurrent
+ * writer therefore turns the transaction into a retained, never a guessed,
+ * state.  Returns false when the operation cannot be proven. */
 static bool pair_backup_target(claw_utils_file_pair_txn_t pair, unsigned index)
 {
     if (!pair->existed[index]) return true;
     const char *target = index == 0 ? pair->first_path : pair->second_path;
     if (!pair_name_absent(pair->backup[index])) return false;
     if (rename(target, pair->backup[index]) != 0) return false;
-    if (!pair_size_matches(pair->backup[index], pair->old_size[index])) return false;
+    if (!pair_content_matches(pair->backup[index], pair->old_size[index],
+                              pair->old_crc[index])) {
+        return false;
+    }
     pair->backup_owned[index] = true;
     return true;
 }
@@ -418,14 +454,25 @@ static esp_err_t pair_publish(claw_utils_file_pair_txn_t pair)
         }
         pair->existed[i] = exists == 1;
         pair->old_size[i] = exists == 1 ? (uint64_t)st.st_size : 0;
+        pair->old_crc[i] = 0;
+        /* The prior bytes are read once before the PREPARED record so a
+         * same-size stale backup can never be accepted as prior content.  An
+         * unreadable prior file fails the publication before any rename. */
+        if (exists == 1 &&
+            !pair_file_crc(target, pair->old_size[i], &pair->old_crc[i])) {
+            ESP_LOGE(TAG, "Cannot read prior pair member %s for CRC", target);
+            pair_discard_unpublished(pair);
+            free(pair);
+            return ESP_FAIL;
+        }
         pair->flags |= exists == 1
                            ? (i == 0 ? CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED
                                      : CLAW_UTILS_PAIR_FLAG_SECOND_EXISTED)
                            : 0;
     }
 
-    /* Nothing is renamed before both stages and the exact prior names/sizes
-     * are durably recorded. */
+    /* Nothing is renamed before both stages and the exact prior names, sizes
+     * and content CRCs are durably recorded. */
     if (pair_journal_write(pair, false, CLAW_UTILS_PAIR_PHASE_PREPARED) != ESP_OK) {
         pair_discard_unpublished(pair);
         free(pair);

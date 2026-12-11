@@ -9,13 +9,33 @@
  * Private, fixed-format ownership journal for one two-file staged transaction.
  *
  * The record names both targets (same directory), records the sizes observed
- * before publication and a CRC of the staged replacement for each target.  It
- * is evidence that this transaction directory was created by the claw_utils
- * pair publication helper for exactly these two names.  A record is trusted
- * only when magic, version, phase, flags, both names, sizes and CRC validate
- * and the directory contains only the expected entries.  The target CRC
- * distinguishes same-size old and new content during recovery; it is not a
- * cryptographic proof against a hostile writer on the same filesystem.
+ * before publication, a CRC of each staged replacement and, in v2, a CRC of
+ * each prior file.  It is evidence that this transaction directory was
+ * created by the claw_utils pair publication helper for exactly these two
+ * names.  A record is trusted only when magic, version, phase, flags, both
+ * names, sizes and CRCs validate and the directory contains only the expected
+ * entries.
+ *
+ * Format history:
+ *   v1, 570 bytes -- prior/new sizes, staged CRCs, no prior-content CRC.
+ *       A v1 backup can therefore be checked by size only, which cannot prove
+ *       that it still holds the recorded prior bytes.  v1 records are still
+ *       decoded, but recovery never trusts a size-only backup: it resolves
+ *       only states that need no prior-content proof (staging cleanup, a
+ *       fully verified new pair with no backup, a proven-absent prior pair),
+ *       and it never restores or deletes a v1 backup.  Everything else stays
+ *       RETAINED for an operator.
+ *   v2, 578 bytes -- the v1 prefix is unchanged; prior CRCs are inserted
+ *       before the moved record CRC.  Recovery must verify size AND prior CRC
+ *       before a backup is restored or deleted, and same-size old/new target
+ *       content is distinguished with old_crc and new_crc instead of "not
+ *       equal to the new CRC".  A CRC read failure is never a state: it is an
+ *       error and the transaction is retained.
+ *
+ * The prior CRC is not cryptographic proof against a hostile writer on the
+ * same filesystem.  It closes the accidental/stale-backup gap that a size
+ * check leaves open.  Publishing still has to compute the prior CRC by
+ * reading each existing target once before the first rename.
  */
 
 #include <stdbool.h>
@@ -38,8 +58,13 @@ extern "C" {
 #define CLAW_UTILS_PAIR_TXN_BACKUP0_NAME "old.0"
 #define CLAW_UTILS_PAIR_TXN_BACKUP1_NAME "old.1"
 
-#define CLAW_UTILS_PAIR_TXN_JOURNAL_MAGIC   "CLWPAIR1"
-#define CLAW_UTILS_PAIR_TXN_JOURNAL_VERSION 1u
+#define CLAW_UTILS_PAIR_TXN_JOURNAL_MAGIC      "CLWPAIR1"
+#define CLAW_UTILS_PAIR_TXN_JOURNAL_VERSION_V1 1u
+#define CLAW_UTILS_PAIR_TXN_JOURNAL_VERSION    2u
+
+/* Fixed stack buffer used to hash one file.  Hashing is streaming, so the
+ * helper/recovery footprint does not depend on the file size. */
+#define CLAW_UTILS_PAIR_CRC_CHUNK_SIZE 256u
 
 /* Bits in the journal flags byte.  Unknown bits make the record invalid. */
 #define CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED  0x01u
@@ -63,12 +88,14 @@ typedef enum {
 } claw_utils_file_pair_phase_t;
 
 typedef struct {
+    uint8_t version;   /* 1: legacy, prior CRCs unavailable; 2: prior CRCs valid */
     uint8_t phase;
     uint8_t flags;
     uint16_t first_name_len;
     uint16_t second_name_len;
     uint64_t old_size[2];
     uint64_t new_size[2];
+    uint32_t old_crc[2];  /* always zero for a v1 record */
     uint32_t new_crc[2];
     char first_name[CLAW_UTILS_TXN_JOURNAL_NAME_MAX + 1];
     char second_name[CLAW_UTILS_TXN_JOURNAL_NAME_MAX + 1];
@@ -90,15 +117,50 @@ enum {
     CLAW_UTILS_PAIR_JOURNAL_OFF_FIRST_NAME = 56,
     CLAW_UTILS_PAIR_JOURNAL_OFF_SECOND_NAME =
         CLAW_UTILS_PAIR_JOURNAL_OFF_FIRST_NAME + (int)CLAW_UTILS_TXN_JOURNAL_NAME_MAX,
-    CLAW_UTILS_PAIR_JOURNAL_OFF_CRC =
+    /* v1 record CRC lives where v2 starts its prior-CRC block. */
+    CLAW_UTILS_PAIR_JOURNAL_OFF_V1_CRC =
         CLAW_UTILS_PAIR_JOURNAL_OFF_SECOND_NAME + (int)CLAW_UTILS_TXN_JOURNAL_NAME_MAX,
-    CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE = CLAW_UTILS_PAIR_JOURNAL_OFF_CRC + 4,
+    CLAW_UTILS_PAIR_JOURNAL_OFF_OLD0_CRC = CLAW_UTILS_PAIR_JOURNAL_OFF_V1_CRC,
+    CLAW_UTILS_PAIR_JOURNAL_OFF_OLD1_CRC = CLAW_UTILS_PAIR_JOURNAL_OFF_OLD0_CRC + 4,
+    CLAW_UTILS_PAIR_JOURNAL_OFF_CRC      = CLAW_UTILS_PAIR_JOURNAL_OFF_OLD1_CRC + 4,
+    CLAW_UTILS_PAIR_JOURNAL_V1_RECORD_SIZE =
+        CLAW_UTILS_PAIR_JOURNAL_OFF_V1_CRC + 4,
+    CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE =
+        CLAW_UTILS_PAIR_JOURNAL_OFF_CRC + 4,
 };
+
+/* The wire layout is consumed by hosts and firmware with a fixed journal file
+ * size check for each version; changing any of these values requires a new
+ * version, not a silent in-place change. */
+_Static_assert(CLAW_UTILS_TXN_JOURNAL_NAME_MAX == 255u,
+               "pair journal layout assumes the shared 255-byte name bound");
+_Static_assert(CLAW_UTILS_PAIR_JOURNAL_OFF_SECOND_NAME == 311,
+               "pair journal v1 name layout changed");
+_Static_assert(CLAW_UTILS_PAIR_JOURNAL_OFF_V1_CRC == 566,
+               "pair journal v1 CRC offset changed");
+_Static_assert(CLAW_UTILS_PAIR_JOURNAL_OFF_OLD0_CRC == 566,
+               "pair journal v2 prior CRC offset changed");
+_Static_assert(CLAW_UTILS_PAIR_JOURNAL_OFF_OLD1_CRC == 570,
+               "pair journal v2 prior CRC offset changed");
+_Static_assert(CLAW_UTILS_PAIR_JOURNAL_OFF_CRC == 574,
+               "pair journal v2 record CRC offset changed");
+_Static_assert(CLAW_UTILS_PAIR_JOURNAL_V1_RECORD_SIZE == 570,
+               "pair journal v1 record size changed");
+_Static_assert(CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE == 578,
+               "pair journal v2 record size changed");
 
 static inline bool claw_utils_pair_phase_is_valid(uint8_t phase)
 {
     return phase >= (uint8_t)CLAW_UTILS_PAIR_PHASE_STAGING &&
            phase <= (uint8_t)CLAW_UTILS_PAIR_PHASE_COMMITTED;
+}
+
+/* A decoded v2 record carries prior-content CRCs.  v1 records never do, so a
+ * caller must not treat old_size as proof of the backup content. */
+static inline bool claw_utils_file_pair_journal_has_old_crc(
+    const claw_utils_file_pair_journal_t *journal)
+{
+    return journal && journal->version >= CLAW_UTILS_PAIR_TXN_JOURNAL_VERSION;
 }
 
 /* Incremental CRC-32 (IEEE 802.3): start with 0xFFFFFFFF, feed every byte,
@@ -178,20 +240,47 @@ static inline esp_err_t claw_utils_pair_validate_paths(const char *first_path,
     return ESP_OK;
 }
 
-static inline bool claw_utils_file_pair_journal_encode(
+static inline bool claw_utils_pair_journal_layout_valid(
     uint8_t phase, uint8_t flags,
     const char *first_name, const char *second_name,
-    uint64_t old0_size, uint64_t new0_size, uint32_t new0_crc,
-    uint64_t old1_size, uint64_t new1_size, uint32_t new1_crc,
-    uint8_t *out, size_t out_size)
+    uint64_t old0_size, uint64_t old1_size)
 {
-    if (!first_name || !second_name || !out ||
-        out_size != (size_t)CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE ||
+    if (!first_name || !second_name ||
         !claw_utils_pair_phase_is_valid(phase) ||
         (flags & (uint8_t)~CLAW_UTILS_PAIR_FLAG_KNOWN_MASK) != 0 ||
         !claw_utils_pair_name_valid(first_name) ||
         !claw_utils_pair_name_valid(second_name) ||
         strcmp(first_name, second_name) == 0) {
+        return false;
+    }
+    /* A target that did not exist has no prior size and no prior CRC. */
+    if ((flags & CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED) == 0 && old0_size != 0) {
+        return false;
+    }
+    if ((flags & CLAW_UTILS_PAIR_FLAG_SECOND_EXISTED) == 0 && old1_size != 0) {
+        return false;
+    }
+    return true;
+}
+
+/* Encode a current (v2) record, including the CRC of each prior file.  Callers
+ * with no prior file pass zeroes for that member and clear its flag bit. */
+static inline bool claw_utils_file_pair_journal_encode(
+    uint8_t phase, uint8_t flags,
+    const char *first_name, const char *second_name,
+    uint64_t old0_size, uint32_t old0_crc,
+    uint64_t new0_size, uint32_t new0_crc,
+    uint64_t old1_size, uint32_t old1_crc,
+    uint64_t new1_size, uint32_t new1_crc,
+    uint8_t *out, size_t out_size)
+{
+    if (!out || out_size != (size_t)CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE ||
+        !claw_utils_pair_journal_layout_valid(phase, flags, first_name, second_name,
+                                              old0_size, old1_size)) {
+        return false;
+    }
+    if (((flags & CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED) == 0 && old0_crc != 0) ||
+        ((flags & CLAW_UTILS_PAIR_FLAG_SECOND_EXISTED) == 0 && old1_crc != 0)) {
         return false;
     }
     const size_t first_len = strlen(first_name);
@@ -211,6 +300,8 @@ static inline bool claw_utils_file_pair_journal_encode(
     claw_utils_txn_put_u64(out + CLAW_UTILS_PAIR_JOURNAL_OFF_NEW1_SIZE, new1_size);
     claw_utils_txn_put_u32(out + CLAW_UTILS_PAIR_JOURNAL_OFF_NEW0_CRC, new0_crc);
     claw_utils_txn_put_u32(out + CLAW_UTILS_PAIR_JOURNAL_OFF_NEW1_CRC, new1_crc);
+    claw_utils_txn_put_u32(out + CLAW_UTILS_PAIR_JOURNAL_OFF_OLD0_CRC, old0_crc);
+    claw_utils_txn_put_u32(out + CLAW_UTILS_PAIR_JOURNAL_OFF_OLD1_CRC, old1_crc);
     memcpy(out + CLAW_UTILS_PAIR_JOURNAL_OFF_FIRST_NAME, first_name, first_len);
     memcpy(out + CLAW_UTILS_PAIR_JOURNAL_OFF_SECOND_NAME, second_name, second_len);
     claw_utils_txn_put_u32(out + CLAW_UTILS_PAIR_JOURNAL_OFF_CRC,
@@ -218,20 +309,72 @@ static inline bool claw_utils_file_pair_journal_encode(
     return true;
 }
 
+/* Encode the legacy v1 layout.  Only host tests and migration fixtures need
+ * this; the production helper always writes v2.  Recovery treats the produced
+ * record conservatively because it has no prior-content CRC. */
+static inline bool claw_utils_file_pair_journal_encode_v1(
+    uint8_t phase, uint8_t flags,
+    const char *first_name, const char *second_name,
+    uint64_t old0_size, uint64_t new0_size, uint32_t new0_crc,
+    uint64_t old1_size, uint64_t new1_size, uint32_t new1_crc,
+    uint8_t *out, size_t out_size)
+{
+    if (!out || out_size != (size_t)CLAW_UTILS_PAIR_JOURNAL_V1_RECORD_SIZE ||
+        !claw_utils_pair_journal_layout_valid(phase, flags, first_name, second_name,
+                                              old0_size, old1_size)) {
+        return false;
+    }
+    const size_t first_len = strlen(first_name);
+    const size_t second_len = strlen(second_name);
+
+    memset(out, 0, out_size);
+    memcpy(out + CLAW_UTILS_PAIR_JOURNAL_OFF_MAGIC, CLAW_UTILS_PAIR_TXN_JOURNAL_MAGIC, 8);
+    claw_utils_txn_put_u16(out + CLAW_UTILS_PAIR_JOURNAL_OFF_VERSION,
+                           (uint16_t)CLAW_UTILS_PAIR_TXN_JOURNAL_VERSION_V1);
+    out[CLAW_UTILS_PAIR_JOURNAL_OFF_PHASE] = phase;
+    out[CLAW_UTILS_PAIR_JOURNAL_OFF_FLAGS] = flags;
+    claw_utils_txn_put_u16(out + CLAW_UTILS_PAIR_JOURNAL_OFF_FIRST_LEN, (uint16_t)first_len);
+    claw_utils_txn_put_u16(out + CLAW_UTILS_PAIR_JOURNAL_OFF_SECOND_LEN, (uint16_t)second_len);
+    claw_utils_txn_put_u64(out + CLAW_UTILS_PAIR_JOURNAL_OFF_OLD0_SIZE, old0_size);
+    claw_utils_txn_put_u64(out + CLAW_UTILS_PAIR_JOURNAL_OFF_NEW0_SIZE, new0_size);
+    claw_utils_txn_put_u64(out + CLAW_UTILS_PAIR_JOURNAL_OFF_OLD1_SIZE, old1_size);
+    claw_utils_txn_put_u64(out + CLAW_UTILS_PAIR_JOURNAL_OFF_NEW1_SIZE, new1_size);
+    claw_utils_txn_put_u32(out + CLAW_UTILS_PAIR_JOURNAL_OFF_NEW0_CRC, new0_crc);
+    claw_utils_txn_put_u32(out + CLAW_UTILS_PAIR_JOURNAL_OFF_NEW1_CRC, new1_crc);
+    memcpy(out + CLAW_UTILS_PAIR_JOURNAL_OFF_FIRST_NAME, first_name, first_len);
+    memcpy(out + CLAW_UTILS_PAIR_JOURNAL_OFF_SECOND_NAME, second_name, second_len);
+    claw_utils_txn_put_u32(out + CLAW_UTILS_PAIR_JOURNAL_OFF_V1_CRC,
+                           claw_utils_pair_crc32(out, (size_t)CLAW_UTILS_PAIR_JOURNAL_OFF_V1_CRC));
+    return true;
+}
+
+/* Decode a v1 or v2 record.  The exact record length must match the version:
+ * a v1 journal padded or truncated to another size is corrupt, not a newer
+ * record.  v1 output leaves old_crc[] zero and version == 1 so callers can
+ * enforce the conservative policy. */
 static inline bool claw_utils_file_pair_journal_decode(
     const uint8_t *buf, size_t len, claw_utils_file_pair_journal_t *out)
 {
-    if (!buf || !out || len != (size_t)CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE) {
+    if (!buf || !out) {
         return false;
     }
     if (memcmp(buf + CLAW_UTILS_PAIR_JOURNAL_OFF_MAGIC,
                CLAW_UTILS_PAIR_TXN_JOURNAL_MAGIC, 8) != 0) {
         return false;
     }
-    if (claw_utils_txn_get_u16(buf + CLAW_UTILS_PAIR_JOURNAL_OFF_VERSION) !=
-        CLAW_UTILS_PAIR_TXN_JOURNAL_VERSION) {
+    const uint16_t version =
+        claw_utils_txn_get_u16(buf + CLAW_UTILS_PAIR_JOURNAL_OFF_VERSION);
+    size_t crc_offset;
+    if (version == CLAW_UTILS_PAIR_TXN_JOURNAL_VERSION &&
+        len == (size_t)CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE) {
+        crc_offset = (size_t)CLAW_UTILS_PAIR_JOURNAL_OFF_CRC;
+    } else if (version == CLAW_UTILS_PAIR_TXN_JOURNAL_VERSION_V1 &&
+               len == (size_t)CLAW_UTILS_PAIR_JOURNAL_V1_RECORD_SIZE) {
+        crc_offset = (size_t)CLAW_UTILS_PAIR_JOURNAL_OFF_V1_CRC;
+    } else {
         return false;
     }
+
     const uint8_t phase = buf[CLAW_UTILS_PAIR_JOURNAL_OFF_PHASE];
     const uint8_t flags = buf[CLAW_UTILS_PAIR_JOURNAL_OFF_FLAGS];
     const uint16_t first_len = claw_utils_txn_get_u16(buf + CLAW_UTILS_PAIR_JOURNAL_OFF_FIRST_LEN);
@@ -242,9 +385,8 @@ static inline bool claw_utils_file_pair_journal_decode(
         second_len == 0 || second_len > CLAW_UTILS_TXN_JOURNAL_NAME_MAX) {
         return false;
     }
-    const uint32_t expected_crc =
-        claw_utils_pair_crc32(buf, (size_t)CLAW_UTILS_PAIR_JOURNAL_OFF_CRC);
-    if (claw_utils_txn_get_u32(buf + CLAW_UTILS_PAIR_JOURNAL_OFF_CRC) != expected_crc) {
+    const uint32_t expected_crc = claw_utils_pair_crc32(buf, crc_offset);
+    if (claw_utils_txn_get_u32(buf + crc_offset) != expected_crc) {
         return false;
     }
 
@@ -255,6 +397,7 @@ static inline bool claw_utils_file_pair_journal_decode(
     }
 
     memset(out, 0, sizeof(*out));
+    out->version = (uint8_t)version;
     out->phase = phase;
     out->flags = flags;
     out->old_size[0] = claw_utils_txn_get_u64(buf + CLAW_UTILS_PAIR_JOURNAL_OFF_OLD0_SIZE);
@@ -263,13 +406,28 @@ static inline bool claw_utils_file_pair_journal_decode(
     out->new_size[1] = claw_utils_txn_get_u64(buf + CLAW_UTILS_PAIR_JOURNAL_OFF_NEW1_SIZE);
     out->new_crc[0] = claw_utils_txn_get_u32(buf + CLAW_UTILS_PAIR_JOURNAL_OFF_NEW0_CRC);
     out->new_crc[1] = claw_utils_txn_get_u32(buf + CLAW_UTILS_PAIR_JOURNAL_OFF_NEW1_CRC);
+    if (version == CLAW_UTILS_PAIR_TXN_JOURNAL_VERSION) {
+        out->old_crc[0] = claw_utils_txn_get_u32(buf + CLAW_UTILS_PAIR_JOURNAL_OFF_OLD0_CRC);
+        out->old_crc[1] = claw_utils_txn_get_u32(buf + CLAW_UTILS_PAIR_JOURNAL_OFF_OLD1_CRC);
+    }
     memcpy(out->first_name, first, first_len);
     out->first_name[first_len] = '\0';
     memcpy(out->second_name, second, second_len);
     out->second_name[second_len] = '\0';
     out->first_name_len = first_len;
     out->second_name_len = second_len;
-    return !(strcmp(out->first_name, out->second_name) == 0);
+
+    if (strcmp(out->first_name, out->second_name) == 0) {
+        return false;
+    }
+    /* Reasonable record invariants: absent prior members cannot claim bytes. */
+    if (((flags & CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED) == 0 &&
+         (out->old_size[0] != 0 || out->old_crc[0] != 0)) ||
+        ((flags & CLAW_UTILS_PAIR_FLAG_SECOND_EXISTED) == 0 &&
+         (out->old_size[1] != 0 || out->old_crc[1] != 0))) {
+        return false;
+    }
+    return true;
 }
 
 #ifdef __cplusplus

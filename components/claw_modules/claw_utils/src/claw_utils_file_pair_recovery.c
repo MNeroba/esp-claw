@@ -72,156 +72,277 @@ static bool pair_join(char *out, size_t out_size, const char *dir, const char *n
 }
 
 typedef enum {
-    PAIR_CRC_MATCH = 0,
-    PAIR_CRC_DIFFER = 1,
-    PAIR_CRC_ERROR = 2,  /* Size mismatch or I/O failure; never guess. */
-} pair_crc_result_t;
+    PAIR_READ_ERROR = -1,       /* stat/open/read failure; never a state. */
+    PAIR_READ_ABSENT = 0,
+    PAIR_READ_SIZE_MISMATCH = 1,
+    PAIR_READ_OK = 2,
+} pair_read_result_t;
 
-static pair_crc_result_t pair_crc_compare(const char *path, uintmax_t bytes, uint32_t crc)
+/* Hash exactly expected_size bytes of one regular file into *out_crc.  The
+ * fixed buffer keeps recovery's stack cost independent of the member size. */
+static pair_read_result_t pair_read_crc(const char *path, uintmax_t expected_size,
+                                        uint32_t *out_crc)
 {
     const pair_entry_state_t state = pair_state(path);
-    if (state.state != 1 || state.size != bytes) return PAIR_CRC_DIFFER;
+    if (state.state < 0) return PAIR_READ_ERROR;
+    if (state.state == 0) return PAIR_READ_ABSENT;
+    if (state.size != expected_size) return PAIR_READ_SIZE_MISMATCH;
     FILE *file = fopen(path, "rb");
-    if (!file) return PAIR_CRC_ERROR;
-    uint8_t buffer[256];
+    if (!file) return PAIR_READ_ERROR;
+    uint8_t buffer[CLAW_UTILS_PAIR_CRC_CHUNK_SIZE];
     uint32_t running = 0xFFFFFFFFu;
-    uintmax_t remaining = bytes;
-    pair_crc_result_t result = PAIR_CRC_MATCH;
+    uintmax_t remaining = expected_size;
+    pair_read_result_t result = PAIR_READ_OK;
     while (remaining > 0) {
         const size_t want = remaining < sizeof(buffer) ? (size_t)remaining : sizeof(buffer);
         const size_t got = fread(buffer, 1, want, file);
         if (got != want) {
-            result = PAIR_CRC_ERROR;
+            result = PAIR_READ_ERROR;
             break;
         }
         running = claw_utils_pair_crc_update(running, buffer, got);
         remaining -= got;
     }
-    if (result == PAIR_CRC_MATCH && fgetc(file) != EOF) result = PAIR_CRC_ERROR;
-    if (ferror(file)) result = PAIR_CRC_ERROR;
-    if (fclose(file) != 0) result = PAIR_CRC_ERROR;
-    if (result == PAIR_CRC_MATCH && (uint32_t)~running != crc) result = PAIR_CRC_DIFFER;
+    if (result == PAIR_READ_OK && fgetc(file) != EOF) result = PAIR_READ_ERROR;
+    if (ferror(file)) result = PAIR_READ_ERROR;
+    if (fclose(file) != 0) result = PAIR_READ_ERROR;
+    if (result == PAIR_READ_OK) *out_crc = (uint32_t)~running;
     return result;
 }
 
-static bool pair_backup_valid(const pair_recover_ctx_t *ctx, unsigned index)
+typedef enum {
+    PAIR_CRC_MATCH = 0,
+    PAIR_CRC_DIFFER = 1,
+    PAIR_CRC_ERROR = 2,  /* Read failure; never guess. */
+} pair_crc_result_t;
+
+static pair_crc_result_t pair_crc_compare(const char *path, uintmax_t bytes, uint32_t crc)
 {
-    const bool existed = index == 0
-                             ? (ctx->parsed.flags & CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED) != 0
-                             : (ctx->parsed.flags & CLAW_UTILS_PAIR_FLAG_SECOND_EXISTED) != 0;
-    const pair_entry_state_t backup = pair_state(ctx->backup[index]);
+    uint32_t actual = 0;
+    switch (pair_read_crc(path, bytes, &actual)) {
+    case PAIR_READ_OK:
+        return actual == crc ? PAIR_CRC_MATCH : PAIR_CRC_DIFFER;
+    case PAIR_READ_ERROR:
+        return PAIR_CRC_ERROR;
+    case PAIR_READ_ABSENT:
+    case PAIR_READ_SIZE_MISMATCH:
+    default:
+        return PAIR_CRC_DIFFER;
+    }
+}
+
+static bool pair_member_existed(const pair_recover_ctx_t *ctx, unsigned index)
+{
+    return index == 0
+               ? (ctx->parsed.flags & CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED) != 0
+               : (ctx->parsed.flags & CLAW_UTILS_PAIR_FLAG_SECOND_EXISTED) != 0;
+}
+
+/* How a live target relates to the journal.  PRIOR means the exact prior
+ * content (or the proven prior absence) is present; REPLACEMENT means the
+ * exact staged replacement is present.  Anything else is UNPROVEN/ERROR and
+ * must never be modified or deleted. */
+typedef enum {
+    PAIR_TARGET_PRIOR = 0,
+    PAIR_TARGET_REPLACEMENT,
+    PAIR_TARGET_ABSENT,
+    PAIR_TARGET_UNPROVEN,
+    PAIR_TARGET_ERROR,
+} pair_target_t;
+
+static pair_target_t pair_target_classify(const pair_recover_ctx_t *ctx, unsigned index)
+{
+    const bool existed = pair_member_existed(ctx, index);
+    const pair_entry_state_t target = pair_state(ctx->target[index]);
+    if (target.state < 0) return PAIR_TARGET_ERROR;
+
     if (!existed) {
-        /* A prior file did not exist, so no backup may appear. */
-        return backup.state == 0;
+        if (target.state == 0) return PAIR_TARGET_PRIOR;
+        switch (pair_crc_compare(ctx->target[index],
+                                 ctx->parsed.new_size[index],
+                                 ctx->parsed.new_crc[index])) {
+        case PAIR_CRC_MATCH:
+            return PAIR_TARGET_REPLACEMENT;
+        case PAIR_CRC_ERROR:
+            return PAIR_TARGET_ERROR;
+        default:
+            return PAIR_TARGET_UNPROVEN;
+        }
     }
-    return backup.state == 1 && backup.size == ctx->parsed.old_size[index];
+    if (target.state == 0) return PAIR_TARGET_ABSENT;
+
+    if (claw_utils_file_pair_journal_has_old_crc(&ctx->parsed)) {
+        /* v2: distinguish same-size old and new content by reading once and
+         * comparing against both recorded CRCs.  "Not new" is not prior. */
+        if (target.size == ctx->parsed.old_size[index] ||
+            target.size == ctx->parsed.new_size[index]) {
+            uint32_t actual = 0;
+            const pair_read_result_t read =
+                pair_read_crc(ctx->target[index], target.size, &actual);
+            if (read == PAIR_READ_ERROR) return PAIR_TARGET_ERROR;
+            if (read == PAIR_READ_OK) {
+                if (target.size == ctx->parsed.old_size[index] &&
+                    actual == ctx->parsed.old_crc[index]) {
+                    return PAIR_TARGET_PRIOR;
+                }
+                if (target.size == ctx->parsed.new_size[index] &&
+                    actual == ctx->parsed.new_crc[index]) {
+                    return PAIR_TARGET_REPLACEMENT;
+                }
+            }
+        }
+        return PAIR_TARGET_UNPROVEN;
+    }
+
+    /* v1 carries only the staged CRC.  It can prove a replacement, but never
+     * that arbitrary bytes are the prior ones; size alone is not evidence. */
+    switch (pair_crc_compare(ctx->target[index],
+                             ctx->parsed.new_size[index],
+                             ctx->parsed.new_crc[index])) {
+    case PAIR_CRC_MATCH:
+        return PAIR_TARGET_REPLACEMENT;
+    case PAIR_CRC_ERROR:
+        return PAIR_TARGET_ERROR;
+    default:
+        return PAIR_TARGET_UNPROVEN;
+    }
 }
 
-/* A committed transaction may already have lost one or both backups during
- * interrupted cleanup; a backup that is still present must match the old
- * size. */
-static bool pair_backup_optional_valid(const pair_recover_ctx_t *ctx, unsigned index)
+typedef enum {
+    PAIR_BACKUP_ABSENT = 0,
+    PAIR_BACKUP_VERIFIED,    /* v2: size and prior CRC both match. */
+    PAIR_BACKUP_UNPROVEN,    /* Present, but not proved to be the prior bytes. */
+    PAIR_BACKUP_ERROR,
+} pair_backup_t;
+
+static pair_backup_t pair_backup_classify(const pair_recover_ctx_t *ctx, unsigned index)
 {
     const pair_entry_state_t backup = pair_state(ctx->backup[index]);
-    if (backup.state == 0) return true;
-    return pair_backup_valid(ctx, index);
-}
-
-static bool pair_target_is_old(const pair_recover_ctx_t *ctx, unsigned index)
-{
-    const bool existed = index == 0
-                             ? (ctx->parsed.flags & CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED) != 0
-                             : (ctx->parsed.flags & CLAW_UTILS_PAIR_FLAG_SECOND_EXISTED) != 0;
-    const pair_entry_state_t target = pair_state(ctx->target[index]);
-    if (!existed) return target.state == 0;
-    if (target.state != 1 || target.size != ctx->parsed.old_size[index]) {
-        return false;
+    if (backup.state < 0) return PAIR_BACKUP_ERROR;
+    if (backup.state == 0) return PAIR_BACKUP_ABSENT;
+    /* A prior member that did not exist has no legitimate backup. */
+    if (!pair_member_existed(ctx, index)) return PAIR_BACKUP_UNPROVEN;
+    if (!claw_utils_file_pair_journal_has_old_crc(&ctx->parsed)) {
+        return PAIR_BACKUP_UNPROVEN;
     }
-    /* With equal old/new sizes the staged CRC tells the two contents apart;
-     * a read failure is neither state and must be retained. */
-    if (target.size != ctx->parsed.new_size[index]) return true;
-    return pair_crc_compare(ctx->target[index],
-                            ctx->parsed.new_size[index],
-                            ctx->parsed.new_crc[index]) == PAIR_CRC_DIFFER;
+    switch (pair_crc_compare(ctx->backup[index],
+                             ctx->parsed.old_size[index],
+                             ctx->parsed.old_crc[index])) {
+    case PAIR_CRC_MATCH:
+        return PAIR_BACKUP_VERIFIED;
+    case PAIR_CRC_ERROR:
+        return PAIR_BACKUP_ERROR;
+    default:
+        return PAIR_BACKUP_UNPROVEN;
+    }
 }
 
-static bool pair_target_is_new(const pair_recover_ctx_t *ctx, unsigned index)
+/* The backup shape required while both renames are not yet known complete:
+ * an existing prior member needs a content-verified backup, an absent prior
+ * member needs no backup. */
+static bool pair_backup_required_ok(const pair_recover_ctx_t *ctx, unsigned index,
+                                    pair_backup_t state)
 {
-    return pair_crc_compare(ctx->target[index],
-                            ctx->parsed.new_size[index],
-                            ctx->parsed.new_crc[index]) == PAIR_CRC_MATCH;
+    return pair_member_existed(ctx, index) ? state == PAIR_BACKUP_VERIFIED
+                                           : state == PAIR_BACKUP_ABSENT;
 }
 
-/* Restore the exact prior bytes for one target.  A target holding a CRC
- * verified replacement is removed only when the journal proves it is ours:
- * a prior file was backed up, or the corresponding stage was consumed. */
-static bool pair_restore_member(const pair_recover_ctx_t *ctx, unsigned index)
+/* A committed transaction may already have lost backups during interrupted
+ * cleanup; any backup that is still present must be content-verified. */
+static bool pair_backup_acceptable(pair_backup_t state)
 {
-    if (pair_target_is_old(ctx, index)) return true;
-    const bool existed = index == 0
-                             ? (ctx->parsed.flags & CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED) != 0
-                             : (ctx->parsed.flags & CLAW_UTILS_PAIR_FLAG_SECOND_EXISTED) != 0;
-    const pair_entry_state_t target = pair_state(ctx->target[index]);
-    if (target.state == 1) {
-        if (!pair_target_is_new(ctx, index)) return false;
-        if (existed) {
-            /* Prove the prior bytes still exist before removing the only live
-             * copy of the replacement. */
-            const pair_entry_state_t backup = pair_state(ctx->backup[index]);
-            if (backup.state != 1 || backup.size != ctx->parsed.old_size[index]) {
+    return state == PAIR_BACKUP_ABSENT || state == PAIR_BACKUP_VERIFIED;
+}
+
+/* Prove both members can be restored before touching either live name. */
+static bool pair_restore_preflight(const pair_recover_ctx_t *ctx,
+                                   const pair_target_t targets[2])
+{
+    for (unsigned index = 0; index < 2; ++index) {
+        const pair_backup_t backup = pair_backup_classify(ctx, index);
+        switch (targets[index]) {
+        case PAIR_TARGET_PRIOR:
+            break;
+        case PAIR_TARGET_REPLACEMENT:
+            if (pair_member_existed(ctx, index)) {
+                if (backup != PAIR_BACKUP_VERIFIED) return false;
+            } else if (backup != PAIR_BACKUP_ABSENT ||
+                       pair_state(ctx->stage[index]).state != 0) {
+                /* Both a stage and a live target exist, or an unexpected
+                 * backup does: do not guess which one produced the target. */
                 return false;
             }
+            break;
+        case PAIR_TARGET_ABSENT:
+            if (!pair_member_existed(ctx, index) ||
+                backup != PAIR_BACKUP_VERIFIED) {
+                return false;
+            }
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Restore one target.  A live replacement is removed only after its prior
+ * bytes are content-verified in the backup; the backup is re-verified right
+ * before it becomes the only live copy. */
+static bool pair_restore_member(const pair_recover_ctx_t *ctx,
+                                const pair_target_t targets[2], unsigned index)
+{
+    switch (targets[index]) {
+    case PAIR_TARGET_PRIOR:
+        return true;
+    case PAIR_TARGET_REPLACEMENT:
+        if (pair_state(ctx->target[index]).state != 1) return false;
+        if (pair_member_existed(ctx, index)) {
+            if (pair_backup_classify(ctx, index) != PAIR_BACKUP_VERIFIED) return false;
         } else if (pair_state(ctx->stage[index]).state != 0) {
-            /* Both the stage and a live target exist: do not guess which one
-             * produced the target. */
             return false;
         }
         if (unlink(ctx->target[index]) != 0) return false;
-    } else if (target.state < 0) {
-        return false;
-    }
-
-    if (!existed) return true;
-    const pair_entry_state_t backup = pair_state(ctx->backup[index]);
-    if (backup.state != 1 || backup.size != ctx->parsed.old_size[index]) return false;
-    if (rename(ctx->backup[index], ctx->target[index]) != 0) return false;
-    const pair_entry_state_t restored = pair_state(ctx->target[index]);
-    return restored.state == 1 && restored.size == ctx->parsed.old_size[index];
-}
-
-/* Prove a member can be restored before touching either live name. */
-static bool pair_restore_possible(const pair_recover_ctx_t *ctx, unsigned index)
-{
-    if (pair_target_is_old(ctx, index)) return true;
-    const bool existed = index == 0
-                             ? (ctx->parsed.flags & CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED) != 0
-                             : (ctx->parsed.flags & CLAW_UTILS_PAIR_FLAG_SECOND_EXISTED) != 0;
-    const pair_entry_state_t target = pair_state(ctx->target[index]);
-    if (target.state < 0) return false;
-    if (target.state == 1) {
-        if (!pair_target_is_new(ctx, index)) return false;
-        if (!existed && pair_state(ctx->stage[index]).state != 0) return false;
-    }
-    if (!existed) return true;
-    const pair_entry_state_t backup = pair_state(ctx->backup[index]);
-    return backup.state == 1 && backup.size == ctx->parsed.old_size[index];
-}
-
-static bool pair_restore_prior(const pair_recover_ctx_t *ctx)
-{
-    for (unsigned index = 0; index < 2; ++index) {
-        if (!pair_restore_possible(ctx, index)) {
-            ESP_LOGE(TAG, "Prior pair member %u cannot be restored", index);
+        if (!pair_member_existed(ctx, index)) return true;
+        if (pair_backup_classify(ctx, index) != PAIR_BACKUP_VERIFIED) return false;
+        if (rename(ctx->backup[index], ctx->target[index]) != 0) return false;
+        {
+            const pair_entry_state_t restored = pair_state(ctx->target[index]);
+            return restored.state == 1 &&
+                   restored.size == ctx->parsed.old_size[index];
+        }
+    case PAIR_TARGET_ABSENT:
+        if (!pair_member_existed(ctx, index) ||
+            pair_backup_classify(ctx, index) != PAIR_BACKUP_VERIFIED) {
             return false;
         }
+        if (rename(ctx->backup[index], ctx->target[index]) != 0) return false;
+        {
+            const pair_entry_state_t restored = pair_state(ctx->target[index]);
+            return restored.state == 1 &&
+                   restored.size == ctx->parsed.old_size[index];
+        }
+    default:
+        return false;
+    }
+}
+
+static bool pair_restore_prior(const pair_recover_ctx_t *ctx,
+                               const pair_target_t targets[2])
+{
+    if (!pair_restore_preflight(ctx, targets)) {
+        ESP_LOGE(TAG, "Prior pair cannot be restored from verified backups");
+        return false;
     }
     for (int index = 1; index >= 0; --index) {
-        if (!pair_restore_member(ctx, (unsigned)index)) {
+        if (!pair_restore_member(ctx, targets, (unsigned)index)) {
             ESP_LOGE(TAG, "Cannot restore prior pair member %u", (unsigned)index);
             return false;
         }
     }
-    return pair_target_is_old(ctx, 0) && pair_target_is_old(ctx, 1);
+    /* The restored names must now hash to the recorded prior content. */
+    return pair_target_classify(ctx, 0) == PAIR_TARGET_PRIOR &&
+           pair_target_classify(ctx, 1) == PAIR_TARGET_PRIOR;
 }
 
 typedef struct {
@@ -234,15 +355,20 @@ typedef struct {
 static bool pair_read_journal(pair_recover_ctx_t *ctx)
 {
     const pair_entry_state_t journal = pair_state(ctx->journal);
-    if (journal.state != 1 || journal.size != sizeof(ctx->record)) return false;
+    if (journal.state != 1) return false;
+    /* Both wire versions are accepted, but each only at its exact length. */
+    if (journal.size != (uintmax_t)CLAW_UTILS_PAIR_JOURNAL_V1_RECORD_SIZE &&
+        journal.size != (uintmax_t)CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE) {
+        return false;
+    }
     FILE *file = fopen(ctx->journal, "rb");
     if (!file) return false;
-    const size_t read = fread(ctx->record, 1, sizeof(ctx->record), file);
-    bool ok = read == sizeof(ctx->record) && ferror(file) == 0;
+    const size_t size = (size_t)journal.size;
+    const size_t read = fread(ctx->record, 1, size, file);
+    bool ok = read == size && ferror(file) == 0;
     if (ok) ok = fgetc(file) == EOF && ferror(file) == 0;
     if (fclose(file) != 0) ok = false;
-    return ok && claw_utils_file_pair_journal_decode(ctx->record, sizeof(ctx->record),
-                                                     &ctx->parsed);
+    return ok && claw_utils_file_pair_journal_decode(ctx->record, size, &ctx->parsed);
 }
 
 static esp_err_t pair_inspect_entries(const pair_recover_ctx_t *ctx, pair_entries_t *entries)
@@ -293,9 +419,15 @@ static esp_err_t pair_remove_metadata(const pair_recover_ctx_t *ctx, bool remove
                                       claw_utils_file_pair_recovery_t *out_action,
                                       claw_utils_file_pair_recovery_t action)
 {
-    /* Never delete a backup that does not prove the recorded prior size. */
+    /* A v1 journal has no prior CRC, so a v1 backup can never be deleted as
+     * if it were proven prior content: retain it (and the journal) instead. */
+    if (remove_backups && !claw_utils_file_pair_journal_has_old_crc(&ctx->parsed)) {
+        return ESP_FAIL;
+    }
+    /* Never delete a backup that does not prove the recorded prior size+CRC. */
     if (remove_backups &&
-        (!pair_backup_optional_valid(ctx, 0) || !pair_backup_optional_valid(ctx, 1))) {
+        (!pair_backup_acceptable(pair_backup_classify(ctx, 0)) ||
+         !pair_backup_acceptable(pair_backup_classify(ctx, 1)))) {
         return ESP_FAIL;
     }
     const char *paths[4] = {
@@ -420,19 +552,32 @@ esp_err_t claw_utils_file_pair_txn_recover(const char *first_path,
     }
 
     const uint8_t phase = ctx->parsed.phase;
-    const bool first_new = pair_target_is_new(ctx, 0);
-    const bool second_new = pair_target_is_new(ctx, 1);
-    const bool first_old = pair_target_is_old(ctx, 0);
-    const bool second_old = pair_target_is_old(ctx, 1);
-    const bool backups_valid = pair_backup_valid(ctx, 0) && pair_backup_valid(ctx, 1);
+    const bool old_crc_known = claw_utils_file_pair_journal_has_old_crc(&ctx->parsed);
+    const pair_target_t targets[2] = {
+        pair_target_classify(ctx, 0),
+        pair_target_classify(ctx, 1),
+    };
+    const pair_backup_t backups[2] = {
+        pair_backup_classify(ctx, 0),
+        pair_backup_classify(ctx, 1),
+    };
+    const bool both_new = targets[0] == PAIR_TARGET_REPLACEMENT &&
+                          targets[1] == PAIR_TARGET_REPLACEMENT;
+    const bool both_prior = targets[0] == PAIR_TARGET_PRIOR &&
+                            targets[1] == PAIR_TARGET_PRIOR;
+    const bool backups_required_ok =
+        pair_backup_required_ok(ctx, 0, backups[0]) &&
+        pair_backup_required_ok(ctx, 1, backups[1]);
     const bool backups_acceptable =
-        pair_backup_optional_valid(ctx, 0) && pair_backup_optional_valid(ctx, 1);
+        pair_backup_acceptable(backups[0]) && pair_backup_acceptable(backups[1]);
+    const bool no_backups = backups[0] == PAIR_BACKUP_ABSENT &&
+                            backups[1] == PAIR_BACKUP_ABSENT;
 
     /* STAGING proves this transaction has not renamed anything yet: PREPARED
      * is always journaled before the first rename.  Discard only our own
      * stage files and metadata; any backup already present is ambiguous. */
     if (phase == CLAW_UTILS_PAIR_PHASE_STAGING) {
-        if (entries.backup[0] || entries.backup[1]) {
+        if (!no_backups) {
             free(ctx);
             return pair_recover_retained(out_action);
         }
@@ -443,47 +588,57 @@ esp_err_t claw_utils_file_pair_txn_recover(const char *first_path,
     }
 
     /* Both names hold the staged replacement.  Before COMMITTED this is only
-     * accepted when the prior pair is still fully backed up; a committed
-     * journal may already have lost the backups during interrupted cleanup. */
-    if (first_new && second_new &&
-        (backups_valid ||
-         (phase == CLAW_UTILS_PAIR_PHASE_COMMITTED && backups_acceptable))) {
-        err = pair_remove_metadata(ctx, true, out_action,
-                                   CLAW_UTILS_FILE_PAIR_CLEANED_COMMITTED);
-        free(ctx);
-        return err;
+     * accepted when every existing prior member is still content-verified in
+     * its backup; a committed journal may already have lost backups during an
+     * interrupted cleanup. */
+    if (both_new) {
+        bool resolved;
+        if (old_crc_known) {
+            resolved = backups_required_ok ||
+                       (phase == CLAW_UTILS_PAIR_PHASE_COMMITTED && backups_acceptable);
+        } else {
+            /* v1 can prove the new pair but not any prior backup.  Clean only
+             * when no backup exists at all, so no v1 artifact is deleted. */
+            const bool no_prior_member = !pair_member_existed(ctx, 0) &&
+                                         !pair_member_existed(ctx, 1);
+            resolved = no_backups &&
+                       (phase == CLAW_UTILS_PAIR_PHASE_COMMITTED || no_prior_member);
+        }
+        if (resolved) {
+            err = pair_remove_metadata(ctx, old_crc_known, out_action,
+                                       CLAW_UTILS_FILE_PAIR_CLEANED_COMMITTED);
+            free(ctx);
+            return err;
+        }
     }
 
-    if (first_old && second_old && phase != CLAW_UTILS_PAIR_PHASE_COMMITTED) {
-        /* Nothing of the replacement is live.  Duplicate backups left by an
-         * interrupted rollback may be discarded only when they match the
-         * recorded prior sizes; anything else is retained untouched. */
-        if (!backups_acceptable) {
+    if (both_prior && phase != CLAW_UTILS_PAIR_PHASE_COMMITTED) {
+        /* Nothing of the replacement is live.  For a v2 journal leftover
+         * backups may be discarded only when each verifies the recorded prior
+         * content; for v1 nothing is deleted unless no backup exists. */
+        const bool cleanup_ok = old_crc_known ? backups_acceptable : no_backups;
+        if (cleanup_ok) {
+            err = pair_remove_metadata(ctx, old_crc_known, out_action,
+                                       CLAW_UTILS_FILE_PAIR_CLEANED_ABORTED);
             free(ctx);
-            return pair_recover_retained(out_action);
+            return err;
         }
-        err = pair_remove_metadata(ctx, true, out_action,
-                                   CLAW_UTILS_FILE_PAIR_CLEANED_ABORTED);
-        free(ctx);
-        return err;
     }
 
     /* Any earlier phase may still carry a rename that happened before its
      * journal update (the journal is advanced after each destructive step).
-     * Restore only states that the artifacts prove; otherwise retain.  Every
-     * present backup must prove a recorded prior size before any live target
-     * is removed or replaced. */
-    if (!pair_backup_optional_valid(ctx, 0) || !pair_backup_optional_valid(ctx, 1) ||
-        !pair_restore_prior(ctx)) {
+     * Restoring prior bytes needs a content-verified backup, which only a v2
+     * journal can provide.  v1 therefore stays RETAINED here, with every
+     * artifact untouched, instead of guessing from size. */
+    if (!old_crc_known) {
         free(ctx);
         return pair_recover_retained(out_action);
     }
-    if (!pair_backup_optional_valid(ctx, 0) || !pair_backup_optional_valid(ctx, 1)) {
+    if (!pair_restore_prior(ctx, targets)) {
         free(ctx);
         return pair_recover_retained(out_action);
     }
-    err = pair_remove_metadata(ctx, true, out_action,
-                               CLAW_UTILS_FILE_PAIR_RESTORED);
+    err = pair_remove_metadata(ctx, true, out_action, CLAW_UTILS_FILE_PAIR_RESTORED);
     free(ctx);
     return err;
 }

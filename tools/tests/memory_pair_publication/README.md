@@ -15,9 +15,27 @@ pair. This harness covers the bounded pair transaction that replaces both.
   append to the log, which is monotonic. Compaction now rewrites the log only
   after the derived pair is durable, so a failed pair publication never
   replaces raw records; a failed log rewrite leaves the prior (superset) log.
-- Bounded resources: fixed 570-byte journal, two stage files, two backups, no
-  new task, no DATA migration and no directory or file enumeration outside the
-  deterministic `<index>.claw-pair` directory.
+- Bounded resources: fixed v2 journal (578 bytes; v1 570-byte journals are
+  still read), two stage files, two backups, no new task, no DATA migration and
+  no directory or file enumeration outside the deterministic
+  `<index>.claw-pair` directory. The prior CRC adds one streaming read of each
+  existing target before `PREPARED`; the fixed 256-byte CRC buffer keeps the
+  extra stack bounded.
+
+## Journal format and compatibility
+
+- v2 (current, 578 bytes): both prior sizes, both prior CRCs, both staged
+  sizes and both staged CRCs. A prior backup is trusted only after its size
+  **and** `old_crc` match. Same-size old/new target content is classified with
+  `old_crc`/`new_crc`; "not the new bytes" is no longer accepted as prior.
+- v1 (legacy, 570 bytes): decoded only at exactly 570 bytes. It has no prior
+  CRC, so recovery never restores or deletes a v1 backup. It resolves only
+  states that need no prior-content proof: `STAGING` without backups, a
+  fully new pair with no backups (committed), and a proven-absent prior pair.
+  Everything else returns `RETAINED` with all artifacts untouched. A padded,
+  truncated or version/length-mismatched journal is corrupt and retained.
+- A CRC/stat/open/read error is never treated as a content match or mismatch.
+  It is an error: the transaction is retained.
 
 ## Transaction order
 
@@ -25,15 +43,20 @@ pair. This harness covers the bounded pair transaction that replaces both.
    exclusively and writes `journal` (phase `STAGING`). Existing directories are
    never adopted; `begin` fails with `ESP_ERR_INVALID_STATE`.
 2. Both replacements are written to `new.0`/`new.1`; live targets are untouched.
-3. Commit flushes, fsyncs and closes both stages, stats both targets, records
-   prior sizes/existence and the CRC of each staged replacement, then writes
-   phase `PREPARED`. Publication is forbidden before this record.
-4. First member: `target0 -> old.0`, phase `FIRST_BACKED_UP`,
-   `new.0 -> target0` (size+CRC verified), phase `FIRST_PUBLISHED`.
-5. Second member: `target1 -> old.1`, phase `SECOND_BACKED_UP`,
-   `new.1 -> target1` (size+CRC verified), phase `COMMITTED`.
-6. Backups and metadata are removed. A cleanup failure is logged and retained;
-   it is not reported as a failed write.
+3. Commit flushes, fsyncs and closes both stages, stats both targets, hashes
+   each existing prior file (size + CRC), records prior sizes/existence/CRCs
+   and the CRC of each staged replacement, then writes phase `PREPARED`.
+   Publication is forbidden before this record; an unreadable prior file fails
+   the commit before any rename.
+4. First member: `target0 -> old.0` (backup size+prior CRC verified), phase
+   `FIRST_BACKED_UP`, `new.0 -> target0` (size+CRC verified), phase
+   `FIRST_PUBLISHED`.
+5. Second member: `target1 -> old.1` (backup size+prior CRC verified), phase
+   `SECOND_BACKED_UP`, `new.1 -> target1` (size+CRC verified), phase
+   `COMMITTED`.
+6. Backups and metadata are removed only while each backup still proves its
+   recorded prior size+CRC. A cleanup failure (or an unverifiable leftover
+   backup) is logged and retained; it is not reported as a failed write.
 
 The journal is advanced *after* each destructive rename. Recovery therefore
 also accepts the previous phase when the on-disk artifacts prove the rename
@@ -48,21 +71,26 @@ happened: it never relies on phase alone to decide that a target was untouched.
    Discard stages/journal; leave targets untouched. Any backup present is
    ambiguous and retained.
 2. Both targets match the staged size+CRC and the prior pair is still fully
-   backed up (or the journal is `COMMITTED` with absent-or-valid backups):
-   keep the verified new pair, remove metadata (`CLEANED_COMMITTED`).
-3. Both targets already match the prior pair: remove unpublished
-   stages/metadata (`CLEANED_ABORTED`).
+   backed up with matching size+prior CRC (or the journal is `COMMITTED` with
+   absent-or-verified backups): keep the verified new pair, remove metadata
+   (`CLEANED_COMMITTED`).
+3. Both targets prove the prior pair (v2 size+`old_crc`; absent when the prior
+   member did not exist): remove unpublished stages/metadata
+   (`CLEANED_ABORTED`).
 4. Otherwise restore the prior pair deterministically. A live target is
-   removed only when its content matches the journal CRC and the prior backup
-   is proven present (or the target did not exist before and its stage was
-   consumed). Then `target -> prior` for each member
+   removed only when its content matches the staged CRC and the prior backup
+   proves the recorded size+`old_crc` (re-verified immediately before it
+   becomes the only live copy); a target that did not exist before is removed
+   only when its stage was consumed. Then `target -> prior` for each member
    (`RESTORED`).
 5. Empty `.claw-pair` directory after cleanup removed the journal last:
    remove the empty directory without touching targets (`CLEANED_STALE`).
-6. Corrupt/torn journal, foreign entries, missing required backup, size or CRC
-   mismatch, symlink/non-regular artifact, or any unprovable state: return
-   `ESP_ERR_INVALID_STATE`/`RETAINED` and leave every file in place.
-   `claw_memory_init()` then fails instead of exposing a possibly mixed pair.
+6. Corrupt/torn/wrong-length journal, foreign entries, missing required
+   backup, size or CRC mismatch, read error, symlink/non-regular artifact, or
+   any unprovable state: return `ESP_ERR_INVALID_STATE`/`RETAINED` and leave
+   every file in place. A v1 transaction that needs prior bytes is always in
+   this class. `claw_memory_init()` then fails instead of exposing a possibly
+   mixed pair.
 
 ## Host tests
 
@@ -88,7 +116,18 @@ Covered boundaries:
   in the parent;
 - hand-built recovery states (prepared, backed-up, first/second published,
   committed, interrupted cleanup, journal-only, empty leftover);
-- equal-size old/new content distinguished by the staged CRC;
+- equal-size old/new content distinguished by `old_crc`/`new_crc`;
+- same-size corrupt/stale backup retained untouched (restore and committed
+  cleanup paths), and a same-size third target state retained;
+- corrupt, truncated, padded, version/length-mismatched and unreadable
+  journals retained;
+- legacy v1 journals: staging/prepared retained, v1 backup never restored or
+  deleted, committed-new/no-backup cleaned, both-prior leftover retained;
+- unreadable prior file during commit, unreadable backup and unreadable target
+  during recovery (non-root);
+- interrupted-cleanup leftovers resolved and the same pair names immediately
+  reusable; a corrupt leftover keeps the names blocked;
+- wire/struct size pinning and a v1/v2 decode round trip (`test_footprint`);
 - corrupt journal, wrong partner name, foreign entry, non-regular target,
   missing journal and mismatched backup retention;
 - the production `claw_memory_publish_index_markdown()` and
@@ -99,12 +138,22 @@ Covered boundaries:
 
 ## Residuals
 
-- Host tests do not prove FATFS power-loss semantics. A live reader can still
-  observe the two renames in sequence; only restart/recovery is guaranteed to
-  present a coherent pair.
-- Size+CRC checks are not cryptographic and do not protect against a
-  non-cooperating writer racing the same names. The memory write lock and the
+- Host tests do not prove FATFS power-loss semantics. Recovery assumes writers
+  are quiesced (boot/startup). A live reader can still observe the two renames
+  in sequence and must not infer pair coherence from one member; only
+  restart/recovery is guaranteed to present a coherent pair.
+- Prior CRC is not cryptographic and does not protect against a
+  non-cooperating writer racing the same names. Such a race is detected only
+  as a verification failure and then retained; the memory write lock and the
   exclusive transaction directory are the cooperation boundary.
+- Every publication now reads each existing target once to compute `old_crc`
+  (and again right after the backup rename). This is bounded RAM/stack but
+  doubles the prior-file read cost at commit time; the measurement is the
+  fixed 256-byte buffer, not a heap allocation.
+- A v1 transaction that needs prior bytes cannot be resolved automatically and
+  keeps `claw_memory_init()` failing closed until an operator removes it or
+  restores the pair. This is deliberate: v1 has no prior CRC, so size alone is
+  not accepted.
 - `memory_records.jsonl` is not in the pair. A crash after a successful pair
   publication but before the compaction log rewrite leaves the prior superset
   log; the next compaction converges. Store/forget append the record before
@@ -118,5 +167,5 @@ Covered boundaries:
   `ensure_file_with_default()` calls. That is seed/repair creation, not
   replacement of an existing pair; if only one file was deleted the other is
   preserved as before.
-- No ESP-IDF build, FATFS target test, power interruption or resource
-  measurement was performed in this slice.
+- No ESP-IDF build, FATFS target test, power interruption or on-device
+  resource measurement was performed in this slice.

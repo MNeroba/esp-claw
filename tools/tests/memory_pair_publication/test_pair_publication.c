@@ -235,14 +235,42 @@ static void expect_resolved(const fixture_t *fixture,
 }
 
 static void put_journal(const fixture_t *fixture, uint8_t phase, uint8_t flags,
-                        uint64_t old0, const void *new0, size_t new0_size,
-                        uint64_t old1, const void *new1, size_t new1_size)
+                        const void *old0, size_t old0_size,
+                        const void *new0, size_t new0_size,
+                        const void *old1, size_t old1_size,
+                        const void *new1, size_t new1_size)
 {
     uint8_t record[CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE];
+    const bool existed0 = (flags & CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED) != 0;
+    const bool existed1 = (flags & CLAW_UTILS_PAIR_FLAG_SECOND_EXISTED) != 0;
     assert(claw_utils_file_pair_journal_encode(
         phase, flags, "memory_index.json", "MEMORY.md",
-        old0, new0_size, claw_utils_pair_crc32(new0, new0_size),
-        old1, new1_size, claw_utils_pair_crc32(new1, new1_size),
+        existed0 ? old0_size : 0,
+        existed0 ? claw_utils_pair_crc32(old0, old0_size) : 0,
+        new0_size, claw_utils_pair_crc32(new0, new0_size),
+        existed1 ? old1_size : 0,
+        existed1 ? claw_utils_pair_crc32(old1, old1_size) : 0,
+        new1_size, claw_utils_pair_crc32(new1, new1_size),
+        record, sizeof(record)));
+    write_bytes(fixture->journal, record, sizeof(record));
+}
+
+/* Fabricate the previous (v1) wire format: prior sizes but no prior CRCs. */
+static void put_journal_v1(const fixture_t *fixture, uint8_t phase, uint8_t flags,
+                           const void *old0, size_t old0_size,
+                           const void *new0, size_t new0_size,
+                           const void *old1, size_t old1_size,
+                           const void *new1, size_t new1_size)
+{
+    (void)old0;
+    (void)old1;
+    uint8_t record[CLAW_UTILS_PAIR_JOURNAL_V1_RECORD_SIZE];
+    assert(claw_utils_file_pair_journal_encode_v1(
+        phase, flags, "memory_index.json", "MEMORY.md",
+        (flags & CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED) ? old0_size : 0,
+        new0_size, claw_utils_pair_crc32(new0, new0_size),
+        (flags & CLAW_UTILS_PAIR_FLAG_SECOND_EXISTED) ? old1_size : 0,
+        new1_size, claw_utils_pair_crc32(new1, new1_size),
         record, sizeof(record)));
     write_bytes(fixture->journal, record, sizeof(record));
 }
@@ -556,8 +584,8 @@ static void test_recovery_matrix(void)
     write_bytes(fixture.stage[0], s_new_first, sizeof(s_new_first));
     write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_PREPARED, s_flags_both,
-                sizeof(s_old_first), s_new_first, sizeof(s_new_first),
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_CLEANED_ABORTED);
     expect_old_pair(&fixture);
 
@@ -569,8 +597,8 @@ static void test_recovery_matrix(void)
     write_bytes(fixture.stage[0], s_new_first, sizeof(s_new_first));
     write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_BACKED_UP, s_flags_both,
-                sizeof(s_old_first), s_new_first, sizeof(s_new_first),
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_RESTORED);
     expect_old_pair(&fixture);
 
@@ -582,8 +610,8 @@ static void test_recovery_matrix(void)
     write_bytes(fixture.backup[0], s_old_first, sizeof(s_old_first));
     write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
-                sizeof(s_old_first), s_new_first, sizeof(s_new_first),
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_RESTORED);
     expect_old_pair(&fixture);
 
@@ -595,8 +623,8 @@ static void test_recovery_matrix(void)
     write_bytes(fixture.backup[1], s_old_second, sizeof(s_old_second));
     write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_SECOND_BACKED_UP, s_flags_both,
-                sizeof(s_old_first), s_new_first, sizeof(s_new_first),
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_RESTORED);
     expect_old_pair(&fixture);
 
@@ -608,8 +636,8 @@ static void test_recovery_matrix(void)
     write_bytes(fixture.backup[0], s_old_first, sizeof(s_old_first));
     write_bytes(fixture.backup[1], s_old_second, sizeof(s_old_second));
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_SECOND_BACKED_UP, s_flags_both,
-                sizeof(s_old_first), s_new_first, sizeof(s_new_first),
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_CLEANED_COMMITTED);
     expect_new_pair(&fixture);
 
@@ -619,8 +647,8 @@ static void test_recovery_matrix(void)
     write_bytes(fixture.second, s_new_second, sizeof(s_new_second));
     assert(mkdir(fixture.dir, 0775) == 0);
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_COMMITTED, s_flags_both,
-                sizeof(s_old_first), s_new_first, sizeof(s_new_first),
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_CLEANED_COMMITTED);
     expect_new_pair(&fixture);
 
@@ -631,8 +659,8 @@ static void test_recovery_matrix(void)
     assert(mkdir(fixture.dir, 0775) == 0);
     write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
-                sizeof(s_old_first), s_new_first, sizeof(s_new_first),
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_CLEANED_ABORTED);
     expect_old_pair(&fixture);
 
@@ -653,8 +681,8 @@ static void test_same_size_content(void)
     write_bytes(fixture.backup[0], old_first, sizeof(old_first) - 1);
     write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
-                sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                old_first, sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_RESTORED);
     expect_bytes(fixture.first, old_first, sizeof(old_first) - 1);
     expect_bytes(fixture.second, s_old_second, sizeof(s_old_second));
@@ -666,8 +694,8 @@ static void test_same_size_content(void)
     write_bytes(fixture.backup[0], old_first, sizeof(old_first) - 1);
     write_bytes(fixture.backup[1], s_old_second, sizeof(s_old_second));
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_SECOND_BACKED_UP, s_flags_both,
-                sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                old_first, sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_CLEANED_COMMITTED);
     expect_bytes(fixture.first, new_first, sizeof(new_first) - 1);
     expect_bytes(fixture.second, s_new_second, sizeof(s_new_second));
@@ -686,7 +714,7 @@ static void test_created_pair_recovery(void)
     write_bytes(fixture.stage[1], "second", 6);
     write_bytes(fixture.first, "first", 5);
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_BACKED_UP, 0,
-                0, "first", 5, 0, "second", 6);
+                NULL, 0, "first", 5, NULL, 0, "second", 6);
     expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_RESTORED);
     expect_absent(fixture.first);
     expect_absent(fixture.second);
@@ -699,7 +727,7 @@ static void test_created_pair_recovery(void)
     write_bytes(fixture.second, "second", 6);
     write_bytes(fixture.backup[0], "x", 1);  /* unexpected for a create-only pair */
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_SECOND_BACKED_UP, 0,
-                0, "first", 5, 0, "second", 6);
+                NULL, 0, "first", 5, NULL, 0, "second", 6);
     assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
            ESP_ERR_INVALID_STATE);
     expect_bytes(fixture.first, "first", 5);
@@ -724,7 +752,7 @@ static void test_stale_metadata(void)
     write_bytes(fixture.first, s_old_first, sizeof(s_old_first));
     write_bytes(fixture.second, s_old_second, sizeof(s_old_second));
     assert(mkdir(fixture.dir, 0775) == 0);
-    put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_STAGING, 0, 0, "", 0, 0, "", 0);
+    put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_STAGING, 0, NULL, 0, "", 0, NULL, 0, "", 0);
     expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_CLEANED_ABORTED);
     expect_old_pair(&fixture);
 
@@ -742,8 +770,8 @@ static void test_recovery_retains(void)
     write_bytes(fixture.second, s_new_second, sizeof(s_new_second));
     assert(mkdir(fixture.dir, 0775) == 0);
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_COMMITTED, s_flags_both,
-                sizeof(s_old_first), s_new_first, sizeof(s_new_first),
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     {
         const int fd = open(fixture.journal, O_RDONLY);
         assert(fd >= 0 && read(fd, record, sizeof(record)) == (ssize_t)sizeof(record));
@@ -763,8 +791,8 @@ static void test_recovery_retains(void)
     assert(mkdir(fixture.dir, 0775) == 0);
     write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
-                sizeof(s_old_first), s_new_first, sizeof(s_new_first),
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     {
         char foreign[PATH_CAP];
         const int n = snprintf(foreign, sizeof(foreign), "%s/foreign", fixture.dir);
@@ -785,10 +813,10 @@ static void test_recovery_retains(void)
     assert(claw_utils_file_pair_journal_encode(
         CLAW_UTILS_PAIR_PHASE_PREPARED, s_flags_both,
         "memory_index.json", "other.md",
-        sizeof(s_old_first), sizeof(s_new_first),
-        claw_utils_pair_crc32(s_new_first, sizeof(s_new_first)),
-        sizeof(s_old_second), sizeof(s_new_second),
-        claw_utils_pair_crc32(s_new_second, sizeof(s_new_second)),
+        sizeof(s_old_first), claw_utils_pair_crc32(s_old_first, sizeof(s_old_first)),
+        sizeof(s_new_first), claw_utils_pair_crc32(s_new_first, sizeof(s_new_first)),
+        sizeof(s_old_second), claw_utils_pair_crc32(s_old_second, sizeof(s_old_second)),
+        sizeof(s_new_second), claw_utils_pair_crc32(s_new_second, sizeof(s_new_second)),
         record, sizeof(record)));
     write_bytes(fixture.journal, record, sizeof(record));
     assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
@@ -803,8 +831,8 @@ static void test_recovery_retains(void)
     assert(mkdir(fixture.dir, 0775) == 0);
     write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
-                sizeof(s_old_first), s_new_first, sizeof(s_new_first),
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
            ESP_ERR_INVALID_STATE);
     expect_directory(fixture.first);
@@ -818,8 +846,8 @@ static void test_recovery_retains(void)
     write_bytes(fixture.backup[0], "short", 5);
     write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
     put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
-                sizeof(s_old_first), s_new_first, sizeof(s_new_first),
-                sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
     assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
            ESP_ERR_INVALID_STATE);
     expect_bytes(fixture.backup[0], "short", 5);
@@ -848,8 +876,8 @@ static void test_recovery_retains(void)
         write_bytes(fixture.backup[0], old_first, sizeof(old_first) - 1);
         write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
         put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
-                    sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
-                    sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+                    old_first, sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
+                    s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
         assert(chmod(fixture.first, 0) == 0);
         assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
                ESP_ERR_INVALID_STATE);
@@ -862,12 +890,385 @@ static void test_recovery_retains(void)
     puts("PASS: corrupt/foreign/mismatched pair transactions are retained untouched");
 }
 
+/* A same-size backup is accepted only when its prior CRC matches.  A stale or
+ * corrupt same-size file must never be restored or deleted as prior bytes. */
+static void test_same_size_old_crc(void)
+{
+    static const char old_first[] = "AAAAAAAAAAAAAAAA";
+    static const char new_first[] = "BBBBBBBBBBBBBBBB";
+    static const char corrupt_first[] = "CCCCCCCCCCCCCCCC";
+    fixture_t fixture;
+
+    /* Corrupt same-size backup while the first target holds the replacement. */
+    prepare_pair(&fixture, "oldcrc-corrupt-backup");
+    write_bytes(fixture.first, new_first, sizeof(new_first) - 1);
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.backup[0], corrupt_first, sizeof(corrupt_first) - 1);
+    put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
+                old_first, sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+    assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+           ESP_ERR_INVALID_STATE);
+    expect_bytes(fixture.first, new_first, sizeof(new_first) - 1);
+    expect_bytes(fixture.backup[0], corrupt_first, sizeof(corrupt_first) - 1);
+    expect_regular(fixture.journal);
+
+    /* A same-size third state is neither prior nor replacement: retain. */
+    fixture_init(&fixture, "oldcrc-unknown-target");
+    write_bytes(fixture.first, corrupt_first, sizeof(corrupt_first) - 1);
+    write_bytes(fixture.second, s_old_second, sizeof(s_old_second));
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.backup[0], old_first, sizeof(old_first) - 1);
+    write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
+    put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
+                old_first, sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+    assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+           ESP_ERR_INVALID_STATE);
+    expect_bytes(fixture.first, corrupt_first, sizeof(corrupt_first) - 1);
+    expect_bytes(fixture.backup[0], old_first, sizeof(old_first) - 1);
+    expect_regular(fixture.journal);
+
+    /* Interrupted cleanup must not delete a same-size corrupt backup. */
+    fixture_init(&fixture, "oldcrc-cleanup-corrupt");
+    write_bytes(fixture.first, new_first, sizeof(new_first) - 1);
+    write_bytes(fixture.second, s_new_second, sizeof(s_new_second));
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.backup[0], corrupt_first, sizeof(corrupt_first) - 1);
+    write_bytes(fixture.backup[1], s_old_second, sizeof(s_old_second));
+    put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_COMMITTED, s_flags_both,
+                old_first, sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+    assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+           ESP_ERR_INVALID_STATE);
+    expect_bytes(fixture.first, new_first, sizeof(new_first) - 1);
+    expect_bytes(fixture.second, s_new_second, sizeof(s_new_second));
+    expect_bytes(fixture.backup[0], corrupt_first, sizeof(corrupt_first) - 1);
+    expect_regular(fixture.journal);
+
+    puts("PASS: prior CRC rejects same-size corrupt backups before restore/cleanup");
+}
+
+/* Wire-format corruption: wrong length for the recorded version, padding, and
+ * an unreadable journal are all retained without touching the pair. */
+static void test_journal_format_errors(void)
+{
+    fixture_t fixture;
+    uint8_t v1[CLAW_UTILS_PAIR_JOURNAL_V1_RECORD_SIZE];
+    uint8_t v2[CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE];
+    uint8_t padded[CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE];
+
+    assert(claw_utils_file_pair_journal_encode_v1(
+        CLAW_UTILS_PAIR_PHASE_PREPARED, s_flags_both,
+        "memory_index.json", "MEMORY.md",
+        sizeof(s_old_first), sizeof(s_new_first),
+        claw_utils_pair_crc32(s_new_first, sizeof(s_new_first)),
+        sizeof(s_old_second), sizeof(s_new_second),
+        claw_utils_pair_crc32(s_new_second, sizeof(s_new_second)),
+        v1, sizeof(v1)));
+    assert(claw_utils_file_pair_journal_encode(
+        CLAW_UTILS_PAIR_PHASE_PREPARED, s_flags_both,
+        "memory_index.json", "MEMORY.md",
+        sizeof(s_old_first), claw_utils_pair_crc32(s_old_first, sizeof(s_old_first)),
+        sizeof(s_new_first), claw_utils_pair_crc32(s_new_first, sizeof(s_new_first)),
+        sizeof(s_old_second), claw_utils_pair_crc32(s_old_second, sizeof(s_old_second)),
+        sizeof(s_new_second), claw_utils_pair_crc32(s_new_second, sizeof(s_new_second)),
+        v2, sizeof(v2)));
+
+    /* v2 record truncated by one byte. */
+    prepare_pair(&fixture, "format-v2-truncated");
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.journal, v2, sizeof(v2) - 1);
+    assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+           ESP_ERR_INVALID_STATE);
+    expect_old_pair(&fixture);
+    expect_regular(fixture.journal);
+
+    /* A v2 record cut down to the v1 length is not a v1 record. */
+    prepare_pair(&fixture, "format-v2-at-v1-length");
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.journal, v2, sizeof(v1));
+    assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+           ESP_ERR_INVALID_STATE);
+    expect_old_pair(&fixture);
+    expect_regular(fixture.journal);
+
+    /* A v1 record padded to the v2 length is corrupt, not a newer record. */
+    prepare_pair(&fixture, "format-v1-padded");
+    assert(mkdir(fixture.dir, 0775) == 0);
+    memset(padded, 0, sizeof(padded));
+    memcpy(padded, v1, sizeof(v1));
+    write_bytes(fixture.journal, padded, sizeof(padded));
+    assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+           ESP_ERR_INVALID_STATE);
+    expect_old_pair(&fixture);
+    expect_regular(fixture.journal);
+
+    if (geteuid() != 0) {
+        /* An unreadable journal is a read error, not an empty/old state. */
+        prepare_pair(&fixture, "format-journal-unreadable");
+        assert(mkdir(fixture.dir, 0775) == 0);
+        write_bytes(fixture.journal, v2, sizeof(v2));
+        assert(chmod(fixture.journal, 0) == 0);
+        assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+               ESP_ERR_INVALID_STATE);
+        assert(chmod(fixture.journal, 0600) == 0);
+        expect_old_pair(&fixture);
+        expect_regular(fixture.journal);
+    }
+
+    puts("PASS: wrong-length, padded and unreadable journals are retained");
+}
+
+/* Legacy v1 journals are still readable, but they never prove prior bytes:
+ * only states that need no old-content proof are resolved, and no v1 backup
+ * is restored or deleted. */
+static void test_v1_journal_policy(void)
+{
+    static const char old_first[] = "AAAAAAAAAAAAAAAA";
+    static const char new_first[] = "BBBBBBBBBBBBBBBB";
+    fixture_t fixture;
+
+    /* PREPARED is written before the first rename, but a later journal-update
+     * failure can leave it stale after a backup rename.  v1 cannot prove the
+     * live names, so this state is retained rather than cleaned by phase. */
+    prepare_pair(&fixture, "v1-prepared");
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.stage[0], s_new_first, sizeof(s_new_first));
+    write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
+    put_journal_v1(&fixture, CLAW_UTILS_PAIR_PHASE_PREPARED, s_flags_both,
+                   s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                   s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+    assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+           ESP_ERR_INVALID_STATE);
+    expect_old_pair(&fixture);
+    expect_regular(fixture.stage[0]);
+    expect_regular(fixture.journal);
+
+    /* STAGING: same, even with partially written stages. */
+    fixture_init(&fixture, "v1-staging");
+    write_bytes(fixture.first, s_old_first, sizeof(s_old_first));
+    write_bytes(fixture.second, s_old_second, sizeof(s_old_second));
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.stage[0], s_new_first, sizeof(s_new_first));
+    put_journal_v1(&fixture, CLAW_UTILS_PAIR_PHASE_STAGING, s_flags_both,
+                   s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                   s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+    expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_CLEANED_ABORTED);
+    expect_old_pair(&fixture);
+
+    /* FIRST_BACKED_UP with a same-size old backup: size is not proof, so the
+     * target stays absent and every artifact is left in place. */
+    fixture_init(&fixture, "v1-backup-same-size");
+    write_bytes(fixture.second, s_old_second, sizeof(s_old_second));
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.backup[0], old_first, sizeof(old_first) - 1);
+    write_bytes(fixture.stage[0], new_first, sizeof(new_first) - 1);
+    write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
+    put_journal_v1(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_BACKED_UP, s_flags_both,
+                   old_first, sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
+                   s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+    assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+           ESP_ERR_INVALID_STATE);
+    expect_absent(fixture.first);
+    expect_bytes(fixture.backup[0], old_first, sizeof(old_first) - 1);
+    expect_regular(fixture.stage[0]);
+    expect_regular(fixture.journal);
+
+    /* FIRST_PUBLISHED: the new content is provable but the prior backup is
+     * not; restore would guess, so retain both. */
+    fixture_init(&fixture, "v1-published0");
+    write_bytes(fixture.first, new_first, sizeof(new_first) - 1);
+    write_bytes(fixture.second, s_old_second, sizeof(s_old_second));
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.backup[0], old_first, sizeof(old_first) - 1);
+    write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
+    put_journal_v1(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
+                   old_first, sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
+                   s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+    assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+           ESP_ERR_INVALID_STATE);
+    expect_bytes(fixture.first, new_first, sizeof(new_first) - 1);
+    expect_bytes(fixture.backup[0], old_first, sizeof(old_first) - 1);
+    expect_regular(fixture.journal);
+
+    /* COMMITTED new pair with no backups: the pair is provable by new CRC and
+     * only our stage/journal are removed. */
+    fixture_init(&fixture, "v1-committed");
+    write_bytes(fixture.first, s_new_first, sizeof(s_new_first));
+    write_bytes(fixture.second, s_new_second, sizeof(s_new_second));
+    assert(mkdir(fixture.dir, 0775) == 0);
+    put_journal_v1(&fixture, CLAW_UTILS_PAIR_PHASE_COMMITTED, s_flags_both,
+                   s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                   s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+    expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_CLEANED_COMMITTED);
+    expect_new_pair(&fixture);
+
+    /* Both targets already prior plus a leftover v1 backup: v1 cannot prove
+     * either side, so nothing is deleted. */
+    fixture_init(&fixture, "v1-old-leftover");
+    write_bytes(fixture.first, s_old_first, sizeof(s_old_first));
+    write_bytes(fixture.second, s_old_second, sizeof(s_old_second));
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.backup[0], s_old_first, sizeof(s_old_first));
+    write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
+    put_journal_v1(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
+                   s_old_first, sizeof(s_old_first), s_new_first, sizeof(s_new_first),
+                   s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+    assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+           ESP_ERR_INVALID_STATE);
+    expect_old_pair(&fixture);
+    expect_regular(fixture.backup[0]);
+    expect_regular(fixture.journal);
+
+    puts("PASS: v1 journals resolve only proof-free states and never trust size");
+}
+
+/* Read failures are errors, never content states. */
+static void test_read_errors(void)
+{
+    static const char old_first[] = "AAAAAAAAAAAAAAAA";
+    static const char new_first[] = "BBBBBBBBBBBBBBBB";
+    fixture_t fixture;
+
+    if (geteuid() == 0) {
+        puts("SKIP: read-error cases require a non-root owner");
+        return;
+    }
+
+    /* Publication hashes each prior file before PREPARED.  A failed read
+     * aborts before any rename. */
+    prepare_pair(&fixture, "read-prior-commit");
+    assert(chmod(fixture.first, 0) == 0);
+    assert(publish_pair(&fixture) != ESP_OK);
+    assert(chmod(fixture.first, 0600) == 0);
+    expect_old_pair(&fixture);
+    expect_absent(fixture.dir);
+
+    /* An unreadable same-size backup cannot prove prior bytes. */
+    fixture_init(&fixture, "read-backup");
+    write_bytes(fixture.first, new_first, sizeof(new_first) - 1);
+    write_bytes(fixture.second, s_old_second, sizeof(s_old_second));
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.backup[0], old_first, sizeof(old_first) - 1);
+    write_bytes(fixture.stage[1], s_new_second, sizeof(s_new_second));
+    put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
+                old_first, sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+    assert(chmod(fixture.backup[0], 0) == 0);
+    assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+           ESP_ERR_INVALID_STATE);
+    assert(chmod(fixture.backup[0], 0600) == 0);
+    expect_bytes(fixture.first, new_first, sizeof(new_first) - 1);
+    expect_bytes(fixture.backup[0], old_first, sizeof(old_first) - 1);
+    expect_regular(fixture.journal);
+
+    puts("PASS: unreadable prior files/backups are retained, never treated as old bytes");
+}
+
+/* Interrupted cleanup leaves verified metadata; recovery resolves it and the
+ * same names can be reused immediately.  A corrupt leftover is never deleted. */
+static void test_cleanup_leftover_reuse(void)
+{
+    static const char old_first[] = "AAAAAAAAAAAAAAAA";
+    static const char new_first[] = "BBBBBBBBBBBBBBBB";
+    static const char corrupt_first[] = "CCCCCCCCCCCCCCCC";
+    fixture_t fixture;
+    claw_utils_file_pair_txn_t txn = NULL;
+
+    prepare_pair(&fixture, "cleanup-reuse");
+    stage_pair(&fixture, &txn);
+    s_fail_unlink_mask = 1u << 0;  /* old.0 removal fails; journal is retained */
+    assert(claw_utils_file_pair_txn_commit(txn) == ESP_OK);
+    expect_new_pair(&fixture);
+    expect_directory(fixture.dir);
+    expect_resolved(&fixture, CLAW_UTILS_FILE_PAIR_CLEANED_COMMITTED);
+    expect_new_pair(&fixture);
+
+    fault_reset();
+    assert(publish_pair(&fixture) == ESP_OK);
+    expect_new_pair(&fixture);
+    expect_absent(fixture.dir);
+
+    /* COMMITTED cleanup with one corrupt same-size backup: retain everything
+     * and keep the names blocked for a new publication. */
+    fixture_init(&fixture, "cleanup-corrupt-leftover");
+    write_bytes(fixture.first, new_first, sizeof(new_first) - 1);
+    write_bytes(fixture.second, s_new_second, sizeof(s_new_second));
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.backup[0], corrupt_first, sizeof(corrupt_first) - 1);
+    write_bytes(fixture.backup[1], s_old_second, sizeof(s_old_second));
+    put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_COMMITTED, s_flags_both,
+                old_first, sizeof(old_first) - 1, new_first, sizeof(new_first) - 1,
+                s_old_second, sizeof(s_old_second), s_new_second, sizeof(s_new_second));
+    assert(claw_utils_file_pair_txn_recover(fixture.first, fixture.second, NULL) ==
+           ESP_ERR_INVALID_STATE);
+    expect_bytes(fixture.backup[0], corrupt_first, sizeof(corrupt_first) - 1);
+    expect_regular(fixture.journal);
+    assert(claw_utils_file_pair_txn_begin(fixture.first, fixture.second, &txn) ==
+           ESP_ERR_INVALID_STATE);
+
+    puts("PASS: interrupted cleanup is recoverable and reusable; corrupt leftovers stay");
+}
+
+/* Static wire/struct sizes and the v1/v2 round trip. */
+static void test_footprint(void)
+{
+    uint8_t v1[CLAW_UTILS_PAIR_JOURNAL_V1_RECORD_SIZE];
+    uint8_t v2[CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE];
+    claw_utils_file_pair_journal_t parsed;
+
+    assert(CLAW_UTILS_PAIR_JOURNAL_V1_RECORD_SIZE == 570);
+    assert(CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE == 578);
+    assert(CLAW_UTILS_PAIR_CRC_CHUNK_SIZE == 256);
+    assert(CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE - CLAW_UTILS_PAIR_JOURNAL_V1_RECORD_SIZE == 8);
+    assert(sizeof(claw_utils_file_pair_journal_t) == 568);
+    assert(sizeof(claw_utils_file_pair_journal_t) - 2 * sizeof(uint32_t) == 560);
+
+    assert(claw_utils_file_pair_journal_encode_v1(
+        CLAW_UTILS_PAIR_PHASE_PREPARED, s_flags_both,
+        "memory_index.json", "MEMORY.md",
+        sizeof(s_old_first), sizeof(s_new_first),
+        claw_utils_pair_crc32(s_new_first, sizeof(s_new_first)),
+        sizeof(s_old_second), sizeof(s_new_second),
+        claw_utils_pair_crc32(s_new_second, sizeof(s_new_second)),
+        v1, sizeof(v1)));
+    assert(claw_utils_file_pair_journal_decode(v1, sizeof(v1), &parsed));
+    assert(parsed.version == 1);
+    assert(!claw_utils_file_pair_journal_has_old_crc(&parsed));
+    assert(parsed.old_crc[0] == 0 && parsed.old_crc[1] == 0);
+
+    assert(claw_utils_file_pair_journal_encode(
+        CLAW_UTILS_PAIR_PHASE_PREPARED, s_flags_both,
+        "memory_index.json", "MEMORY.md",
+        sizeof(s_old_first), claw_utils_pair_crc32(s_old_first, sizeof(s_old_first)),
+        sizeof(s_new_first), claw_utils_pair_crc32(s_new_first, sizeof(s_new_first)),
+        sizeof(s_old_second), claw_utils_pair_crc32(s_old_second, sizeof(s_old_second)),
+        sizeof(s_new_second), claw_utils_pair_crc32(s_new_second, sizeof(s_new_second)),
+        v2, sizeof(v2)));
+    assert(claw_utils_file_pair_journal_decode(v2, sizeof(v2), &parsed));
+    assert(parsed.version == 2);
+    assert(claw_utils_file_pair_journal_has_old_crc(&parsed));
+    assert(parsed.old_crc[0] == claw_utils_pair_crc32(s_old_first, sizeof(s_old_first)));
+    assert(parsed.old_crc[1] == claw_utils_pair_crc32(s_old_second, sizeof(s_old_second)));
+
+    printf("INFO: pair journal v1->v2 %d->%d B (+8); parsed state %zu B (+8); "
+           "CRC leaf stack buffer %d B (no heap/content-sized allocation)\n",
+           (int)CLAW_UTILS_PAIR_JOURNAL_V1_RECORD_SIZE,
+           (int)CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE,
+           sizeof(parsed), (int)CLAW_UTILS_PAIR_CRC_CHUNK_SIZE);
+
+    puts("PASS: journal sizes are pinned and v1/v2 decode round-trips");
+}
+
 int main(void)
 {
     char template[] = "/tmp/claw-pair-txn-XXXXXX";
     assert(mkdtemp(template) != NULL);
     snprintf(s_base, sizeof(s_base), "%s", template);
 
+    fault_reset();
+    test_footprint();
     test_publication_lifecycle();
     test_invalid_inputs();
     test_stage_faults();
@@ -875,9 +1276,14 @@ int main(void)
     test_restart_states();
     test_recovery_matrix();
     test_same_size_content();
+    test_same_size_old_crc();
     test_created_pair_recovery();
     test_stale_metadata();
     test_recovery_retains();
+    test_journal_format_errors();
+    test_v1_journal_policy();
+    test_read_errors();
+    test_cleanup_leftover_reuse();
 
     puts("ALL PASS: bounded pair publication, rollback and fail-closed recovery");
     return 0;

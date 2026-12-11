@@ -122,9 +122,10 @@ int main(void)
         CLAW_UTILS_PAIR_PHASE_SECOND_BACKED_UP,
         CLAW_UTILS_PAIR_FLAG_FIRST_EXISTED | CLAW_UTILS_PAIR_FLAG_SECOND_EXISTED,
         "memory_index.json", "MEMORY.md",
-        strlen("old-index"), strlen(s_index_text),
-        claw_utils_pair_crc32(s_index_text, strlen(s_index_text)),
-        strlen("old-md"), strlen("# new memory\n"),
+        strlen("old-index"), claw_utils_pair_crc32("old-index", strlen("old-index")),
+        strlen(s_index_text), claw_utils_pair_crc32(s_index_text, strlen(s_index_text)),
+        strlen("old-md"), claw_utils_pair_crc32("old-md", strlen("old-md")),
+        strlen("# new memory\n"),
         claw_utils_pair_crc32("# new memory\n", strlen("# new memory\n")),
         record, sizeof(record)));
     put(journal, "");
