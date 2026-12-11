@@ -159,7 +159,13 @@ cJSON *claw_memory_parse_llm_json_document(const char *text);
 char *claw_memory_summary_catalog_dup(void);
 
 esp_err_t claw_memory_load_index(cJSON **out_root);
-esp_err_t claw_memory_save_index(cJSON *root);
+/* Publish the derived index and its rendered MEMORY.md as one recoverable
+ * pair. Both buffers are fully built before either live file is replaced. */
+esp_err_t claw_memory_publish_index_markdown(cJSON *index_root, const char *markdown);
+/* Resolve an interrupted pair publication before the files are read.  A
+ * retained transaction is an error: memory must not expose a possibly mixed
+ * pair. */
+esp_err_t claw_memory_recover_pair_publication(void);
 cJSON *claw_memory_find_summary_by_label(cJSON *index_root, const char *label);
 cJSON *claw_memory_find_summary_by_id(cJSON *index_root, int summary_id);
 esp_err_t claw_memory_ensure_summary_label(cJSON *index_root,
@@ -186,7 +192,6 @@ void claw_memory_rebuild_keyword_index(cJSON *index_root,
 esp_err_t claw_memory_export_markdown_internal(char **out_markdown,
                                                const claw_memory_item_list_t *items,
                                                cJSON *index_root);
-esp_err_t claw_memory_sync_markdown(const claw_memory_item_list_t *items, cJSON *index_root);
 esp_err_t claw_memory_compact_internal(bool append_digest);
 esp_err_t claw_memory_maybe_compact(void);
 esp_err_t claw_memory_profile_init_defaults(void);

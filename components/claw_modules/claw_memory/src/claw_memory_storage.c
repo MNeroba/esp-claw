@@ -13,6 +13,7 @@
 #include <time.h>
 
 #include "esp_log.h"
+#include "claw_utils_file.h"
 
 static const char *TAG = "claw_memory";
 
@@ -120,21 +121,47 @@ esp_err_t claw_memory_load_index(cJSON **out_root)
     return ESP_OK;
 }
 
-esp_err_t claw_memory_save_index(cJSON *root)
+esp_err_t claw_memory_publish_index_markdown(cJSON *index_root, const char *markdown)
 {
-    char *text;
+    char *index_text;
     esp_err_t err;
 
-    if (!root) {
+    if (!index_root || !markdown) {
         return ESP_ERR_INVALID_ARG;
     }
-    text = cJSON_PrintUnformatted(root);
-    if (!text) {
+    index_text = cJSON_PrintUnformatted(index_root);
+    if (!index_text) {
         return ESP_ERR_NO_MEM;
     }
-    err = write_file_text(s_memory.index_path, text);
-    free(text);
+    err = claw_utils_file_pair_publish(s_memory.index_path,
+                                       index_text, strlen(index_text),
+                                       s_memory.markdown_path,
+                                       markdown, strlen(markdown));
+    free(index_text);
     return err;
+}
+
+esp_err_t claw_memory_recover_pair_publication(void)
+{
+    claw_utils_file_pair_recovery_t action = CLAW_UTILS_FILE_PAIR_RETAINED;
+    esp_err_t err = claw_utils_file_pair_txn_recover(s_memory.index_path,
+                                                     s_memory.markdown_path,
+                                                     &action);
+
+    if (err == ESP_ERR_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG,
+                 "Memory index/MEMORY.md pair recovery did not resolve (action=%d): %s",
+                 (int)action,
+                 esp_err_to_name(err));
+        return err;
+    }
+    ESP_LOGW(TAG,
+             "Recovered memory index/MEMORY.md pair action=%d",
+             (int)action);
+    return ESP_OK;
 }
 
 cJSON *claw_memory_find_summary_by_label(cJSON *index_root, const char *label)
@@ -793,20 +820,6 @@ esp_err_t claw_memory_export_markdown_internal(char **out_markdown,
     return ESP_OK;
 }
 
-esp_err_t claw_memory_sync_markdown(const claw_memory_item_list_t *items, cJSON *index_root)
-{
-    char *markdown = NULL;
-    esp_err_t err;
-
-    err = claw_memory_export_markdown_internal(&markdown, items, index_root);
-    if (err != ESP_OK) {
-        return err;
-    }
-    err = write_file_text(s_memory.markdown_path, markdown);
-    free(markdown);
-    return err;
-}
-
 static int claw_memory_capacity_score(const claw_memory_item_t *item)
 {
     int score = 0;
@@ -943,6 +956,7 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
     cJSON *old_index = NULL;
     cJSON *new_index = NULL;
     char *records_text = NULL;
+    char *markdown = NULL;
     claw_memory_item_t *scratch_item = NULL;
     size_t digest_size = 0;
     size_t i;
@@ -1090,12 +1104,16 @@ esp_err_t claw_memory_compact_internal(bool append_digest)
         }
     }
 
-    err = write_file_text(s_memory.records_path, records_text ? records_text : "");
+    /* Publish the derived pair before rewriting the append log: the raw
+     * records (deduplicated only by this rebuild) are not replaced when the
+     * index/MEMORY.md publication fails. */
+    err = claw_memory_export_markdown_internal(&markdown, &compacted, new_index);
     if (err == ESP_OK) {
-        err = claw_memory_save_index(new_index);
+        err = claw_memory_publish_index_markdown(new_index, markdown);
     }
+    free(markdown);
     if (err == ESP_OK) {
-        err = claw_memory_sync_markdown(&compacted, new_index);
+        err = write_file_text(s_memory.records_path, records_text ? records_text : "");
     }
     if (err == ESP_OK && append_digest) {
         claw_memory_append_digest_line("compact", NULL, "rebuild=index+markdown");

@@ -48,6 +48,60 @@ void claw_utils_file_txn_abort(claw_utils_file_txn_t txn);
 
 esp_err_t claw_utils_file_write_atomic(const char *path, const void *data, size_t size);
 
+/* Two bounded staged replacements that form one logical document: for example
+ * a derived index and its human-readable rendering. Both targets must be
+ * distinct regular-file names in the same directory. The helper creates an
+ * exclusive "<first>.claw-pair" directory with a fixed-format journal, stages
+ * both replacements, then renames the first and second target in a journaled,
+ * recoverable order. A fault between the renames leaves enough evidence for
+ * claw_utils_file_pair_txn_recover() to restore the prior pair or keep a
+ * fully verified new pair; it never publishes the staged second file from
+ * recovery. Existing transaction directories are never adopted. The caller
+ * must coordinate writers and enforce path authorization. This is not a FATFS
+ * power-loss atomicity guarantee, and a live reader can still observe the two
+ * renames in sequence. */
+typedef struct claw_utils_file_pair_txn *claw_utils_file_pair_txn_t;
+
+esp_err_t claw_utils_file_pair_txn_begin(const char *first_path,
+                                         const char *second_path,
+                                         claw_utils_file_pair_txn_t *out);
+/* slot 0 is the first path, slot 1 the second. */
+esp_err_t claw_utils_file_pair_txn_write(claw_utils_file_pair_txn_t txn,
+                                         unsigned slot, const void *data, size_t size);
+/* Commit consumes txn on every outcome. Both stages are flushed, synced and
+ * closed before the first rename. On an uncertain publication or failed
+ * rollback, retain the transaction directory and its old/new files; a
+ * subsequent begin returns ESP_ERR_INVALID_STATE until recovery resolves it.
+ * Success means both names hold content-verified replacements. */
+esp_err_t claw_utils_file_pair_txn_commit(claw_utils_file_pair_txn_t txn);
+void claw_utils_file_pair_txn_abort(claw_utils_file_pair_txn_t txn);
+
+typedef enum {
+    CLAW_UTILS_FILE_PAIR_RETAINED = 0,          /* Not resolved; bytes untouched. */
+    CLAW_UTILS_FILE_PAIR_RESTORED,              /* Prior pair verified and restored. */
+    CLAW_UTILS_FILE_PAIR_CLEANED_COMMITTED,     /* Verified new pair kept, metadata removed. */
+    CLAW_UTILS_FILE_PAIR_CLEANED_ABORTED,       /* Unpublished stages removed; prior pair kept. */
+    CLAW_UTILS_FILE_PAIR_CLEANED_STALE,         /* Empty transaction directory removed; no target touched. */
+} claw_utils_file_pair_recovery_t;
+
+/* Resolve the transaction directory derived from first_path for exactly this
+ * pair. Returns ESP_ERR_NOT_FOUND when no transaction exists. Returns
+ * ESP_ERR_INVALID_STATE with RETAINED for a corrupt/ambiguous journal, foreign
+ * entries, size/content mismatches or any state that cannot be proven; every
+ * file is left in place in that case. ESP_OK means out_action is one of the
+ * resolved actions and the two live targets are either both the prior pair or
+ * both a verified replacement. A cleanup-interrupted empty directory is
+ * removed without touching a target (CLEANED_STALE). out_action may be NULL. */
+esp_err_t claw_utils_file_pair_txn_recover(const char *first_path,
+                                           const char *second_path,
+                                           claw_utils_file_pair_recovery_t *out_action);
+
+/* Begin, stage and commit both buffers. */
+esp_err_t claw_utils_file_pair_publish(const char *first_path,
+                                       const void *first_data, size_t first_size,
+                                       const char *second_path,
+                                       const void *second_data, size_t second_size);
+
 /* Move a regular file by rename on the same filesystem. Both source and
  * destination transaction names must be available. Never fall back to
  * copy+delete on a rename error (including EXDEV). Preserve backup and leases

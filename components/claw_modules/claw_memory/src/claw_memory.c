@@ -150,13 +150,18 @@ static esp_err_t claw_memory_store_prepared_item_internal(claw_memory_item_t *it
 
     err = claw_memory_append_record(item);
     if (err == ESP_OK) {
+        char *markdown = NULL;
+
         claw_memory_adjust_summary_stats(index_root, item, 1);
-        claw_memory_item_list_push(&items, item);
-        claw_memory_rebuild_keyword_index(index_root, &items);
-        err = claw_memory_save_index(index_root);
-    }
-    if (err == ESP_OK) {
-        err = claw_memory_sync_markdown(&items, index_root);
+        err = claw_memory_item_list_push(&items, item);
+        if (err == ESP_OK) {
+            claw_memory_rebuild_keyword_index(index_root, &items);
+            err = claw_memory_export_markdown_internal(&markdown, &items, index_root);
+        }
+        if (err == ESP_OK) {
+            err = claw_memory_publish_index_markdown(index_root, markdown);
+        }
+        free(markdown);
     }
     if (err == ESP_OK) {
         claw_memory_append_digest_line(digest_action, item, digest_extra);
@@ -358,6 +363,17 @@ esp_err_t claw_memory_init(const claw_memory_config_t *config)
     if (ensure_dir_recursive(s_memory.session_root_dir) != ESP_OK ||
         ensure_dir_recursive(s_memory.memory_root_dir) != ESP_OK) {
         return ESP_FAIL;
+    }
+
+    /* Resolve an interrupted index/MEMORY.md pair before either file is read
+     * or defaulted.  A retained (ambiguous) transaction fails initialization
+     * instead of exposing a possibly mixed pair. */
+    {
+        esp_err_t recover_err = claw_memory_recover_pair_publication();
+
+        if (recover_err != ESP_OK) {
+            return recover_err;
+        }
     }
 
     if (claw_memory_profile_init_defaults() != ESP_OK) {
@@ -715,24 +731,24 @@ static esp_err_t claw_memory_forget_with_result_unlocked(const char *memory_id,
     claw_memory_adjust_summary_stats(index_root, forgotten, -1);
     claw_memory_remove_unused_summaries(index_root);
     claw_memory_rebuild_keyword_index(index_root, &items);
-    err = claw_memory_save_index(index_root);
-    if (err == ESP_OK) {
+    {
         claw_memory_item_list_t active = {0};
+        char *markdown = NULL;
         size_t i;
 
         for (i = 0; i < items.count; i++) {
             if (!items.items[i].deleted) {
                 err = claw_memory_item_list_push(&active, &items.items[i]);
-                if (err != ESP_OK) {
-                    claw_memory_item_list_free(&active);
-                    cJSON_Delete(index_root);
-                    claw_memory_item_list_free(&items);
-                    free(forgotten);
-                    return err;
-                }
+                if (err != ESP_OK) break;
             }
         }
-        err = claw_memory_sync_markdown(&active, index_root);
+        if (err == ESP_OK) {
+            err = claw_memory_export_markdown_internal(&markdown, &active, index_root);
+        }
+        if (err == ESP_OK) {
+            err = claw_memory_publish_index_markdown(index_root, markdown);
+        }
+        free(markdown);
         claw_memory_item_list_free(&active);
     }
     if (err == ESP_OK) {

@@ -4,6 +4,8 @@ idf_component_register(
         "src/claw_utils_attachment_manifest.c"
         "src/claw_utils_attachment_store.c"
         "src/claw_utils_file.c"
+        "src/claw_utils_file_pair.c"
+        "src/claw_utils_file_pair_recovery.c"
         "src/claw_utils_file_pin.c"
         "src/claw_utils_file_recovery.c"
         "src/claw_utils_string.c"
