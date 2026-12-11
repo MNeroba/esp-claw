@@ -45,6 +45,20 @@
 
 ## 2026-12-10
 
+### Stabilization round 2 — memory source of truth, core wake-up and API bounds
+
+* Long-term memory now reconciles `memory_records.jsonl` (source of truth) with
+  `memory_index.json`/`MEMORY.md` through a `records_revision`; boot and writes
+  rebuild stale derived files, preserve summary metadata, and expose a degraded
+  health state instead of serving a mixed view. Duplicate store can no longer
+  report success over stale derived files.
+* Core response receivers each own an event-group wake bit, eliminating the
+  lost wake-up with concurrent receivers; teardown wakes the full mask.
+* HTTP JSON bodies are bounded before parsing (16 containers / 2048 structural
+  tokens), and config saves fail closed when no rollback snapshot is readable.
+* Indicator tests cover 1/50/100% per-channel scaling; RU/EN text clarifies
+  that Applied is driver acknowledgement, not measured physical brightness.
+
 ### Stabilization round 1 — lossless compaction, pair v2 and recovery walkers
 
 * Memory compaction no longer uses count*512 sizing or silently skips records;

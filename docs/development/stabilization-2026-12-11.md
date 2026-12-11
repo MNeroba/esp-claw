@@ -1,0 +1,69 @@
+# Stabilization pass — 2026-12-11
+
+Base audit: `7b743c0985f1bc44a1e53af017a0dbe9d2ccafa3`.
+Target: ESP32-S3 N16R8, ESP-IDF 5.5.3. This pass does not change the flash
+layout, XIP/PSRAM/GPIO38 configuration, LLM providers/models, DATA/NVS format,
+or the C/ESP-IDF/FreeRTOS architecture. Hardware/destructive gates remain
+separate and require owner agreement.
+
+## Status
+
+| # | Priority | Area | Status | Evidence / residual |
+|---|---|---|---|---|
+| 1 | P0 | Memory compaction | **DONE** | `60dcf2e4`, `94606b25`: bounded builder, lossless serialization, long-line reader, fail-closed OOM/I/O/full-FS tests, ASan/UBSan. |
+| 2 | P0 | Memory source of truth | **DONE** | `e7d3ef21`: `records_revision` in the index, boot/write reconciliation from `memory_records.jsonl`, degraded health, duplicate-store and compaction-boundary tests. |
+| 3 | P1 | Pair transactions | **DONE** | `45519074`: journal v2 with prior CRCs; conservative v1 recovery; same-size/corrupt/truncated tests. |
+| 4 | P1 | Automation consistency | **DONE** | `e68e1337`: readdir errors fail closed; store mutex around definition/instruction publication and execution snapshot; recovery tests. |
+| 5 | P1 | Agent Core lifecycle | **DONE** | `4cefeb9f`: per-receiver wake bits, teardown mask, multi-receiver dispatch and lifecycle/tool-loop tests. |
+| 6 | P1 | API/config security | **DONE** | `e745cebb`: 16-container/2048-token pre-parse bound, config rollback fail-closed, endpoint matrix and fault tests. |
+| 7 | P1 | Attachment lifecycle | IN PROGRESS | Manifest capacity/recovery already host-tested; final audit pending. |
+| 8 | P1 | Backup/export | IN PROGRESS | TAR/export checks exist; pagination/hash/readdir audit pending. |
+| 9 | P1 | RGB indicator | **DONE (host)** | `e167f103`: 1/50/100% scaling and channel order tests; RU/EN wording clarifies "Applied" is driver acknowledgement, not physical brightness. Device visual check pending. |
+| 10 | P1 | Memory/perf | IN PROGRESS | Bounded estimators and context tests exist; image/long-session/PSRAM measurements pending. |
+
+## Memory consistency contract
+
+* `memory_records.jsonl` is the append log and the only source of truth.
+* `memory_index.json` carries `records_revision` =
+  `fnv1a64:<16 hex>:<decimal byte size>` computed from the exact retained bytes.
+* `memory_index.json` and `MEMORY.md` are one recoverable pair.
+* At boot, after pair recovery, a missing/mismatched revision rebuilds the
+  derived pair from records. Summary ids/labels, `next_summary_id` and the
+  digest watermark are preserved where valid; raw records are never rewritten.
+* A failed rebuild does not abort boot. `claw_memory_get_health()` reports
+  `DEGRADED`, `claw_memory_is_ready()` is false, and writes/memory reads return
+  explicit errors until a later write/boot reconciles successfully.
+* Store/update/forget reconcile before mutation, so a duplicate-store early
+  return cannot report success over stale derived files. An append that cannot
+  publish the pair returns an error and marks degraded.
+* Compaction publishes the index/MEMORY.md pair carrying the revision of the
+  exact new records bytes, then rewrites records atomically. If the rewrite
+  fails, the old records remain and the next boot/operation rebuilds from them.
+* Residual: host tests do not prove FATFS rename durability/power-loss
+  ordering; FNV detects accidental divergence, not adversarial writers; a
+  failed compaction digest watermark can be newer than the retained records.
+
+## Core response wake-up contract
+
+A completed response push broadcasts one event-group bit per registered
+receiver. Receivers clear only their own bit; the shared bit remains the
+teardown/fallback signal. Teardown signals the whole registered mask before
+waiting for readers. The fallback path (24th receiver or busy mailbox lock)
+re-scans every 50 ms within the caller's deadline.
+
+## API bounds
+
+Every HTTP JSON body is a complete object, duplicate-key-free, NUL-free and at
+most 32 KiB. Before cJSON parses it, the shared reader rejects more than 16
+nested containers or 2048 structural tokens (containers, strings, commas,
+colons), counting outside strings only. This bounds recursion on the 12 KiB HTTP
+task stack and worst-case cJSON allocation. Config saves refuse to start when
+the previous 45-field snapshot cannot be read, so rollback is never silently
+unavailable.
+
+## Hardware gates still open
+
+FATFS power-loss/rename durability, BLE presence, Wi-Fi reconnect stress,
+Telegram live send/retry, MCP SDK, restore/migration and MODE-01 semantics need
+the board or owner decisions. No hardware test is implied by the host evidence
+above.
