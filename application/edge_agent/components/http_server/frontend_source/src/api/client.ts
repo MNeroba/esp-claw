@@ -59,7 +59,7 @@ export type AppConfig = {
 };
 
 /** Server-side configuration groups (must stay in sync with
- * CONFIG_FIELDS in http_server_config_api.c). */
+ * the field table in app_config/app_config_validate.c). */
 export type ConfigGroup = 'wifi' | 'llm' | 'im' | 'search' | 'capabilities' | 'skills' | 'time' | 'memory' | 'indicator' | 'mcp';
 
 export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {

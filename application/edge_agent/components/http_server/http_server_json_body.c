@@ -101,6 +101,64 @@ static bool node_has_duplicate_keys(const cJSON *node)
     return false;
 }
 
+/* cJSON decodes \u0000 to a NUL byte inside the string and keeps writing
+ * after it, so the tree no longer reveals the full value to strlen()-based
+ * readers. Reject the escape at the raw-body boundary, including in keys.
+ * Escaped backslashes are consumed as one escape, so the literal text
+ * "\\u0000" remains an ordinary accepted string. */
+static bool string_has_nul_escape(const char *body, size_t length)
+{
+    bool in_string = false;
+    size_t index = 0;
+
+    while (index < length) {
+        unsigned char c = (unsigned char)body[index];
+        if (!in_string) {
+            if (c == '"') {
+                in_string = true;
+            }
+            index++;
+            continue;
+        }
+        if (c == '"') {
+            in_string = false;
+            index++;
+            continue;
+        }
+        if (c != '\\') {
+            index++;
+            continue;
+        }
+        if (index + 1 >= length) {
+            return false; /* malformed; the parser rejects it */
+        }
+        if (body[index + 1] != 'u') {
+            index += 2;
+            continue;
+        }
+        if (index + 5 >= length) {
+            return false; /* malformed; the parser rejects it */
+        }
+        bool all_zero = true;
+        for (size_t i = 2; i <= 5; i++) {
+            char hex = body[index + i];
+            if (!((hex >= '0' && hex <= '9') ||
+                  (hex >= 'a' && hex <= 'f') ||
+                  (hex >= 'A' && hex <= 'F'))) {
+                return false; /* malformed; the parser rejects it */
+            }
+            if (hex != '0') {
+                all_zero = false;
+            }
+        }
+        if (all_zero) {
+            return true;
+        }
+        index += 6;
+    }
+    return false;
+}
+
 http_server_json_body_result_t http_server_json_body_parse(const char *body,
                                                            size_t body_length,
                                                            cJSON **out_root)
@@ -116,8 +174,10 @@ http_server_json_body_result_t http_server_json_body_parse(const char *body,
         return HTTP_SERVER_JSON_BODY_TOO_LARGE;
     }
     /* A literal NUL can never appear in valid JSON and would terminate the
-     * C-string cJSON hands to later cJSON_GetObjectItem* lookups. */
-    if (memchr(body, '\0', body_length) != NULL) {
+     * C-string cJSON hands to later cJSON_GetObjectItem* lookups. An escaped
+     * \u0000 is decoded to the same unusable NUL byte, so reject it too. */
+    if (memchr(body, '\0', body_length) != NULL ||
+            string_has_nul_escape(body, body_length)) {
         return HTTP_SERVER_JSON_BODY_INVALID;
     }
 

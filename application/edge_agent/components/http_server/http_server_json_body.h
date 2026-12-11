@@ -29,6 +29,9 @@ typedef enum {
  *  followed only by JSON whitespace (space, tab, CR, LF). The input is never
  *  modified and does not need to be NUL-terminated.
  *
+ *  Literal NULs and escaped \u0000 sequences are rejected, because cJSON
+ *  decodes the latter to a NUL byte that later string readers cannot see.
+ *
  *  Duplicate object keys are rejected recursively, including objects nested
  *  inside arrays. Keys are compared as cJSON stores them, after JSON escape
  *  decoding, so a literal key and its escaped spelling collide. This keeps

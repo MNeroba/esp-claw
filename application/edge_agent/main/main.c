@@ -113,13 +113,26 @@ static esp_err_t main_get_storage_info(uint64_t *total_bytes, uint64_t *free_byt
     return app_fs_get_storage_space(NULL, total_bytes, free_bytes);
 }
 
+static esp_err_t main_validate_config(const app_config_t *config)
+{
+    app_config_validation_error_t error = {0};
+    esp_err_t err = app_config_validate(config, &error);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Invalid config field %s: %s",
+                 error.field ? error.field : "(snapshot)",
+                 error.message ? error.message : esp_err_to_name(err));
+    }
+    return err;
+}
+
 static esp_err_t main_save_config(const app_config_t *config)
 {
     esp_err_t err;
     app_claw_config_t *claw_config = NULL;
 
     ESP_RETURN_ON_FALSE(config, ESP_ERR_INVALID_ARG, TAG, "config is NULL");
-    ESP_RETURN_ON_ERROR(app_config_validate_wifi(config, NULL), TAG, "Invalid Wi-Fi config");
+    ESP_RETURN_ON_ERROR(main_validate_config(config), TAG, "Invalid config snapshot");
 
     err = app_config_save(config);
     if (err != ESP_OK) {
@@ -187,7 +200,10 @@ static esp_err_t main_save_claw_config(const app_claw_config_t *config, void *us
         return err;
     }
     main_copy_claw_to_app_config(config, app_config);
-    err = app_config_save(app_config);
+    err = main_validate_config(app_config);
+    if (err == ESP_OK) {
+        err = app_config_save(app_config);
+    }
     free(app_config);
     return err;
 }

@@ -17,8 +17,8 @@ extern "C" {
  *
  * Add a new secret here once; config GET masking, config POST
  * keep-placeholder handling and diagnostic redaction all derive from this
- * list. Keep it in sync with app_config_t and the Web UI's
- * SECRET_CONFIG_FIELDS.
+ * list. Keep it in sync with the field table in
+ * app_config/app_config_validate.c and the Web UI's SECRET_CONFIG_FIELDS.
  */
 #define HTTP_SERVER_SECRET_CONFIG_FIELDS(X) \
     X(wifi_password) \

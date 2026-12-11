@@ -4,12 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "http_server_priv.h"
+#include "http_server_config_patch.h"
 #include "http_server_secrets.h"
-#include "app_capabilities.h"
-#include "claw_context_budget.h"
 
-#include <ctype.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,11 +17,11 @@
 /*
  * Field catalogue
  *
- * Every NVS-backed config field is described here along with the group it
- * belongs to. The WebUI addresses fields by `name`; the C side stores them
- * in `app_config_t` at the given offset. Keeping the table in one place
- * lets both the GET (partial read) and POST (partial write) handlers share
- * the same serialisation logic.
+ * The single field table (name, group, NVS key, default, offset and value
+ * rule) lives in app_config/app_config_validate.c and is consumed here via
+ * app_config_field_*. GET serializes a partial read of that table; POST
+ * validates and applies one partial update through
+ * http_server_config_patch.c before a single save.
  *
  * Credential fields are NOT marked here. Their single source of truth is
  * HTTP_SERVER_SECRET_CONFIG_FIELDS in http_server_secrets.h, which also
@@ -35,75 +34,6 @@
  * still treats `llm_base_url` as credential-bearing because it can embed URL
  * userinfo (see http_server_status_collect.c and http_server_llm_test_support.c).
  */
-
-#define CONFIG_FIELD(group, field) { \
-    #field, (group), \
-    offsetof(app_config_t, field), \
-    sizeof(((app_config_t *)0)->field) \
-}
-
-typedef struct {
-    const char *name;
-    const char *group;
-    size_t offset;
-    size_t size;
-} config_field_def_t;
-
-static const config_field_def_t CONFIG_FIELDS[] = {
-    CONFIG_FIELD("wifi",         wifi_ssid),
-    CONFIG_FIELD("wifi",         wifi_password),
-    CONFIG_FIELD("wifi",         ap_ssid),
-    CONFIG_FIELD("wifi",         ap_password),
-    CONFIG_FIELD("wifi",         ap_behavior),
-
-    CONFIG_FIELD("llm",          llm_api_key),
-    CONFIG_FIELD("llm",          llm_backend_type),
-    CONFIG_FIELD("llm",          llm_endpoint_provider),
-    CONFIG_FIELD("llm",          llm_model),
-    CONFIG_FIELD("llm",          llm_base_url),
-    CONFIG_FIELD("llm",          llm_auth_type),
-    CONFIG_FIELD("llm",          llm_timeout_ms),
-    CONFIG_FIELD("llm",          llm_max_tokens),
-    CONFIG_FIELD("llm",          llm_default_image_max_bytes),
-    CONFIG_FIELD("llm",          llm_max_tokens_field),
-    CONFIG_FIELD("llm",          llm_reasoning_effort),
-    CONFIG_FIELD("llm",          llm_supports_tools),
-    CONFIG_FIELD("llm",          llm_supports_vision),
-    CONFIG_FIELD("llm",          llm_image_remote_url_only),
-    CONFIG_FIELD("llm",          image_quality),
-    CONFIG_FIELD("llm",          image_auto_optimize),
-    CONFIG_FIELD("im",           session_retention_days),
-    CONFIG_FIELD("memory",       memory_mode),
-    CONFIG_FIELD("memory",       auto_compaction),
-    CONFIG_FIELD("memory",       context_target_tokens),
-    CONFIG_FIELD("memory",       recent_messages),
-    CONFIG_FIELD("memory",       summary_budget),
-
-    CONFIG_FIELD("im",           tg_bot_token),
-    CONFIG_FIELD("im",           tg_admin_user_id),
-    CONFIG_FIELD("im",           tg_send_reasoning),
-    CONFIG_FIELD("im",           tg_language),
-    CONFIG_FIELD("im",           tg_live_progress),
-    CONFIG_FIELD("im",           tg_notifications),
-    CONFIG_FIELD("im",           tg_quick_actions),
-    CONFIG_FIELD("im",           tg_auto_register),
-
-    CONFIG_FIELD("search",       search_brave_key),
-    CONFIG_FIELD("search",       search_provider),
-    CONFIG_FIELD("search",       search_tavily_key),
-    CONFIG_FIELD("search",       search_http_allowlist),
-    CONFIG_FIELD("mcp",          mcp_policy),
-
-    CONFIG_FIELD("capabilities", enabled_cap_groups),
-    CONFIG_FIELD("capabilities", llm_visible_cap_groups),
-
-    CONFIG_FIELD("skills",       enabled_lua_modules),
-
-    CONFIG_FIELD("time",         time_timezone),
-    CONFIG_FIELD("indicator",    led_indicator),
-};
-
-static const size_t CONFIG_FIELD_COUNT = sizeof(CONFIG_FIELDS) / sizeof(CONFIG_FIELDS[0]);
 
 static const char *TAG = "http_config_api";
 
@@ -139,78 +69,20 @@ static bool csv_contains(const char *csv, const char *token)
     return false;
 }
 
-static bool field_matches_filter(const config_field_def_t *field,
+static bool field_matches_filter(const app_config_field_t *field,
                                  const char *groups_csv,
                                  const char *fields_csv)
 {
     if (!groups_csv && !fields_csv) {
         return true;
     }
-    if (groups_csv && csv_contains(groups_csv, field->group)) {
+    if (groups_csv && csv_contains(groups_csv, app_config_field_group(field))) {
         return true;
     }
-    if (fields_csv && csv_contains(fields_csv, field->name)) {
+    if (fields_csv && csv_contains(fields_csv, app_config_field_name(field))) {
         return true;
     }
     return false;
-}
-
-static const char *field_value(const app_config_t *config, const config_field_def_t *field)
-{
-    return ((const char *)config) + field->offset;
-}
-
-static char *field_mutable(app_config_t *config, const config_field_def_t *field)
-{
-    return ((char *)config) + field->offset;
-}
-
-static bool is_positive_decimal_string(const char *value)
-{
-    const unsigned char *cursor = (const unsigned char *)value;
-
-    if (!cursor || !cursor[0]) {
-        return false;
-    }
-    if (cursor[0] == '0') {
-        return false;
-    }
-
-    while (*cursor) {
-        if (!isdigit(*cursor)) {
-            return false;
-        }
-        cursor++;
-    }
-
-    return true;
-}
-
-static bool is_boolean_string(const char *value)
-{
-    return value &&
-           (strcmp(value, "true") == 0 ||
-            strcmp(value, "false") == 0 ||
-            strcmp(value, "1") == 0 ||
-            strcmp(value, "0") == 0);
-}
-
-static bool is_reasoning_effort(const char *value)
-{
-    /* Empty selects the backend default, including models without an effort list. */
-    return value &&
-           (value[0] == '\0' || strcmp(value, "none") == 0 ||
-            strcmp(value, "minimal") == 0 ||
-            strcmp(value, "low") == 0 ||
-            strcmp(value, "medium") == 0 ||
-            strcmp(value, "high") == 0 ||
-            strcmp(value, "xhigh") == 0 ||
-            strcmp(value, "max") == 0);
-}
-
-static esp_err_t validate_wifi_config_fields(const app_config_t *config, const char **message)
-{
-    return app_config_validate_wifi(config, message);
 }
 
 static esp_err_t emit_config(httpd_req_t *req,
@@ -228,18 +100,19 @@ static esp_err_t emit_config(httpd_req_t *req,
         return ESP_ERR_NO_MEM;
     }
 
-    for (size_t i = 0; i < CONFIG_FIELD_COUNT; i++) {
-        const config_field_def_t *field = &CONFIG_FIELDS[i];
+    for (size_t i = 0; i < app_config_field_count(); i++) {
+        const app_config_field_t *field = app_config_field_at(i);
         if (!field_matches_filter(field, groups_csv, fields_csv)) {
             continue;
         }
-        const char *raw = field_value(config, field);
-        if (http_server_config_field_is_secret(field->name)) {
+        const char *raw = app_config_field_value(config, field);
+        const char *name = app_config_field_name(field);
+        if (http_server_config_field_is_secret(name)) {
             char masked[HTTP_SERVER_SECRET_PLACEHOLDER_LEN + 1];
             http_server_secret_present(raw, masked, sizeof(masked));
-            http_server_json_add_string(root, field->name, masked);
+            http_server_json_add_string(root, name, masked);
         } else {
-            http_server_json_add_string(root, field->name, raw);
+            http_server_json_add_string(root, name, raw);
         }
     }
 
@@ -292,18 +165,18 @@ static esp_err_t config_get_handler(httpd_req_t *req)
         cJSON *groups = meta ? cJSON_CreateArray() : NULL;
         cJSON *fields = meta ? cJSON_CreateArray() : NULL;
         if (meta && groups && fields) {
-            for (size_t i = 0; i < CONFIG_FIELD_COUNT; i++) {
-                const config_field_def_t *field = &CONFIG_FIELDS[i];
+            for (size_t i = 0; i < app_config_field_count(); i++) {
+                const app_config_field_t *field = app_config_field_at(i);
                 cJSON *entry = cJSON_CreateObject();
                 if (entry) {
-                    cJSON_AddStringToObject(entry, "name", field->name);
-                    cJSON_AddStringToObject(entry, "group", field->group);
+                    cJSON_AddStringToObject(entry, "name", app_config_field_name(field));
+                    cJSON_AddStringToObject(entry, "group", app_config_field_group(field));
                     cJSON_AddItemToArray(fields, entry);
                 }
             }
 
-            for (size_t i = 0; i < CONFIG_FIELD_COUNT; i++) {
-                const char *name = CONFIG_FIELDS[i].group;
+            for (size_t i = 0; i < app_config_field_count(); i++) {
+                const char *name = app_config_field_group(app_config_field_at(i));
                 bool seen = false;
                 cJSON *existing = NULL;
                 cJSON_ArrayForEach(existing, groups) {
@@ -334,6 +207,13 @@ static esp_err_t config_get_handler(httpd_req_t *req)
     return send_err;
 }
 
+static esp_err_t config_save_service(const app_config_t *config, void *user_ctx)
+{
+    http_server_ctx_t *ctx = user_ctx;
+
+    return ctx->services.save_config(config);
+}
+
 static esp_err_t config_post_handler(httpd_req_t *req)
 {
     if (!http_server_auth_require(req)) return ESP_OK;
@@ -360,207 +240,44 @@ static esp_err_t config_post_handler(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON body");
     }
 
-    /* Partial writes: only fields present in the JSON body are applied.
-     * Empty string is a valid value (lets the client clear a slot). */
-    size_t applied_count = 0;
-    bool wifi_changed = false;
-
-    for (size_t i = 0; i < CONFIG_FIELD_COUNT; i++) {
-        const config_field_def_t *field = &CONFIG_FIELDS[i];
-        cJSON *item = cJSON_GetObjectItemCaseSensitive(root, field->name);
-        if (!item) {
-            continue;
-        }
-        if (!cJSON_IsString(item)) {
-            cJSON_Delete(root);
-            free(config);
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                                       "Configuration values must be strings");
-        }
-        if (strlen(item->valuestring) >= field->size) {
-            cJSON_Delete(root);
-            free(config);
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                                       "Configuration value is too long");
-        }
-        /* A GET response represents any stored secret as an all-asterisk
-         * placeholder. If a client echoes it back, keep the value already
-         * loaded from NVS (or keep it empty) instead of overwriting it with a
-         * non-secret placeholder or a truncated variant of it. An empty string
-         * is still an explicit clear and a different value still replaces it. */
-        if (http_server_config_field_is_secret(field->name) &&
-                http_server_secret_is_placeholder(item->valuestring)) {
-            applied_count++;
-            continue;
-        }
-        if (strcmp(field->name, "search_provider") == 0 &&
-                (!cJSON_IsString(item) || (strcmp(item->valuestring, "tavily") != 0 &&
-                 strcmp(item->valuestring, "brave") != 0))) {
-            cJSON_Delete(root);
-            free(config);
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "search_provider must be tavily or brave");
-        }
-        if (item && strcmp(field->name, "mcp_policy") == 0 &&
-                (!cJSON_IsString(item) || !app_capabilities_mcp_policy_valid(item->valuestring))) {
-            cJSON_Delete(root);
-            free(config);
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid or unsupported MCP policy");
-        }
-        if (item && strcmp(field->name, "summary_budget") == 0) {
-            const char *value = cJSON_GetStringValue(item);
-            unsigned number = 0;
-            if (value && value[0] && strlen(value) <= 4) {
-                for (const char *p = value; *p; ++p) {
-                    if (*p < '0' || *p > '9') { number = 0; break; }
-                    number = number * 10U + (unsigned)(*p - '0');
-                }
-            }
-            if (number < 128 || number > 1024) {
-                cJSON_Delete(root); free(config);
-                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Summary budget must be 128-1024");
-            }
-        }
-        if (item && strcmp(field->name, "auto_compaction") == 0 &&
-                (!cJSON_IsString(item) || !is_boolean_string(item->valuestring))) {
-            cJSON_Delete(root); free(config);
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid auto compaction setting");
-        }
-        if (item && strcmp(field->name, "context_target_tokens") == 0) {
-            uint32_t target;
-            if (!cJSON_IsString(item) || !claw_context_budget_parse(item->valuestring, &target)) {
-                cJSON_Delete(root);
-                free(config);
-                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Context budget must be 0 or 4096-131072");
-            }
-        }
-        if (item && strcmp(field->name, "led_indicator") == 0) {
-            app_indicator_config_t parsed;
-            if (!cJSON_IsString(item) || !app_indicator_parse(item->valuestring, &parsed)) {
-                cJSON_Delete(root);
-                free(config);
-                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid LED indicator settings");
-            }
-        }
-        if (strcmp(field->name, "llm_timeout_ms") == 0 &&
-                !is_positive_decimal_string(item->valuestring)) {
-            cJSON_Delete(root);
-            free(config);
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                                       "llm_timeout_ms must be a positive integer");
-        }
-        if (strcmp(field->name, "recent_messages") == 0) {
-            unsigned number = 0;
-            const char *p = item->valuestring;
-            if (!p[0] || strlen(p) > 3) number = 0;
-            for (; *p; ++p) {
-                if (*p < '0' || *p > '9') { number = 0; break; }
-                number = number * 10U + (unsigned)(*p - '0');
-            }
-            if (number < 1 || number > 50) {
-                cJSON_Delete(root);
-                free(config);
-                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                                           "recent_messages must be 1-50");
-            }
-        }
-        if (strcmp(field->name, "llm_max_tokens") == 0 ||
-                strcmp(field->name, "llm_default_image_max_bytes") == 0) {
-            if (!is_positive_decimal_string(item->valuestring)) {
-                cJSON_Delete(root);
-                free(config);
-                return httpd_resp_send_err(req,
-                                           HTTPD_400_BAD_REQUEST,
-                                           strcmp(field->name, "llm_max_tokens") == 0 ?
-                                               "llm_max_tokens must be a positive integer" :
-                                               "llm_default_image_max_bytes must be a positive integer");
-            }
-        }
-        if (strcmp(field->name, "memory_mode") == 0 &&
-                strcmp(item->valuestring, "off") != 0 &&
-                strcmp(item->valuestring, "manual") != 0 &&
-                strcmp(item->valuestring, "smart") != 0) {
-            cJSON_Delete(root);
-            free(config);
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                                       "memory_mode must be off, manual or smart");
-        }
-        if (strcmp(field->name, "session_retention_days") == 0 &&
-                strcmp(item->valuestring, "0") != 0 &&
-                strcmp(item->valuestring, "7") != 0 &&
-                strcmp(item->valuestring, "14") != 0 &&
-                strcmp(item->valuestring, "30") != 0 &&
-                strcmp(item->valuestring, "90") != 0) {
-            cJSON_Delete(root);
-            free(config);
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                                       "session_retention_days must be 0, 7, 14, 30 or 90");
-        }
-        if (strcmp(field->name, "image_quality") == 0 &&
-                strcmp(item->valuestring, "fast") != 0 &&
-                strcmp(item->valuestring, "balanced") != 0 &&
-                strcmp(item->valuestring, "high") != 0) {
-            cJSON_Delete(root);
-            free(config);
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                                       "image_quality must be fast, balanced or high");
-        }
-        if ((strcmp(field->name, "llm_supports_tools") == 0 ||
-                strcmp(field->name, "llm_supports_vision") == 0 ||
-                strcmp(field->name, "llm_image_remote_url_only") == 0 ||
-                strcmp(field->name, "tg_send_reasoning") == 0 ||
-                strcmp(field->name, "tg_live_progress") == 0 ||
-                strcmp(field->name, "tg_notifications") == 0 ||
-                strcmp(field->name, "tg_quick_actions") == 0 ||
-                strcmp(field->name, "image_auto_optimize") == 0 ||
-                strcmp(field->name, "tg_auto_register") == 0) &&
-                !is_boolean_string(item->valuestring)) {
-            cJSON_Delete(root);
-            free(config);
-            return httpd_resp_send_err(req,
-                                       HTTPD_400_BAD_REQUEST,
-                                       "Boolean settings must be true/false");
-        }
-        if (strcmp(field->name, "llm_reasoning_effort") == 0 &&
-                !is_reasoning_effort(item->valuestring)) {
-            cJSON_Delete(root);
-            free(config);
-            return httpd_resp_send_err(req,
-                                       HTTPD_400_BAD_REQUEST,
-                                       "llm_reasoning_effort must be empty or none/minimal/low/medium/high/xhigh/max");
-        }
-        strlcpy(field_mutable(config, field), item->valuestring, field->size);
-        wifi_changed = wifi_changed || strcmp(field->group, "wifi") == 0;
-        applied_count++;
-    }
-
+    http_server_config_patch_result_t patch = {0};
+    err = http_server_config_apply_patch_and_save(config,
+                                                  root,
+                                                  config_save_service,
+                                                  ctx,
+                                                  &patch);
     cJSON_Delete(root);
-
-    if (applied_count == 0) {
-        free(config);
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                                   "Request did not contain any recognised fields");
-    }
-
-    const char *wifi_config_error = NULL;
-    err = validate_wifi_config_fields(config, &wifi_config_error);
     if (err != ESP_OK) {
+        if (err == ESP_ERR_NO_MEM) {
+            free(config);
+            httpd_resp_send_500(req);
+            return err;
+        }
+        if (err == ESP_ERR_INVALID_ARG && patch.message) {
+            char detail[192];
+            if (patch.field[0] && patch.message) {
+                snprintf(detail, sizeof(detail), "%s: %s", patch.field, patch.message);
+            } else if (patch.message) {
+                snprintf(detail, sizeof(detail), "%s", patch.message);
+            } else {
+                snprintf(detail, sizeof(detail), "Invalid configuration");
+            }
+            free(config);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, detail);
+        }
         free(config);
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, wifi_config_error);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to save config");
     }
 
-    err = ctx->services.save_config(config);
-    if (err == ESP_OK && wifi_changed) {
+    if (patch.wifi_changed) {
         ESP_LOGI(TAG, "Saved Web Wi-Fi config: sta_ssid=%s ap_ssid=%s ap_behavior=%s",
                  config->wifi_ssid,
                  config->ap_ssid[0] ? config->ap_ssid : "(auto:mac-suffix)",
                  config->ap_behavior);
     }
+    ESP_LOGI(TAG, "Saved %u config field%s",
+             (unsigned)patch.applied, patch.applied == 1 ? "" : "s");
     free(config);
-    if (err != ESP_OK) {
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to save config");
-    }
-
-    ESP_LOGI(TAG, "Saved %u config field%s", (unsigned)applied_count, applied_count == 1 ? "" : "s");
 
     cJSON *resp = cJSON_CreateObject();
     if (!resp) {
@@ -568,7 +285,7 @@ static esp_err_t config_post_handler(httpd_req_t *req)
         return httpd_resp_sendstr(req, "{\"ok\":true}");
     }
     cJSON_AddBoolToObject(resp, "ok", true);
-    cJSON_AddNumberToObject(resp, "applied", (double)applied_count);
+    cJSON_AddNumberToObject(resp, "applied", (double)patch.applied);
     http_server_json_add_string(resp, "message",
                                 "Saved. Restart the device to apply Wi-Fi, core LLM, capability, and Lua module changes.");
     return http_server_send_json_response(req, resp);

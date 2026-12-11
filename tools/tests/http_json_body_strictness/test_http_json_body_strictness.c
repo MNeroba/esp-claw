@@ -142,6 +142,19 @@ static void test_embedded_nul(void)
     expect_invalid_n(nul_at_end, sizeof(nul_at_end));
     expect_invalid_n(nul_only, sizeof(nul_only));
     expect_invalid_n("{\"a\":1}\0   ", 10);
+
+    /* cJSON decodes \u0000 to a NUL byte inside the string and continues
+     * writing after it, so the parsed tree no longer exposes the full value.
+     * Reject the escape in values and keys at the raw-body boundary. */
+    expect_invalid("{\"a\":\"x\\u0000y\"}");
+    expect_invalid("{\"a\":\"\\u0000\"}");
+    expect_invalid("{\"a\\u0000b\":1}");
+    expect_invalid("{\"a\":\"x\\u0000y\",\"b\":1}");
+
+    /* An escaped backslash makes "u0000" ordinary text, not a NUL escape. */
+    expect_ok("{\"a\":\"x\\\\u0000y\"}");
+    expect_ok("{\"a\\\\u0000b\":1}");
+    expect_ok("{\"a\":\"\\u00e9\"}");
 }
 
 static void test_malformed_documents(void)

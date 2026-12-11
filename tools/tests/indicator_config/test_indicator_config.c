@@ -50,6 +50,13 @@ static bool s_fail_next_set_many;
 static int s_indicator_writes;
 static char s_namespace[16];
 
+/* The production field validator references the application MCP policy
+ * check; this focused indicator test does not exercise it. */
+bool app_capabilities_mcp_policy_valid(const char *policy)
+{
+    return policy != NULL;
+}
+
 /* ── Portable helpers and the fake settings store ────────────────────── */
 
 size_t host_strlcpy(char *dst, const char *src, size_t size)

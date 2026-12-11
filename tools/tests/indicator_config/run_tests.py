@@ -90,6 +90,7 @@ def main():
         binary = work / 'test_indicator_config'
         sources = [
             str(APP / 'components/app_config/app_config.c'),
+            str(APP / 'components/app_config/app_config_validate.c'),
             str(APP / 'components/app_config/app_indicator.c'),
             str(HERE / 'test_indicator_config.c'),
         ]
