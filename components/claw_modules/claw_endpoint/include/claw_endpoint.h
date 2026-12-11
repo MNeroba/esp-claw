@@ -113,10 +113,31 @@ typedef struct {
 /**
  * @brief Register an endpoint provider.
  *
- * Register during startup, before any endpoint is created. `id` and `ops`
- * must stay valid for the lifetime of the application.
+ * Register during startup, before any endpoint is created or concurrent
+ * configuration validation runs. `id` and `ops` must stay valid for the
+ * lifetime of the application.
  */
 esp_err_t claw_endpoint_register_provider(const char *id, const claw_endpoint_provider_ops_t *ops);
+
+/** @brief Number of provider IDs currently known (built-in static + registered). */
+size_t claw_endpoint_provider_registry_count(void);
+
+/**
+ * @brief Provider ID at @p index, or NULL when @p index is out of range.
+ *
+ * Index 0 is the built-in static provider; registered providers follow in
+ * registration order (newest first). The returned pointer is borrowed and
+ * remains valid for the application lifetime.
+ */
+const char *claw_endpoint_provider_registry_id_at(size_t index);
+
+/**
+ * @brief True when @p id would select a provider at claw_endpoint_create().
+ *
+ * Matching is exact (case-sensitive), mirroring the runtime lookup. NULL and
+ * the empty string select the static provider and return true.
+ */
+bool claw_endpoint_provider_registry_contains(const char *id);
 
 /** @brief Check a configuration. NULL or empty provider_id selects the static provider. */
 bool claw_endpoint_is_configured(const char *provider_id, const claw_endpoint_config_t *config);

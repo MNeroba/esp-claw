@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "claw_llm_registry.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 

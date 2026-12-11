@@ -224,6 +224,17 @@ static int cmd_wifi_set(bool apply_now)
         return log_error("set", err, validation_message ? validation_message : "invalid_ap_config");
     }
 
+    /* This path saves the whole snapshot, so the same field/domain/registry
+     * contract as every other save path must hold; otherwise an unrelated
+     * legacy invalid LLM backend/provider ID would be republished here. */
+    app_config_validation_error_t snapshot_error = {0};
+    err = app_config_validate(config, &snapshot_error);
+    if (err != ESP_OK) {
+        free(config);
+        return log_error("set", err, snapshot_error.message ? snapshot_error.message
+                                                           : "invalid_config");
+    }
+
     err = app_config_save(config);
     if (err != ESP_OK) {
         free(config);

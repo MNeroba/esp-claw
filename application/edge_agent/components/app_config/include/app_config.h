@@ -100,6 +100,38 @@ esp_err_t app_config_validate_wifi(const app_config_t *config, const char **mess
 void app_config_to_claw(const app_config_t *config, app_claw_config_t *out);
 const char *app_config_get_timezone(const app_config_t *config);
 
+/*
+ * ── Runtime-registry existence probes ────────────────────────────────
+ *
+ * llm_backend_type and llm_endpoint_provider name entries in the LLM
+ * backend and endpoint-provider registries. Their syntax is always
+ * validated by the field table. The composition root installs these live
+ * probes once those registries are available; field and snapshot
+ * validation then also reject a non-empty ID that the registry does not
+ * currently contain.
+ *
+ * Probes are called on every validation, so a registration performed
+ * after boot is accepted by the next save without reloading configuration.
+ * app_config_load() never calls validation, so a stored ID whose
+ * registration has not run yet still loads; the next save fails closed
+ * until that registration exists (or the caller retries after it).
+ *
+ * While no probe is installed (or after clearing it with NULL), validation
+ * keeps the historical syntax-only contract used by boot-time loading and
+ * hosts that do not link the LLM runtime. Install both probes from the
+ * composition root before the HTTP configuration API can save, and do not
+ * replace them while a validation call is in flight.
+ */
+typedef struct {
+    /** True when the backend ID currently exists in the LLM backend registry. */
+    bool (*backend_registered)(const char *backend_type);
+    /** True when the provider ID currently exists in the endpoint registry. */
+    bool (*endpoint_provider_registered)(const char *provider_id);
+} app_config_llm_registry_probes_t;
+
+/* Install a copy of the probes, or clear them when probes is NULL. */
+void app_config_set_llm_registry_probes(const app_config_llm_registry_probes_t *probes);
+
 /* ── Field catalogue ─────────────────────────────────────────────────── */
 
 size_t app_config_field_count(void);

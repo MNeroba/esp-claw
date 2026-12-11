@@ -335,6 +335,8 @@ static esp_err_t create_endpoint(claw_llm_runtime_t *runtime,
 
     if (err == ESP_ERR_INVALID_ARG) {
         *out_error_message = strdup("Invalid LLM endpoint settings");
+    } else if (err == ESP_ERR_NOT_FOUND) {
+        *out_error_message = strdup("Unknown LLM endpoint provider");
     } else if (err != ESP_OK) {
         *out_error_message = strdup("Failed to create LLM endpoint");
     }

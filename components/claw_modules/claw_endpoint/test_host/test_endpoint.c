@@ -10,6 +10,7 @@
 
 #include "claw_endpoint.h"
 #include "claw_http.h"
+#include "claw_llm_registry.h"
 #include "llm/claw_llm_runtime.h"
 #include "llm/claw_llm_http_transport.h"
 #include "llm/claw_llm_reservation.h"
@@ -281,6 +282,31 @@ static void test_static_auth(void)
     assert(claw_endpoint_create(NULL, &invalid, &endpoint) == ESP_ERR_INVALID_ARG);
     assert(endpoint == NULL);
 }
+static void test_unknown_registry_ids_fail_runtime(void)
+{
+    claw_llm_runtime_config_t config = {
+        .backend_type = "not_registered",
+        .model = "test",
+        .base_url = "https://example.test",
+        .api_key = "test-key",
+    };
+    claw_llm_runtime_t *runtime = NULL;
+    char *error = NULL;
+
+    assert(claw_llm_runtime_init(&runtime, &config, &error) == ESP_ERR_NOT_SUPPORTED);
+    assert(runtime == NULL);
+    assert(error && strstr(error, "Unknown LLM backend type"));
+    free(error);
+
+    config.backend_type = "openai_compatible";
+    config.endpoint_provider = "not_registered";
+    error = NULL;
+    assert(claw_llm_runtime_init(&runtime, &config, &error) == ESP_ERR_NOT_FOUND);
+    assert(runtime == NULL);
+    assert(error && strstr(error, "Unknown LLM endpoint provider"));
+    free(error);
+}
+
 static void test_runtime_protocols(void)
 {
     const char *backends[] = {"openai_compatible", "openai_responses", "anthropic_compatible"};
@@ -813,8 +839,23 @@ static void test_response_lifecycle(void)
 
 int main(void)
 {
+    /* The real backend registrations are linked in this harness, unlike the
+     * focused registry-validation test that substitutes registration getters. */
+    assert(claw_llm_backend_registry_count() == 3);
+    assert(claw_llm_backend_registry_contains("openai_compatible"));
+    assert(claw_llm_backend_registry_contains("openai_responses"));
+    assert(claw_llm_backend_registry_contains("anthropic_compatible"));
+    assert(!claw_llm_backend_registry_contains("test-dynamic"));
+    assert(claw_endpoint_provider_registry_count() == 1);
+    assert(claw_endpoint_provider_registry_contains(CLAW_ENDPOINT_PROVIDER_STATIC));
+
     assert(claw_endpoint_register_provider("test-dynamic", &dynamic_ops) == ESP_OK);
+    assert(claw_endpoint_provider_registry_count() == 2);
+    assert(claw_endpoint_provider_registry_contains("test-dynamic"));
+    assert(strcmp(claw_endpoint_provider_registry_id_at(1), "test-dynamic") == 0);
+    assert(claw_endpoint_provider_registry_id_at(2) == NULL);
     test_static_auth();
+    test_unknown_registry_ids_fail_runtime();
     test_runtime_protocols();
     test_retry_cancel_and_cleanup();
     test_media_pipeline();

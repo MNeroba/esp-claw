@@ -32,3 +32,8 @@ Covered behavior:
   failure leaves the caller's snapshot unchanged, and a valid full wizard
   payload is saved exactly once;
 - `********` secret placeholder keep and explicit empty-string clear.
+
+The live LLM backend/endpoint-provider registry probes are installed by the
+composition root; their built-in, unknown, late-registered and
+uninitialized-registry contract is covered separately by
+`tools/tests/llm_registry_validation/run_tests.py`.

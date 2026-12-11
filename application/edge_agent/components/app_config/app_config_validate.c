@@ -29,6 +29,11 @@
 #include "app_capabilities.h"
 #include "app_indicator.h"
 
+/* Live registry probes installed by the composition root. While no probe is
+ * installed the registry check is not wired: existence checks are skipped and
+ * only the syntax contract applies. */
+static app_config_llm_registry_probes_t s_llm_registry_probes;
+
 /* ── Field model ────────────────────────────────────────────────────── */
 
 typedef enum {
@@ -52,7 +57,9 @@ typedef enum {
     APP_CONFIG_KIND_TG_BOT_TOKEN,  /* "<bot id>:<token>" */
 } app_config_kind_t;
 
-#define APP_CONFIG_FLAG_ALLOW_EMPTY (1U << 0)
+#define APP_CONFIG_FLAG_ALLOW_EMPTY              (1U << 0)
+#define APP_CONFIG_FLAG_LLM_BACKEND_REGISTRY     (1U << 1)
+#define APP_CONFIG_FLAG_LLM_ENDPOINT_REGISTRY    (1U << 2)
 
 typedef struct {
     app_config_kind_t kind;
@@ -144,9 +151,11 @@ static const struct app_config_field s_fields[] = {
     CFG_FIELD(llm_api_key, "llm", "llm_api_key", "",
               CFG_TEXT(APP_CONFIG_KIND_ASCII, CFG_ALLOW_EMPTY, 0, 0)),
     CFG_FIELD(llm_backend_type, "llm", "llm_backend", "",
-              CFG_TEXT(APP_CONFIG_KIND_IDENTIFIER, CFG_ALLOW_EMPTY, 0, 0)),
+              CFG_TEXT(APP_CONFIG_KIND_IDENTIFIER,
+                       CFG_ALLOW_EMPTY | APP_CONFIG_FLAG_LLM_BACKEND_REGISTRY, 0, 0)),
     CFG_FIELD(llm_endpoint_provider, "llm", "llm_endpoint", "static",
-              CFG_TEXT(APP_CONFIG_KIND_IDENTIFIER, CFG_ALLOW_EMPTY, 0, 0)),
+              CFG_TEXT(APP_CONFIG_KIND_IDENTIFIER,
+                       CFG_ALLOW_EMPTY | APP_CONFIG_FLAG_LLM_ENDPOINT_REGISTRY, 0, 0)),
     CFG_FIELD(llm_model, "llm", "llm_model", "",
               CFG_TEXT(APP_CONFIG_KIND_UTF8, CFG_ALLOW_EMPTY, 0, 0)),
     CFG_FIELD(llm_base_url, "llm", "llm_base_url", "",
@@ -1195,6 +1204,22 @@ esp_err_t app_config_field_validate(const app_config_field_t *field,
     default:
         return reject(error, field, "unsupported validation rule");
     }
+
+    /* The registry probes are live lookups, not a boot-time snapshot: an ID
+     * registered later is accepted by the next validation. An empty value is
+     * "not configured yet" (or the static endpoint default), not an ID. */
+    if (stored_length != 0) {
+        if ((field->rule.flags & APP_CONFIG_FLAG_LLM_BACKEND_REGISTRY) &&
+                s_llm_registry_probes.backend_registered &&
+                !s_llm_registry_probes.backend_registered(value)) {
+            return reject(error, field, "unknown LLM backend type");
+        }
+        if ((field->rule.flags & APP_CONFIG_FLAG_LLM_ENDPOINT_REGISTRY) &&
+                s_llm_registry_probes.endpoint_provider_registered &&
+                !s_llm_registry_probes.endpoint_provider_registered(value)) {
+            return reject(error, field, "unknown LLM endpoint provider");
+        }
+    }
     return ESP_OK;
 }
 
@@ -1213,6 +1238,15 @@ esp_err_t app_config_field_set(app_config_t *config,
     memcpy(app_config_field_value_mut(config, field), value, length + 1);
     app_config_field_set_available(config, field, true);
     return ESP_OK;
+}
+
+void app_config_set_llm_registry_probes(const app_config_llm_registry_probes_t *probes)
+{
+    if (probes) {
+        s_llm_registry_probes = *probes;
+    } else {
+        memset(&s_llm_registry_probes, 0, sizeof(s_llm_registry_probes));
+    }
 }
 
 esp_err_t app_config_validate(const app_config_t *config,

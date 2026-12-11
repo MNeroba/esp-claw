@@ -91,6 +91,37 @@ esp_err_t claw_endpoint_register_provider(const char *id, const claw_endpoint_pr
     return ESP_OK;
 }
 
+size_t claw_endpoint_provider_registry_count(void)
+{
+    size_t count = 1; /* built-in static provider */
+
+    for (const provider_node_t *node = s_providers; node; node = node->next) {
+        count++;
+    }
+    return count;
+}
+
+const char *claw_endpoint_provider_registry_id_at(size_t index)
+{
+    if (index == 0) {
+        return CLAW_ENDPOINT_PROVIDER_STATIC;
+    }
+    index--;
+
+    for (const provider_node_t *node = s_providers; node; node = node->next) {
+        if (index == 0) {
+            return node->id;
+        }
+        index--;
+    }
+    return NULL;
+}
+
+bool claw_endpoint_provider_registry_contains(const char *id)
+{
+    return find_provider(id) != NULL;
+}
+
 bool claw_endpoint_is_configured(const char *provider_id, const claw_endpoint_config_t *config)
 {
     const claw_endpoint_provider_ops_t *ops = find_provider(provider_id);

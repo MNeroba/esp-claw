@@ -30,10 +30,21 @@
 
 #include "app_config.h"
 #include "app_status_indicator.h"
+#include "claw_endpoint.h"
+#include "claw_llm_registry.h"
 
 #define APP_ENABLE_MEM_LOG        (0)
 
 static const char *TAG = "app";
+
+/* Configuration saves validate the two LLM registry IDs. The probes are live
+ * registry lookups, so a custom backend/provider registered after boot is
+ * accepted by the next save; app_config_load() itself stays unvalidated so a
+ * stored custom ID never blocks boot. */
+static const app_config_llm_registry_probes_t s_llm_registry_probes = {
+    .backend_registered = claw_llm_backend_registry_contains,
+    .endpoint_provider_registered = claw_endpoint_provider_registry_contains,
+};
 
 static claw_hw_registry_handle_t s_hw_registry;
 static app_config_t *s_config;
@@ -432,6 +443,9 @@ void app_main(void)
     ESP_ERROR_CHECK(init_nvs());
     ESP_ERROR_CHECK(app_config_init());
     ESP_ERROR_CHECK(app_config_load(s_config));
+    /* Install registry-backed validation only after the boot snapshot is
+     * loaded; a stored custom ID must never block boot. */
+    app_config_set_llm_registry_probes(&s_llm_registry_probes);
     app_config_to_claw(s_config, s_claw_config);
     init_timezone(app_config_get_timezone(s_config)); // no need to check error
     ESP_ERROR_CHECK(claw_hw_registry_create(&s_hw_registry));

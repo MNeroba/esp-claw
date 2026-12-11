@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "claw_llm_registry.h"
 #include "llm/backends/claw_llm_backend_anthropic.h"
 #include "llm/backends/claw_llm_backend_openai_compatible.h"
 #include "llm/backends/claw_llm_backend_openai_responses.h"
@@ -21,21 +22,50 @@ static custom_backend_registration_node_t *s_registrations = NULL;
 
 typedef const claw_llm_backend_registration_t *(*builtin_backend_registration_getter_t)(void);
 
+static const builtin_backend_registration_getter_t s_builtin_getters[] = {
+    claw_llm_backend_openai_compatible_registration,
+    claw_llm_backend_openai_responses_registration,
+    claw_llm_backend_anthropic_registration,
+};
+
+static const claw_llm_backend_registration_t *builtin_registration_at(size_t index)
+{
+    for (size_t i = 0; i < sizeof(s_builtin_getters) / sizeof(s_builtin_getters[0]); i++) {
+        const claw_llm_backend_registration_t *registration = s_builtin_getters[i]();
+
+        if (!registration || !registration->id) {
+            continue;
+        }
+        if (index == 0) {
+            return registration;
+        }
+        index--;
+    }
+    return NULL;
+}
+
+static size_t builtin_registration_count(void)
+{
+    size_t count = 0;
+
+    for (size_t i = 0; i < sizeof(s_builtin_getters) / sizeof(s_builtin_getters[0]); i++) {
+        const claw_llm_backend_registration_t *registration = s_builtin_getters[i]();
+
+        if (registration && registration->id) {
+            count++;
+        }
+    }
+    return count;
+}
+
 static const claw_llm_backend_registration_t *find_builtin_backend_registration(const char *id)
 {
-    static const builtin_backend_registration_getter_t getters[] = {
-        claw_llm_backend_openai_compatible_registration,
-        claw_llm_backend_openai_responses_registration,
-        claw_llm_backend_anthropic_registration,
-    };
-    size_t i;
-
     if (!id || !id[0]) {
         return NULL;
     }
 
-    for (i = 0; i < sizeof(getters) / sizeof(getters[0]); i++) {
-        const claw_llm_backend_registration_t *registration = getters[i]();
+    for (size_t i = 0; i < sizeof(s_builtin_getters) / sizeof(s_builtin_getters[0]); i++) {
+        const claw_llm_backend_registration_t *registration = s_builtin_getters[i]();
 
         if (registration && registration->id && strcmp(registration->id, id) == 0) {
             return registration;
@@ -72,6 +102,43 @@ const claw_llm_backend_registration_t *claw_llm_find_backend_registration(const 
     }
 
     return find_custom_backend_registration(id);
+}
+
+size_t claw_llm_backend_registry_count(void)
+{
+    size_t count = builtin_registration_count();
+
+    for (const custom_backend_registration_node_t *node = s_registrations;
+            node; node = node->next) {
+        count++;
+    }
+    return count;
+}
+
+const char *claw_llm_backend_registry_id_at(size_t index)
+{
+    size_t builtin_count = builtin_registration_count();
+    const claw_llm_backend_registration_t *registration;
+
+    if (index < builtin_count) {
+        registration = builtin_registration_at(index);
+        return registration ? registration->id : NULL;
+    }
+
+    index -= builtin_count;
+    for (const custom_backend_registration_node_t *node = s_registrations;
+            node; node = node->next) {
+        if (index == 0) {
+            return node->registration.id;
+        }
+        index--;
+    }
+    return NULL;
+}
+
+bool claw_llm_backend_registry_contains(const char *id)
+{
+    return claw_llm_find_backend_registration(id) != NULL;
 }
 
 const claw_llm_backend_vtable_t *claw_llm_find_custom_backend(const char *id)

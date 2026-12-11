@@ -140,8 +140,14 @@ bool claw_core_llm_config_ready(claw_core_state_t *core,
     claw_llm_runtime_config_t runtime_config = runtime_config_from_core(&core->llm_config);
     if (!core->llm_config.backend_type || !core->llm_config.backend_type[0]) {
         reason = "LLM backend is not configured. Open the device settings page and select an LLM backend before chatting.";
+    } else if (!claw_llm_backend_registry_contains(core->llm_config.backend_type)) {
+        reason = "Unknown LLM backend type. Open the device settings page and select a supported LLM backend before chatting.";
     } else if (!core->llm_config.model || !core->llm_config.model[0]) {
         reason = "LLM model is not configured. Open the device settings page and set an LLM model before chatting.";
+    } else if (core->llm_config.endpoint_provider &&
+               core->llm_config.endpoint_provider[0] &&
+               !claw_endpoint_provider_registry_contains(core->llm_config.endpoint_provider)) {
+        reason = "Unknown LLM endpoint provider. Open the device settings page and select a supported endpoint provider before chatting.";
     } else if (!claw_llm_runtime_endpoint_is_configured(&runtime_config)) {
         reason = "LLM endpoint is not configured. Open the device settings page and configure its connection settings before chatting.";
     } else {
