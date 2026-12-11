@@ -264,6 +264,7 @@ static esp_err_t files_list_handler_impl(httpd_req_t *req)
         http_server_query_get(req, "hash", hash_value, sizeof(hash_value)) == ESP_OK &&
         strcmp(hash_value, "1") == 0;
     size_t hash_budget = 8U * 1024U * 1024U;
+    bool hash_complete = true;
 
     char full_path[HTTP_SERVER_PATH_MAX];
     if (http_server_resolve_storage_path(relative_path, full_path, sizeof(full_path)) != ESP_OK) {
@@ -356,6 +357,10 @@ static esp_err_t files_list_handler_impl(httpd_req_t *req)
             }
             hash_budget -= (size_t)st.st_size;
             http_server_json_add_string(item, "sha256", digest);
+        } else if (include_hash && S_ISREG(st.st_mode)) {
+            /* Never claim a verified inventory when a file could not be
+             * hashed within the bounded budget. */
+            hash_complete = false;
         }
         cJSON_AddBoolToObject(item, "accessible", true);
         cJSON_AddBoolToObject(item, "invalid_name", false);
@@ -378,6 +383,7 @@ static esp_err_t files_list_handler_impl(httpd_req_t *req)
     cJSON_AddNumberToObject(root, "limit", (double)limit);
     cJSON_AddNumberToObject(root, "total", (double)total);
     cJSON_AddBoolToObject(root, "has_more", offset + page_count < total);
+    cJSON_AddBoolToObject(root, "hash_complete", hash_complete);
     cJSON_AddNumberToObject(root, "invalid_count", (double)invalid_count);
     cJSON_AddNumberToObject(root, "inaccessible_count", (double)inaccessible_count);
     if (invalid_count || inaccessible_count) {

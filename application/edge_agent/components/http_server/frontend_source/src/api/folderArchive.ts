@@ -125,6 +125,8 @@ export type FolderArchiveListingPage = {
   limit?: number;
   total?: number;
   has_more?: boolean;
+  /** False when the server could not hash every file in this page. */
+  hash_complete?: boolean;
   invalid_count?: number;
   inaccessible_count?: number;
   problem?: {
@@ -411,6 +413,14 @@ async function listDirectory(
       throw new FolderArchiveError(
         'incomplete-list',
         `File list for ${path} answered for ${String(page.path)} at offset ${offset}.`,
+      );
+    }
+
+    if (page.hash_complete === false) {
+      throw new FolderArchiveError(
+        'limit',
+        `Folder export stopped: ${path} contains files outside the bounded ` +
+          `content-hash budget; the archive cannot be proven unchanged.`,
       );
     }
 

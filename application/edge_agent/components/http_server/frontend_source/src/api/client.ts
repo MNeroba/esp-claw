@@ -1028,6 +1028,7 @@ export type FileListResponse = {
   limit?: number;
   total?: number;
   has_more?: boolean;
+  hash_complete?: boolean;
   invalid_count?: number;
   inaccessible_count?: number;
   problem?: {
