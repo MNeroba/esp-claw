@@ -95,6 +95,16 @@ typedef struct {
     bool incomplete;
 } claw_core_tool_round_outcome_t;
 
+/** Per-request evidence accumulated across every tool round of one run.
+ *  `dispatched` counts capability dispatch attempts, `effects_uncertain` is
+ *  sticky once any dispatched call lacks a persisted complete result, and
+ *  `rounds_persisted` only stays true while every completed round was saved. */
+typedef struct {
+    uint32_t dispatched;
+    bool effects_uncertain;
+    bool rounds_persisted;
+} claw_core_tool_round_tally_t;
+
 typedef enum {
     CLAW_CORE_CONTROL_ABORT_REASON_NONE = 0,
     CLAW_CORE_CONTROL_ABORT_REASON_CANCEL,
@@ -252,6 +262,20 @@ esp_err_t claw_core_append_tool_results_messages(claw_core_state_t *core,
                                                  size_t tool_summary_size,
                                                  char **out_tool_results_json,
                                                  claw_core_tool_round_outcome_t *out_outcome);
+/** Execute one model-requested tool round behind the per-call cancellation
+ *  gate: append the assistant call message, dispatch capabilities, build the
+ *  matching result messages and persist the completed round. `tally` owns the
+ *  per-request outcome evidence across rounds; on error `out_error_message`
+ *  (when requested) receives an owned description that keeps an already
+ *  dispatched capability visible. */
+esp_err_t claw_core_tool_round_run(claw_core_state_t *core,
+                                   const claw_core_request_t *request,
+                                   const claw_core_llm_response_t *llm_response,
+                                   cJSON *runtime_messages,
+                                   char *tool_summary,
+                                   size_t tool_summary_size,
+                                   claw_core_tool_round_tally_t *tally,
+                                   char **out_error_message);
 esp_err_t claw_core_finish_from_plain_text(uint32_t request_id,
                                            const claw_core_llm_response_t *llm_response,
                                            claw_core_response_t *response);

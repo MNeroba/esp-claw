@@ -102,17 +102,12 @@ static void rollback_runtime_messages(cJSON *runtime_messages, size_t keep)
     }
 }
 
-static void set_tool_round_failure_message(claw_core_response_t *response,
-                                           esp_err_t err,
-                                           uint32_t dispatched)
+/** Build the owned error text for a failed tool round. A round that already
+ *  entered a capability keeps that fact visible: losing it would let a caller
+ *  or a retry treat a possible side effect as "nothing ran". */
+static char *build_tool_round_failure_message(esp_err_t err, uint32_t dispatched)
 {
     char *message = NULL;
-
-    if (!response) {
-        return;
-    }
-    free(response->error_message);
-    response->error_message = NULL;
 
     if (dispatched > 0) {
         message = claw_utils_string_dup_printf(
@@ -123,7 +118,145 @@ static void set_tool_round_failure_message(claw_core_response_t *response,
     if (!message) {
         message = claw_utils_string_dup(esp_err_to_name(err));
     }
+    return message;
+}
+
+/** Execute one tool round and update the per-request evidence tally.
+ *  `out_error_message` always receives an owned description on failure; it
+ *  never reports a dispatched capability as if nothing ran. */
+esp_err_t claw_core_tool_round_run(claw_core_state_t *core,
+                                   const claw_core_request_t *request,
+                                   const claw_core_llm_response_t *llm_response,
+                                   cJSON *runtime_messages,
+                                   char *tool_summary,
+                                   size_t tool_summary_size,
+                                   claw_core_tool_round_tally_t *tally,
+                                   char **out_error_message)
+{
+    claw_core_tool_round_outcome_t outcome = {0};
+    const char *assistant_tool_message_json;
+    size_t runtime_messages_before_round;
+    char *tool_results_json = NULL;
+    esp_err_t err;
+
+    if (out_error_message) {
+        *out_error_message = NULL;
+    }
+    if (!core || !request || !llm_response || !runtime_messages || !tally ||
+            !cJSON_IsArray(runtime_messages)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    runtime_messages_before_round = (size_t)cJSON_GetArraySize(runtime_messages);
+    assistant_tool_message_json = llm_response->raw_message_json;
+    err = claw_core_append_assistant_tool_calls(runtime_messages, llm_response);
+    if (err != ESP_OK) {
+        /* Nothing was dispatched, so the plain error name is truthful. */
+        if (out_error_message) {
+            *out_error_message = claw_utils_string_dup(esp_err_to_name(err));
+        }
+        return err;
+    }
+
+    err = claw_core_append_tool_results_messages(core,
+                                                 runtime_messages,
+                                                 llm_response,
+                                                 request,
+                                                 tool_summary,
+                                                 tool_summary_size,
+                                                 &tool_results_json,
+                                                 &outcome);
+    if (UINT32_MAX - tally->dispatched < outcome.dispatched) {
+        tally->dispatched = UINT32_MAX;
+    } else {
+        tally->dispatched += outcome.dispatched;
+    }
+    if (outcome.incomplete) {
+        tally->effects_uncertain = true;
+    }
+
+    if (err != ESP_OK) {
+        /* Roll back the assistant call and any partial result messages, but
+         * keep the dispatch evidence in the tally and the error text. */
+        rollback_runtime_messages(runtime_messages, runtime_messages_before_round);
+        if (out_error_message) {
+            *out_error_message = build_tool_round_failure_message(err, outcome.dispatched);
+        }
+        return err;
+    }
+
+    if (tool_results_json && tool_results_json[0]) {
+        esp_err_t persist_err = claw_core_persist_context_tool_round_if_configured(
+                                    core,
+                                    request,
+                                    assistant_tool_message_json,
+                                    tool_results_json);
+
+        if (persist_err != ESP_OK) {
+            /* The in-memory round can continue, but the stored history is now
+             * incomplete: never publish a successful persistence flag and
+             * never encourage a history-driven replay. */
+            tally->rounds_persisted = false;
+            tally->effects_uncertain = true;
+            ESP_LOGW(TAG,
+                     "persist_context_tool_round failed for request=%" PRIu32 ": %s",
+                     request->request_id,
+                     esp_err_to_name(persist_err));
+        }
+    } else if (outcome.dispatched > 0) {
+        /* A dispatched round without serialized results cannot be persisted
+         * or replayed safely. */
+        tally->rounds_persisted = false;
+        tally->effects_uncertain = true;
+        ESP_LOGW(TAG,
+                 "tool round for request=%" PRIu32
+                 " produced no persistable result JSON",
+                 request->request_id);
+    }
+    if (tool_results_json) {
+        cJSON_free(tool_results_json);
+    }
+    return ESP_OK;
+}
+
+/** Replace a cancelled run's error text with truthful side-effect accounting.
+ *  A generic transport/cancellation error must not hide capabilities that
+ *  already ran; their effects are either recorded or explicitly uncertain. */
+static void set_cancel_outcome_message(claw_core_response_t *response,
+                                       const claw_core_tool_round_tally_t *tally)
+{
+    char *message = NULL;
+
+    if (!response || !tally) {
+        return;
+    }
+    if (tally->dispatched > 0) {
+        message = claw_utils_string_dup_printf(
+                      "request cancelled after %" PRIu32 " capability call(s) were dispatched; %s",
+                      tally->dispatched,
+                      tally->effects_uncertain
+                      ? "their effects are uncertain and must not be replayed automatically"
+                      : "their results were recorded");
+    }
+    if (!message) {
+        message = claw_utils_string_dup("request cancelled");
+    }
+    free(response->error_message);
     response->error_message = message;
+}
+
+/** Publish the acquired per-request tool evidence on the response. This is the
+ *  only place a caller learns whether a retry could replay an effect. */
+static void apply_tool_round_outcome(claw_core_response_t *response,
+                                     const claw_core_tool_round_tally_t *tally,
+                                     bool context_persisted)
+{
+    if (!response || !tally) {
+        return;
+    }
+    response->tool_calls_dispatched = tally->dispatched;
+    response->tool_effects_uncertain = tally->effects_uncertain;
+    response->context_persisted = context_persisted;
 }
 
 static esp_err_t drain_run_inbox(claw_core_state_t *core,
@@ -231,12 +364,16 @@ void claw_core_agent_loop_task(void *arg)
         char obs_tool_calls_csv[CLAW_CORE_OBS_CSV_MAX] = {0};
         bool original_user_persisted = false;
         bool context_persisted = false;
-        bool tool_rounds_persisted = true;
-        bool tool_effects_uncertain = false;
         bool run_context_persisted = false;
-        uint32_t tool_calls_dispatched = 0;
         bool inject_active_user = true;
         bool llm_incomplete = false;
+        /* Accumulated side-effect evidence for this request. Starts as a
+         * successful empty history; every completed round may only lower it. */
+        claw_core_tool_round_tally_t tool_round_tally = {
+            .dispatched = 0,
+            .effects_uncertain = false,
+            .rounds_persisted = true,
+        };
 
         if (xQueueReceive(core->request_queue, &request, portMAX_DELAY) != pdTRUE) {
             continue;
@@ -701,92 +838,39 @@ void claw_core_agent_loop_task(void *arg)
                                          false);
             }
 
-            char *tool_results_json = NULL;
-            const char *assistant_tool_message_json = llm_response.raw_message_json;
-            claw_core_tool_round_outcome_t tool_round_outcome = {0};
-            size_t runtime_messages_before_tool_round =
-                (size_t)cJSON_GetArraySize(runtime_messages);
+            char *tool_round_error = NULL;
             int64_t tool_started_us = 0;
-
-            err = claw_core_append_assistant_tool_calls(runtime_messages, &llm_response);
-            if (err != ESP_OK) {
-                response.view.error_message = claw_utils_string_dup(esp_err_to_name(err));
-                goto finish_request;
-            }
 
             if (claw_llm_profile_is_enabled()) {
                 tool_started_us = esp_timer_get_time();
             }
-            err = claw_core_append_tool_results_messages(core,
-                                                         runtime_messages,
-                                                         &llm_response,
-                                                         &request.view,
-                                                         tool_summary,
-                                                         sizeof(tool_summary),
-                                                         &tool_results_json,
-                                                         &tool_round_outcome);
+            err = claw_core_tool_round_run(core,
+                                           &request.view,
+                                           &llm_response,
+                                           runtime_messages,
+                                           tool_summary,
+                                           sizeof(tool_summary),
+                                           &tool_round_tally,
+                                           &tool_round_error);
             if (tool_started_us != 0) {
-                /* Capability execution plus assembling the tool messages. The
-                 * value is attributed to the next request sample: the sample of
-                 * the round that asked for the tools was committed already. */
+                /* Capability execution, result assembly and round persistence.
+                 * The value is attributed to the next request sample: the
+                 * sample of the round that asked for the tools was committed
+                 * already. */
                 int64_t tool_elapsed_us = esp_timer_get_time() - tool_started_us;
 
                 if (tool_elapsed_us > 0) {
                     claw_llm_profile_note_tool((uint32_t)(tool_elapsed_us / 1000));
                 }
             }
-            if (UINT32_MAX - tool_calls_dispatched < tool_round_outcome.dispatched) {
-                tool_calls_dispatched = UINT32_MAX;
-            } else {
-                tool_calls_dispatched += tool_round_outcome.dispatched;
-            }
-            if (tool_round_outcome.incomplete) {
-                tool_effects_uncertain = true;
-            }
             if (err != ESP_OK) {
-                /* Dispatch already happened for at least one call in this
-                 * round. Never let the caller infer that nothing ran: roll
-                 * back the partial messages, but keep the dispatch count and
-                 * an explicit uncertainty marker in the response. */
-                rollback_runtime_messages(runtime_messages,
-                                          runtime_messages_before_tool_round);
-                set_tool_round_failure_message(&response.view, err,
-                                               tool_round_outcome.dispatched);
+                /* The helper already rolled back the partial messages. Keep
+                 * the dispatch count and uncertainty in the response instead
+                 * of letting the caller infer that nothing ran. */
+                response.view.error_message = tool_round_error
+                                              ? tool_round_error
+                                              : claw_utils_string_dup(esp_err_to_name(err));
                 goto finish_request;
-            }
-
-            if (tool_results_json && tool_results_json[0]) {
-                esp_err_t persist_err = claw_core_persist_context_tool_round_if_configured(
-                                            core,
-                                            &request.view,
-                                            assistant_tool_message_json,
-                                            tool_results_json);
-
-                if (persist_err != ESP_OK) {
-                    /* The in-memory round can continue, but the stored history
-                     * is now incomplete. Never publish a successful persistence
-                     * flag for it and never encourage a history-driven retry. */
-                    tool_rounds_persisted = false;
-                    tool_effects_uncertain = true;
-                    ESP_LOGW(TAG,
-                             "persist_context_tool_round failed for request=%" PRIu32
-                             " iteration=%" PRIu32 ": %s",
-                             request.view.request_id,
-                             iteration,
-                             esp_err_to_name(persist_err));
-                }
-            } else if (tool_round_outcome.dispatched > 0) {
-                /* A dispatched round without serialized results cannot be
-                 * persisted or replayed safely. */
-                tool_rounds_persisted = false;
-                tool_effects_uncertain = true;
-                ESP_LOGW(TAG,
-                         "tool round for request=%" PRIu32
-                         " produced no persistable result JSON",
-                         request.view.request_id);
-            }
-            if (tool_results_json) {
-                cJSON_free(tool_results_json);
             }
 
             iteration++;
@@ -817,7 +901,7 @@ void claw_core_agent_loop_task(void *arg)
                                                   persist_err);
             run_context_persisted = claw_core_context_persistence_complete(
                                         context_persisted,
-                                        tool_rounds_persisted,
+                                        tool_round_tally.rounds_persisted,
                                         persist_err == ESP_OK);
             if (core->completion_observer_count > 0) {
                 claw_core_completion_summary_t summary = {
@@ -840,9 +924,8 @@ void claw_core_agent_loop_task(void *arg)
 finish_request:
         /* Publish truthful outcome metadata on every exit path, including
          * errors after a capability was already dispatched. */
-        response.view.tool_calls_dispatched = tool_calls_dispatched;
-        response.view.tool_effects_uncertain = tool_effects_uncertain;
-        response.view.context_persisted = run_context_persisted;
+        apply_tool_round_outcome(&response.view, &tool_round_tally,
+                                 run_context_persisted);
         claw_core_control_set_phase(core, CLAW_CORE_AGENT_LOOP_PHASE_FINALIZING);
         if (xSemaphoreTake(core->inflight_lock, portMAX_DELAY) == pdTRUE) {
             bool was_cancelled = core->inflight_abort &&
@@ -863,10 +946,11 @@ finish_request:
                 core->diagnostics_last_run_failed = true;
             }
             xSemaphoreGive(core->inflight_lock);
-            if (was_cancelled && err != ESP_OK && response.view.error_message) {
-                /* Replace the generic transport error with a clearer one. */
-                free(response.view.error_message);
-                response.view.error_message = claw_utils_string_dup("request cancelled");
+            if (was_cancelled && err != ESP_OK) {
+                /* Never let a generic cancellation error hide a capability
+                 * that already ran: report its count and whether the effect is
+                 * uncertain instead of "nothing happened". */
+                set_cancel_outcome_message(&response.view, &tool_round_tally);
             }
         }
 

@@ -104,7 +104,19 @@ In `edge_agent`, the `call_cap` callback targets `claw_cap_call_from_core` from 
 `claw_core` only accepts “cap name + JSON args + current request context”; it does not resolve or execute the underlying capability implementation.
 Resolution and execution live in `claw_cap`.
 
-Per-turn tool rounds are capped by `max_tool_iterations`.
+The cancellation gate is checked before every capability dispatch in a round as
+well as before each LLM request. Cancelling after the LLM response therefore
+starts no tool, and cancelling while a tool runs prevents the remaining tools in
+that round from starting. A synchronous capability cannot be interrupted; the
+gate is observed when it returns.
+
+Per-turn tool rounds are capped by `max_tool_iterations`. Every response carries
+`tool_calls_dispatched` (capability dispatch attempts, not model-requested tool
+calls), `tool_effects_uncertain` (a dispatched call has no complete persisted
+result) and `context_persisted` (all user messages, tool rounds and the final
+answer were saved). A failed round rolls its partial messages back, but a
+dispatched capability is never reported as “nothing ran”: the caller sees the
+count and the uncertainty flag and must not retry automatically.
 
 ## Context persistence
 
@@ -121,7 +133,7 @@ In `edge_agent`, `persist_context` is `claw_memory_persist_context_callback` fro
 - `request_id != 0`: only cancel if the current in-flight request ID matches.
 - If no cancellable request exists, returns `ESP_ERR_NOT_FOUND`.
 
-This is cooperative cancellation, mainly used to interrupt an in-progress LLM HTTP request; after completion, the error is normalized as `request cancelled` for easier upper-layer handling.
+This is cooperative cancellation, mainly used to interrupt an in-progress LLM HTTP request. When nothing was dispatched, the error is normalized as `request cancelled` for easier upper-layer handling. When capabilities were already dispatched, the error keeps that evidence and states whether the results were recorded or the effects are uncertain; the corresponding response fields are `tool_calls_dispatched` and `tool_effects_uncertain`.
 
 ## Completion observer
 
