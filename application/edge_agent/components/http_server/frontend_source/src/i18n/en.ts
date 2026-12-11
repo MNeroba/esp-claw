@@ -554,6 +554,12 @@ export const en = {
     'The page will automatically check the restart status. No manual refresh is needed.',
   restartOverlayErrorTitle: 'The device did not come back online in time',
   restartOverlayOldServer: 'The device did not report a new boot; restart was not confirmed.',
+  restartOverlayStatusUnusable:
+    'The device answered, but its status was incomplete. Restart was not confirmed.',
+  restartOverlayAuthRequired:
+    'The administrator session expired, so the restart could not be verified. Sign in again and check the status.',
+  restartOverlayBootUnknown:
+    'The current boot ID is unavailable, so the restart cannot be verified. Reload the status and try again.',
   restartOverlayTimeout:
     'The device did not come back online within 30 seconds. Check network reachability or serial logs.',
   restartOverlayClose: 'Close',

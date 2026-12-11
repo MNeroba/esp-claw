@@ -5,6 +5,7 @@ import {
   createAdminPassword,
   fetchAuthStatus,
   fetchStatus,
+  HttpError,
   loginAdmin,
   logoutAdmin,
   restartDevice,
@@ -23,6 +24,7 @@ import { t } from './i18n';
 import { confirmDiscardDrafts, confirmTabSwitch, isDirty, RouteActiveContext, type TabId } from './state/dirty';
 import {
   appStatus,
+  applyStatusSnapshot,
   configGeneration,
   configSyncError,
   deviceConnected,
@@ -33,6 +35,13 @@ import {
   retryConfigSync,
 } from './state/config';
 import { pushToast } from './state/toast';
+import {
+  pollRestartLifetime,
+  RESTART_COOLDOWN_MS,
+  RESTART_DEADLINE_MS,
+  type RestartPollFailure,
+  type RestartPollOutcome,
+} from './utils/restartPoll';
 
 const StatusPage = lazy(() =>
   import('./pages/StatusPage').then((mod) => ({ default: mod.StatusPage })),
@@ -139,7 +148,7 @@ const App: Component = () => {
     error: null,
   });
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
-  let pollController: AbortController | null = null;
+  let restartController: AbortController | null = null;
   let restartStartedAt = 0;
   let restartTarget: TabId | null = null;
   let restartReloadOnSuccess = false;
@@ -215,15 +224,31 @@ const App: Component = () => {
       clearTimeout(restartTimer);
       restartTimer = null;
     }
-    pollController?.abort();
-    pollController = null;
+    restartController?.abort();
+    restartController = null;
     restartReloadOnSuccess = false;
     restartPreviousBootId = null;
+    restartTarget = null;
   };
 
   const closeRestartOverlay = () => {
     clearRestartFlow();
     setRestartOverlay({ open: false, phase: 'requesting', error: null });
+  };
+
+  /** The device drops RAM-only admin sessions on reboot; retrying cannot read a boot ID. */
+  const stopForExpiredSession = () => {
+    closeRestartOverlay();
+    pushToast(t('restartOverlayAuthRequired') as string, 'error', 8000);
+    void refreshAuthStatus();
+  };
+
+  const restartTimeoutError = (lastFailure: RestartPollFailure | null): string => {
+    if (lastFailure?.kind === 'old-lifetime') return t('restartOverlayOldServer') as string;
+    if (lastFailure?.kind === 'missing-boot-id' || lastFailure?.kind === 'malformed-status') {
+      return t('restartOverlayStatusUnusable') as string;
+    }
+    return t('restartOverlayTimeout') as string;
   };
 
   const setRouteHash = (tab: RouteId, replace: boolean) => {
@@ -327,65 +352,84 @@ const App: Component = () => {
     }
   };
 
-  const scheduleNextPoll = () => {
-    if (!restartActive) return;
-    const deadlineAt = restartStartedAt + 30000;
-    if (Date.now() >= deadlineAt) {
-      setRestartOverlay({
-        open: true,
-        phase: 'error',
-        error: t('restartOverlayTimeout') as string,
-        deadlineAt,
-      });
-      return;
-    }
+  const runRestartPoll = async (deadlineAt: number, controller: AbortController) => {
+    const previousBootId = restartPreviousBootId;
+    if (!previousBootId) return;
+    const outcome: RestartPollOutcome = await pollRestartLifetime({
+      previousBootId,
+      deadlineAt,
+      signal: controller.signal,
+      fetchStatus,
+    });
+    if (controller.signal.aborted || !restartActive || restartController !== controller) return;
 
-    restartTimer = setTimeout(async () => {
-      if (!restartActive) return;
-      pollController?.abort();
-      pollController = new AbortController();
-      const pollTimeout = window.setTimeout(() => pollController?.abort(), 5000);
-      try {
-        const nextStatus = await fetchStatus(pollController.signal);
-        if (!nextStatus.boot_id ||
-                nextStatus.boot_id === restartPreviousBootId) {
-          throw new Error(t('restartOverlayOldServer') as string);
-        }
+    switch (outcome.kind) {
+      case 'confirmed': {
         if (restartReloadOnSuccess) {
           window.location.reload();
           return;
         }
-        await reloadStatus();
+        // The verified snapshot is the same payload the shared status cache
+        // would fetch; applying it avoids a second request that could race a
+        // session expiry and hide a confirmed restart.
+        const target = restartTarget;
+        applyStatusSnapshot(outcome.status);
         closeRestartOverlay();
-        if (restartTarget) {
-          void handleSelectTab(restartTarget);
+        if (target) {
+          void handleSelectTab(target);
         }
-      } catch (err) {
-        if (!restartActive) return;
-        if ((err as Error).name !== 'AbortError') {
-          setRestartOverlay({
-            open: true,
-            phase: 'polling',
-            error: null,
-            deadlineAt,
-          });
-        }
-        scheduleNextPoll();
-      } finally {
-        window.clearTimeout(pollTimeout);
+        return;
       }
-    }, 2000);
+      case 'auth-required':
+        stopForExpiredSession();
+        return;
+      case 'timeout':
+        restartActive = false;
+        setRestartOverlay({
+          open: true,
+          phase: 'error',
+          error: restartTimeoutError(outcome.lastFailure),
+          deadlineAt,
+        });
+        return;
+      case 'unverifiable-previous':
+        restartActive = false;
+        setRestartOverlay({
+          open: true,
+          phase: 'error',
+          error: t('restartOverlayBootUnknown') as string,
+          deadlineAt,
+        });
+        return;
+      case 'cancelled':
+        return;
+    }
   };
 
   const handleRestartRequest = async (options?: RestartRequestOptions) => {
+    // A restart cannot be verified without a prior lifetime marker. Refusing
+    // here is safer than accepting the first 200 from an old server.
+    const previousBootId = appStatus()?.boot_id;
+    if (typeof previousBootId !== 'string' || previousBootId.trim() === '') {
+      clearRestartFlow();
+      setRestartOverlay({
+        open: true,
+        phase: 'error',
+        error: t('restartOverlayBootUnknown') as string,
+        deadlineAt: Date.now() + RESTART_DEADLINE_MS,
+      });
+      return;
+    }
     if (!(await confirmDiscardDrafts())) return;
     clearRestartFlow();
     restartActive = true;
     restartTarget = options?.targetTab ?? null;
     restartReloadOnSuccess = options?.reloadOnSuccess ?? false;
-    restartPreviousBootId = appStatus()?.boot_id ?? null;
+    restartPreviousBootId = previousBootId.trim();
     restartStartedAt = Date.now();
-    const deadlineAt = restartStartedAt + 30000;
+    const deadlineAt = restartStartedAt + RESTART_DEADLINE_MS;
+    const controller = new AbortController();
+    restartController = controller;
     setRestartOverlay({
       open: true,
       phase: 'requesting',
@@ -395,6 +439,7 @@ const App: Component = () => {
 
     try {
       await restartDevice();
+      if (controller.signal.aborted || restartController !== controller) return;
       setRestartOverlay({
         open: true,
         phase: 'cooldown',
@@ -402,15 +447,23 @@ const App: Component = () => {
         deadlineAt,
       });
       restartTimer = setTimeout(() => {
+        restartTimer = null;
+        if (!restartActive || restartController !== controller) return;
         setRestartOverlay({
           open: true,
           phase: 'polling',
           error: null,
           deadlineAt,
         });
-        scheduleNextPoll();
-      }, 5000);
+        void runRestartPoll(deadlineAt, controller);
+      }, RESTART_COOLDOWN_MS);
     } catch (err) {
+      if (controller.signal.aborted || restartController !== controller) return;
+      if (err instanceof HttpError && err.status === 401) {
+        stopForExpiredSession();
+        return;
+      }
+      restartActive = false;
       setRestartOverlay({
         open: true,
         phase: 'error',
