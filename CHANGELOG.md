@@ -45,6 +45,17 @@
 
 ## 2026-12-10
 
+### Stabilization round 3 — automation recovery and device evidence
+
+* Automation recovery now skips FATFS directory entries whose names cannot be
+  represented as a path (observed on the device as `?`), instead of failing
+  automation manager initialization. Names are validated and child directories
+  stat-confirmed before recursion; valid entries are still recovered.
+* Files listing streaming SHA-256 now covers the full 8 MiB request budget.
+* `/api/status` exposes `agent.memory_health`.
+* Media payload bounds for 128/256/512 KiB encoded images are documented and
+  host-tested.
+
 ### Stabilization round 2 — memory source of truth, core wake-up and API bounds
 
 * Long-term memory now reconciles `memory_records.jsonl` (source of truth) with
