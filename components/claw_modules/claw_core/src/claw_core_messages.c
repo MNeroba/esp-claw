@@ -348,6 +348,26 @@ void claw_core_free_response_item(claw_core_response_item_t *item)
     memset(item, 0, sizeof(*item));
 }
 
+/* Reserve a per-receiver notification bit so a push wakes every waiting
+ * receiver without any receiver consuming another one's wake-up. Returns 0
+ * when all slots are taken (the caller falls back to the shared bit with a
+ * bounded poll). Caller must hold response_lock. */
+static uint32_t response_waiter_bit_alloc_locked(claw_core_state_t *core)
+{
+    uint32_t slot;
+
+    for (slot = 0; slot < CLAW_CORE_RESPONSE_WAITER_SLOT_COUNT; slot++) {
+        uint32_t bit = (uint32_t)1u <<
+                       (CLAW_CORE_RESPONSE_WAITER_SLOT_FIRST + slot);
+
+        if ((core->response_waiter_bits & bit) == 0) {
+            core->response_waiter_bits |= bit;
+            return bit;
+        }
+    }
+    return 0;
+}
+
 esp_err_t claw_core_response_push(claw_core_state_t *core, claw_core_response_item_t *item)
 {
     if (!core || !core->response_items || !core->response_lock ||
@@ -372,9 +392,13 @@ esp_err_t claw_core_response_push(claw_core_state_t *core, claw_core_response_it
     }
 
     core->response_items[core->response_count++] = *item;
-    /* Set the notification while holding the lock so a receiver cannot
-     * observe the append, clear the bit and then block without a wake-up. */
-    xEventGroupSetBits(core->response_ready, CLAW_CORE_RESPONSE_READY_BIT);
+    /* Broadcast to every registered receiver while holding the lock so a
+     * receiver cannot observe the append, clear its bit and then block
+     * without a wake-up. The shared teardown bit is included for fallback
+     * receivers. */
+    xEventGroupSetBits(core->response_ready,
+                       CLAW_CORE_RESPONSE_READY_BIT |
+                       core->response_waiter_bits);
     xSemaphoreGive(core->response_lock);
 
     memset(item, 0, sizeof(*item));
@@ -422,13 +446,15 @@ static void move_response_item(claw_core_response_t *dst, claw_core_response_ite
 static esp_err_t response_receive_for_impl(claw_core_state_t *core,
                                            uint32_t request_id,
                                            claw_core_response_t *response,
-                                           uint32_t timeout_ms)
+                                           uint32_t timeout_ms,
+                                           EventBits_t notify_bit)
 {
     claw_core_response_item_t item = {0};
     TickType_t start_ticks;
     TickType_t timeout_ticks;
     bool infinite;
     bool match_any;
+    bool shared_wake;
 
     if (!core || !core->started || !response) {
         return (core && core->started) ? ESP_ERR_INVALID_ARG : ESP_ERR_INVALID_STATE;
@@ -444,6 +470,10 @@ static esp_err_t response_receive_for_impl(claw_core_state_t *core,
     infinite = (timeout_ms == UINT32_MAX);
     timeout_ticks = infinite ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
     match_any = (request_id == 0);
+    /* A receiver without its own notification bit shares bit 0 with the
+     * teardown signal, so it re-scans at a bounded interval instead of
+     * trusting a wake-up another receiver may have consumed. */
+    shared_wake = (notify_bit == CLAW_CORE_RESPONSE_READY_BIT);
 
     while (true) {
         if (!core->started || core->stop_requested) {
@@ -476,8 +506,13 @@ static esp_err_t response_receive_for_impl(claw_core_state_t *core,
 
         /* Clear and re-check under the same lock that push uses. A push is
          * therefore either visible to the scan above or sets the bit after
-         * this clear, which makes the wait below return. */
-        xEventGroupClearBits(core->response_ready, CLAW_CORE_RESPONSE_READY_BIT);
+         * this clear, which makes the wait below return. A receiver that owns
+         * a private notification bit must not clear the shared bit: its own
+         * bit is consumed by the wait (clear-on-exit), and clearing the shared
+         * bit here could swallow a fallback receiver's wake-up. */
+        if (shared_wake) {
+            xEventGroupClearBits(core->response_ready, CLAW_CORE_RESPONSE_READY_BIT);
+        }
         xSemaphoreGive(core->response_lock);
 
         /* Teardown sets stop_requested first and then signals the ready bit
@@ -500,11 +535,16 @@ static esp_err_t response_receive_for_impl(claw_core_state_t *core,
         } else {
             wait_ticks = portMAX_DELAY;
         }
+        if (shared_wake &&
+                wait_ticks > pdMS_TO_TICKS(CLAW_CORE_RESPONSE_FALLBACK_POLL_MS)) {
+            wait_ticks = pdMS_TO_TICKS(CLAW_CORE_RESPONSE_FALLBACK_POLL_MS);
+        }
 
-        /* Every receiver waits on the same "response available" bit, so all
-         * of them re-scan by request id; unrelated entries stay in the store. */
+        /* Every receiver has its own notification bit, so all of them re-scan
+         * by request id without consuming an unrelated receiver's wake-up;
+         * unrelated entries stay in the store. */
         (void)xEventGroupWaitBits(core->response_ready,
-                                  CLAW_CORE_RESPONSE_READY_BIT,
+                                  notify_bit,
                                   pdTRUE, pdFALSE, wait_ticks);
     }
 }
@@ -514,11 +554,37 @@ esp_err_t claw_core_response_receive_for(claw_core_state_t *core,
                                          claw_core_response_t *response,
                                          uint32_t timeout_ms)
 {
+    EventBits_t notify_bit = CLAW_CORE_RESPONSE_READY_BIT;
+    bool owns_slot = false;
+    esp_err_t err;
+
     if (!core || !core->started || !response) {
         return (core && core->started) ? ESP_ERR_INVALID_ARG : ESP_ERR_INVALID_STATE;
     }
     (void)__atomic_add_fetch(&core->response_waiters, 1, __ATOMIC_ACQ_REL);
-    esp_err_t err = response_receive_for_impl(core, request_id, response, timeout_ms);
+    /* Reserve a private notification bit before entering the wait loop. A
+     * push broadcast then reaches every receiver without any of them clearing
+     * another receiver's bit. This must not block: the caller's receive
+     * deadline starts in the implementation below. If the mail box lock is
+     * busy, fall back to the shared bit with a bounded re-scan interval. */
+    if (core->response_lock &&
+            xSemaphoreTake(core->response_lock, 0) == pdTRUE) {
+        uint32_t bit = response_waiter_bit_alloc_locked(core);
+
+        if (bit != 0) {
+            notify_bit = (EventBits_t)bit;
+            owns_slot = true;
+        }
+        xSemaphoreGive(core->response_lock);
+    }
+    err = response_receive_for_impl(core, request_id, response, timeout_ms,
+                                    notify_bit);
+    if (owns_slot) {
+        if (xSemaphoreTake(core->response_lock, portMAX_DELAY) == pdTRUE) {
+            core->response_waiter_bits &= ~(uint32_t)notify_bit;
+            xSemaphoreGive(core->response_lock);
+        }
+    }
     (void)__atomic_sub_fetch(&core->response_waiters, 1, __ATOMIC_ACQ_REL);
     return err;
 }

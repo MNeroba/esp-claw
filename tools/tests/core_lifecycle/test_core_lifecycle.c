@@ -536,6 +536,42 @@ static void test_reader_quiescence_and_shutdown_wakeup(void)
     expect_clean("reader quiescence");
 }
 
+/* A receiver blocked indefinitely on its private notification bit must be
+ * woken by teardown: the mail box signal covers every registered waiter bit,
+ * so destroy does not have to defer until the receive deadline. */
+static bool waiter_bits_present(void *context)
+{
+    claw_core_handle_t core = context;
+
+    return __atomic_load_n(&core->response_waiter_bits, __ATOMIC_ACQUIRE) != 0;
+}
+
+static void test_destroy_wakes_indefinite_receiver(void)
+{
+    claw_core_config_t config = make_config();
+    claw_core_handle_t core = NULL;
+    receiver_ctx_t receiver = {0};
+    pthread_t thread;
+
+    CHECK(claw_core_create(&config, &core) == ESP_OK);
+    CHECK(claw_core_start(core) == ESP_OK);
+    receiver.core = core;
+    atomic_init(&receiver.done, false);
+    receiver.err = ESP_FAIL;
+    CHECK(pthread_create(&thread, NULL, receiver_thread, &receiver) == 0);
+    CHECK(host_wait_until(waiters_present, core, 2000));
+    /* Wait until the receiver owns a private wake-up bit, i.e. it is about to
+     * block on it rather than still entering the receive path. */
+    CHECK(host_wait_until(waiter_bits_present, core, 2000));
+
+    CHECK(claw_core_destroy(core) == ESP_OK);
+    CHECK(host_wait_until(receiver_done, &receiver, 3000));
+    pthread_join(thread, NULL);
+    CHECK(receiver.err == ESP_ERR_INVALID_STATE);
+    CHECK(receiver.response.text == NULL);
+    expect_clean("destroy wakes indefinite receiver");
+}
+
 /* ------------------ CORE-06 independent handles around a failed close */
 
 static void test_second_handle_while_stop_unconfirmed(void)
@@ -600,6 +636,8 @@ int main(void)
         test_request_queue_saturation_ownership);
     RUN("reader quiescence and shutdown wake-up",
         test_reader_quiescence_and_shutdown_wakeup);
+    RUN("destroy wakes an indefinite receiver",
+        test_destroy_wakes_indefinite_receiver);
     RUN("independent handles while a stop is unconfirmed",
         test_second_handle_while_stop_unconfirmed);
 

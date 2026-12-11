@@ -26,6 +26,7 @@ CORE_SOURCE = CORE / "src/claw_core.c"
 
 FUNCTIONS = (
     "claw_core_free_response_item",
+    "response_waiter_bit_alloc_locked",
     "claw_core_response_push",
     "remove_response_locked",
     "move_response_item",

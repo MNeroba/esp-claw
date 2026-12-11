@@ -31,7 +31,15 @@ The runner:
   indefinitely, with the remaining deadline covering lock acquisition;
 - an indefinite receiver does not hold `response_lock` while blocked;
 - concurrent receivers receive their own request ids when responses arrive in
-  reverse order;
+  reverse order; each receiver owns a private event-group notification bit, so
+  clearing a wake-up cannot consume another receiver's notification (the single
+  shared bit used to lose wake-ups: a receiver that scanned an unrelated entry
+  cleared the bit and a second receiver re-blocked until its deadline);
+- the reverse-order burst is repeated so the multi-waiter race is exercised on
+  every run, not only when the scheduler interleaves it;
+- a receiver that cannot reserve a private bit because the mail-box lock is
+  busy falls back to the shared bit and still receives its response within the
+  caller's deadline (bounded re-scan interval);
 - an absent id times out without disturbing routed responses;
 - pending-list allocation failure is eliminated: unrelated responses remain in
   the bounded store;
@@ -43,10 +51,16 @@ The runner:
 
 ## Residual risks / boundaries
 
-- **Reader lifetime:** as before this change, `claw_core_destroy` assumes
-  readers are quiescent. Deleting the event group can unblock a receiver that
-  then observes freed core state. CORE-06/CORE-07 own the coordinated teardown
-  contract. The store itself is fully freed without a teardown allocation.
+- **Reader lifetime:** `claw_core_destroy` assumes no new reader enters while
+  it runs; it signals every registered waiter bit and waits for the registered
+  readers to leave before deleting the event group. A reader that starts
+  concurrently with destroy is outside the documented lifecycle contract
+  (CORE-06/CORE-07 own the coordinated teardown contract). The store itself is
+  fully freed without a teardown allocation.
+- **Waiter slots:** 23 private notification bits are available (event groups
+  expose 24 usable bits and bit 0 is the shared/teardown signal). A 24th
+  concurrent receiver falls back to the shared bit with the bounded poll; the
+  deadline and delivery contract are unchanged.
 - **Saturation:** with bounded memory, a full store and no consumer cannot
   retain another response. Push returns `ESP_ERR_TIMEOUT` after
   `CLAW_CORE_RESPONSE_PUSH_TIMEOUT_MS`; the worker logs and frees its item.

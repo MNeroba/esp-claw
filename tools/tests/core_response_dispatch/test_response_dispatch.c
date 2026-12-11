@@ -255,6 +255,65 @@ static void test_concurrent_routing_by_request_id(void)
     core_deinit();
 }
 
+/* Regression for the shared wake bit: a receiver that scans and finds no
+ * matching entry must not clear a wake-up another receiver still needs. The
+ * single-bit design lost those wake-ups, so a reverse-order burst could leave
+ * one receiver blocked until its deadline even though its response was in the
+ * store. Repeat the burst so the race window is exercised every run. */
+static void test_concurrent_wakeups_are_not_consumed(void)
+{
+    enum { ROUNDS = 12, WAITERS = 3 };
+    static const uint32_t ids[WAITERS] = {700, 701, 702};
+    static const char *texts[WAITERS] = {"seven-hundred", "seven-oh-one", "seven-oh-two"};
+
+    core_init(8);
+    for (int round = 0; round < ROUNDS; round++) {
+        receiver_task_t receivers[WAITERS];
+
+        for (size_t i = 0; i < WAITERS; i++) {
+            receiver_start(&receivers[i], ids[i], 2000);
+        }
+        usleep(20000);
+        for (size_t i = WAITERS; i > 0; i--) {
+            CHECK(push_item(ids[i - 1], texts[i - 1]) == ESP_OK);
+        }
+        for (size_t i = 0; i < WAITERS; i++) {
+            receiver_join(&receivers[i]);
+            CHECK(receivers[i].err == ESP_OK);
+            CHECK(receivers[i].response.request_id == ids[i]);
+            CHECK(receivers[i].response.text != NULL);
+            CHECK(strcmp(receivers[i].response.text, texts[i]) == 0);
+            claw_core_response_free(&receivers[i].response);
+        }
+    }
+    CHECK(s_core.response_count == 0);
+    core_deinit();
+}
+
+/* When the mail-box lock is busy at receiver entry, no private waiter bit can
+ * be reserved. The fallback receiver must still get its response within the
+ * caller's deadline by re-scanning the store at a bounded interval. */
+static void test_receiver_falls_back_when_lock_is_busy(void)
+{
+    receiver_task_t task;
+
+    core_init(4);
+    CHECK(xSemaphoreTake(s_core.response_lock, portMAX_DELAY) == pdTRUE);
+    receiver_start(&task, 808, 2000);
+    usleep(80000);
+    xSemaphoreGive(s_core.response_lock);
+
+    CHECK(push_item(808, "eight-oh-eight") == ESP_OK);
+    receiver_join(&task);
+    CHECK(task.err == ESP_OK);
+    CHECK(task.response.request_id == 808);
+    CHECK(task.response.text != NULL &&
+          strcmp(task.response.text, "eight-oh-eight") == 0);
+    claw_core_response_free(&task.response);
+    CHECK(s_core.response_count == 0);
+    core_deinit();
+}
+
 static void test_saturated_store_fails_explicitly_and_keeps_entries(void)
 {
     claw_core_response_item_t overflow = make_item(3, "three");
@@ -344,6 +403,8 @@ int main(void)
     test_finite_deadline_behind_indefinite_receiver();
     test_lock_wait_is_inside_deadline();
     test_concurrent_routing_by_request_id();
+    test_concurrent_wakeups_are_not_consumed();
+    test_receiver_falls_back_when_lock_is_busy();
     test_saturated_store_fails_explicitly_and_keeps_entries();
     test_timeout_preserves_unrelated_entries();
     test_removing_middle_preserves_fifo();

@@ -84,6 +84,10 @@ Scenarios:
 - a reader blocked inside the receive path makes destroy fail all-or-nothing
   (handle and all owned state retained) and returns `ESP_ERR_INVALID_STATE`
   after quiescence instead of hanging; the retried destroy succeeds;
+- a reader waiting indefinitely on its private mailbox notification bit is
+  woken by teardown (`response_waiter_bits` is signalled as well as the shared
+  teardown bit), so destroy completes immediately instead of deferring until
+  the receive deadline;
 - a second, independent handle can complete and be destroyed while another
   handle's stop is unconfirmed; no second worker is created for the wedged
   handle.

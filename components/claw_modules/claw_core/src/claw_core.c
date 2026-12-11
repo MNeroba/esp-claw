@@ -96,10 +96,13 @@ static esp_err_t claw_core_free_runtime(claw_core_state_t *core)
     }
 
     /* Wake any receiver and require it to leave before deleting its event
-     * group/lock. Never free state still reachable by a waiter. */
+     * group/lock. Receivers wait on private notification bits, so the whole
+     * registered mask must be signalled, not just the shared teardown bit. */
     core->stop_requested = true;
     if (core->response_ready) {
-        xEventGroupSetBits(core->response_ready, CLAW_CORE_RESPONSE_READY_BIT);
+        xEventGroupSetBits(core->response_ready,
+                           CLAW_CORE_RESPONSE_READY_BIT |
+                           core->response_waiter_bits);
     }
     if (core->response_space) {
         (void)xSemaphoreGive(core->response_space);

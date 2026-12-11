@@ -75,6 +75,7 @@ INBOX_FUNCTIONS = (
     "claw_core_ingress_clear_run_inbox_locked",
 )
 MAILBOX_FUNCTIONS = (
+    "response_waiter_bit_alloc_locked",
     "claw_core_response_push",
     "remove_response_locked",
     "move_response_item",

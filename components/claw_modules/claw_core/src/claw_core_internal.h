@@ -35,9 +35,23 @@ extern "C" {
 #define CLAW_CORE_RUN_INBOX_CAPACITY      4
 #define CLAW_CORE_INFLIGHT_SESSION_ID_SIZE 128
 /* Completed responses are kept in a bounded, lock-protected mail box. The
- * configured response_queue_len sizes the mail box; this bit only signals
- * that at least one entry may be available. */
+ * configured response_queue_len sizes the mail box.
+ *
+ * FreeRTOS clears event-group bits on exit, so a single shared "available"
+ * bit cannot wake several receivers reliably: the first receiver to run
+ * clears the bit and a second receiver that was woken by the same push can
+ * re-block before it scans the entry it needs. Each receiver therefore owns
+ * one notification bit; a push sets every registered bit (a broadcast that no
+ * receiver can consume on another receiver's behalf). Bit 0 stays reserved as
+ * the teardown/fallback wake signal. */
 #define CLAW_CORE_RESPONSE_READY_BIT      (1u << 0)
+/* Event groups expose 24 usable bits on ESP-IDF (bit 0 above is reserved). */
+#define CLAW_CORE_RESPONSE_WAITER_SLOT_COUNT 23
+#define CLAW_CORE_RESPONSE_WAITER_SLOT_FIRST 1
+/* A receiver that cannot reserve a waiter bit falls back to the shared bit
+ * and re-scans at this bounded interval so a consumed wake-up still cannot
+ * extend its wait past the caller's deadline. */
+#define CLAW_CORE_RESPONSE_FALLBACK_POLL_MS 50
 /* A saturated mail box must not block the worker forever when nobody
  * consumes responses. The bounded wait absorbs races with an active
  * receiver; otherwise push fails explicitly and its caller owns the item. */
@@ -148,15 +162,18 @@ struct claw_core_state {
     /* Bounded completed-response mail box. `response_items` is allocated
      * once at create. `response_count` and the entries are protected by
      * response_lock; receivers never block while holding that lock.
-     * response_ready signals that an entry may be available, and
-     * response_space counts free entries so the worker can wait for room
-     * without ever blocking indefinitely. */
+     * response_ready carries one per-receiver notification bit plus the
+     * shared teardown bit, and response_space counts free entries so the
+     * worker can wait for room without ever blocking indefinitely.
+     * `response_waiter_bits` records the notification bits currently owned
+     * by receivers and is protected by response_lock. */
     SemaphoreHandle_t response_lock;
     EventGroupHandle_t response_ready;
     SemaphoreHandle_t response_space;
     claw_core_response_item_t *response_items;
     size_t response_capacity;
     size_t response_count;
+    uint32_t response_waiter_bits;
     volatile uint32_t response_waiters;
     SemaphoreHandle_t inflight_lock;
     uint32_t inflight_request_id;
