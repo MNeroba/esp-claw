@@ -154,9 +154,9 @@ static void add_stat_fields(cJSON *item, const char *storage_root, const char *r
     }
 }
 
-/* Hash a regular file for the opt-in export listing. Bounded by both the
- * caller's remaining budget and one file size; failure is reported instead of
- * publishing an unverified entry as verified. */
+/* Hash a regular file for the opt-in export listing. The 4 KiB buffer keeps
+ * RAM flat; the caller's remaining byte budget bounds total work. Failure is
+ * reported instead of publishing an unverified entry as verified. */
 static bool files_sha256_file(const char *full_path, size_t max_bytes,
                               char out_hex[65])
 {
@@ -173,7 +173,9 @@ static bool files_sha256_file(const char *full_path, size_t max_bytes,
     for (;;) {
         size_t got = fread(buffer, 1, sizeof(buffer), file);
         if (got > 0) {
-            if (total > max_bytes - got) goto done;
+            /* A file can grow between stat() and this read. Check both sides
+             * explicitly so max_bytes - got cannot underflow. */
+            if (got > max_bytes || total > max_bytes - got) goto done;
             total += got;
             if (mbedtls_sha256_update(&ctx, buffer, got) != 0) goto done;
         }
@@ -344,8 +346,7 @@ static esp_err_t files_list_handler_impl(httpd_req_t *req)
         cJSON_AddNumberToObject(item, "size", (double)st.st_size);
         files_add_listing_identity(item, &st);
         if (include_hash && S_ISREG(st.st_mode) && st.st_size >= 0 &&
-                (uint64_t)st.st_size <= hash_budget &&
-                (uint64_t)st.st_size <= 1024U * 1024U) {
+                (uint64_t)st.st_size <= hash_budget) {
             char digest[65];
             if (!files_sha256_file(child_full, (size_t)st.st_size, digest)) {
                 cJSON_Delete(item);
