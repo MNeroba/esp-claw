@@ -19,8 +19,16 @@ int main(void) {
     assert(app_indicator_target_rgb(&c, APP_INDICATOR_IDLE) == 0x031409);
     assert(app_indicator_parse(MANUAL, &c));
     assert(app_indicator_target_rgb(&c, APP_INDICATOR_ERROR) == 0x123456);
+    /* Brightness is applied per channel; 1% and 50% must not swap R/G/B. */
+    assert(app_indicator_parse("1,manual,1,ffffff,ffffff,ef4444,22c55e,38bdf8,2563eb,a855f7,f59e0b", &c));
+    assert(app_indicator_target_rgb(&c, APP_INDICATOR_IDLE) == 0x030303);
+    assert(app_indicator_parse("1,manual,50,102030,ffffff,ef4444,22c55e,38bdf8,2563eb,a855f7,f59e0b", &c));
+    assert(app_indicator_target_rgb(&c, APP_INDICATOR_IDLE) == 0x081018);
+    assert(app_indicator_parse("1,manual,100,010203,ffffff,ef4444,22c55e,38bdf8,2563eb,a855f7,f59e0b", &c));
+    assert(app_indicator_target_rgb(&c, APP_INDICATOR_IDLE) == 0x010203);
     const char *bad[] = {NULL,"", "1", "2,auto,10,000000", "1,auto,", "1,auto,-1,000000", "1,auto,101,000000", "1,auto,1000,000000", AUTO ",", AUTO "f", "1,off,1,1", "1,manual,1,xxxxxx"};
     for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) assert(!app_indicator_parse(bad[i], &c));
+    assert(app_indicator_parse(MANUAL, &c));
     assert(c.mode == APP_INDICATOR_MANUAL && c.manual_rgb == 0x123456);
     for (size_t i=0;i<strlen(AUTO);i++) {
         char truncated[APP_INDICATOR_CONFIG_LEN]; memcpy(truncated,AUTO,i); truncated[i]=0;

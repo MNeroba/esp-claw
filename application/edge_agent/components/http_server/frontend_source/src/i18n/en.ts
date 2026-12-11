@@ -503,7 +503,7 @@ export const en = {
   indicatorStatusError: 'LED driver error',
   indicatorStatusConfigError: 'Indicator settings unavailable or invalid',
   indicatorStatusPending: 'Pending',
-  indicatorHelp: 'Save to apply on the next status sample (normally within 5 seconds). Off clears the LED owned by the indicator and releases it for Lua. Automatic and manual modes reserve the onboard LED; disable the indicator before using light_switch. Short agent phases can be missed between samples. No animations or additional polling.',
+  indicatorHelp: 'Save to apply on the next status sample (normally within 5 seconds). Off clears the LED owned by the indicator and releases it for Lua. Automatic and manual modes reserve the onboard LED; disable the indicator before using light_switch. Short agent phases can be missed between samples. "Applied" means the driver accepted the frame; it is not a measured physical brightness. No animations or additional polling.',
   indicatorDefaults: 'Restore defaults',
   statusFirmwareImage: 'Firmware image',
   statusOtaPartition: 'Active OTA partition',
