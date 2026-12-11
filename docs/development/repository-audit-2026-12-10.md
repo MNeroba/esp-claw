@@ -1270,3 +1270,10 @@ Remaining risk: the helper deliberately has a transient absent target between th
 ### Round 12 implementation slices
 
 - STO-03/PARTIAL: Lua storage mutation paths are now resolved against DATA before the pin/manifest fence and before the filesystem operation. Relative paths normalize to the same absolute target; absolute paths must resolve below DATA; `.`/`..`/repeated separators, root self-path, traversal, prefix-sharing siblings, backslashes, NULs and overlong paths fail closed. Manifest self-paths stay reserved while the store is closed. Host suite compiles the vendored Lua 5.4 sources and executes the real module: relative/absolute, traversal, root self-path, manifest self-protection and exact byte preservation PASS. Read-only storage functions keep their previous relative-path behavior. Durable identity, non-cooperating writers, FATFS power loss and real-device attachment cycles remain.
+
+### Round 13 implementation slices
+
+- BKP-01/PARTIAL: post-download re-list and identity comparison (path/type/size/ETag/mtime/optional hash, 32 MiB hash budget) abort before Blob; Files exposes weak mtime/ETag. Same-size same-second replacement and post-relist race remain.
+- STO-03/PARTIAL: relative Lua mutations resolve under DATA and are fenced for mkdir/write/remove/remove_tree/rename; traversal/root/overlong/backslash/NUL fail closed. Read-only relative paths remain CWD-relative.
+- UI-05/VAL-02: 320px capability overflow fixed via fixed table layout; device 130-check responsive matrix PASS at 320/390/768/1280/1920 EN/RU.
+- HW-01/PARTIAL: final clean `v0.1.0-435-g5a00c8e5` flashed both slots; boot, UI byte identity, DATA/config and manifest checks pass. BLE/Wi-Fi stress, Telegram and FATFS power loss remain.

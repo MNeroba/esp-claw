@@ -23,6 +23,20 @@
 
 ## 2026-12-10
 
+### Export change detection, Lua path safety and responsive device UI
+
+* Re-list the exported tree after downloads and abort on path/type/size/ETag/
+  mtime/hash changes before creating a Blob; expose weak listing/download
+  identity from Files and bound optional hashing to 32 MiB.
+* Resolve relative Lua storage mutations under DATA, reject traversal/root/
+  overlong paths and apply the fence to both resolved and actual paths.
+* Fix capability table overflow at 320px with a fixed table layout; the
+  device responsive matrix now passes 130 checks at 320/390/768/1280/1920 in
+  EN/RU.
+* Flash clean v0.1.0-435-g5a00c8e5 to both slots; final boot, UI hash, DATA and
+  manifest checks pass. BLE/Wi-Fi stress, Telegram, FATFS power loss and
+  same-size same-second export replacement remain.
+
 ### Durable attachment fencing, consumers and hardware smoke
 
 * Fence tracked attachments in Files, cap_files and absolute Lua storage;

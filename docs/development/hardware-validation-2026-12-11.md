@@ -1,8 +1,8 @@
 # Hardware validation — 2026-12-11
 
 Board: ESP32-S3 N16R8, `/dev/cu.usbmodem5D010888401`, WiFi `192.168.8.207`.
-Firmware: `v0.1.0-425-g398d3625`, clean git commit, IDF 5.5.3, app 2,612,256 B,
-SHA-256 `9bdffc82c2ffea7422b8355e849b11a989a8b0ee4b2ddbc65913ff5696d53996`.
+Firmware: final `v0.1.0-435-g5a00c8e5`, clean git commit, IDF 5.5.3, app
+2,612,256 B (earlier clean `v0.1.0-425-g398d3625` used for the first smoke).
 Both `ota_0` and `ota_1` were written with this image; otadata reports the active
 entry valid.
 
@@ -11,13 +11,14 @@ entry valid.
 - Power-on boot and two authenticated software restarts; each returned a new
   `boot_id`, `Software restart`, same clean git version, no unexpected reset.
 - UI served from the device is byte-identical to the tracked gzip:
-  229,675 B, SHA-256 `d61af2bb8b8deb5bc7353795873f99ccacdbfee70ead906c95c0d42e10c9765f`,
+  230,669 B, SHA-256 `eb87f5add071343e11243bb97e04bb83ea6b2a26065976dd248d78ffc0a42fba`,
   `Content-Encoding: gzip`, one `Cache-Control: no-store, max-age=0`.
 - DATA memory files unchanged before/after flash and restarts:
   `identity.md 7e1cf620…f990`, `soul.md ff897c18…3fdf`,
   `user.md 43518ec4…2ccd`, `memory_records.jsonl 466a8cf6…0c51`,
   `memory_index.json be5d3f18…a06a`.
-- Device UI route smoke: authenticated headless Edge loaded 13 routes (status, basic, llm, im, memory, skills, webim, automations, files, webreq, system, capabilities, skillcatalog) in both EN and RU with the app shell and correct hash; no route fell back to login. Responsive 320/768/1280/1920 matrix not re-run on device.
+- Device UI route smoke: authenticated headless Edge loaded 13 routes (status, basic, llm, im, memory, skills, webim, automations, files, webreq, system, capabilities, skillcatalog) in both EN and RU with the app shell and correct hash; no route fell back to login.
+- Responsive device matrix: 13 routes × EN/RU × 320/390/768/1280/1920 = **130 PASS** with no document horizontal overflow; the RU/320 capabilities overflow found by this matrix was fixed with `table-fixed` and re-verified.
 - Config preserved after both OTA boots (`led_indicator=1,off…`, `memory_mode=smart`,
   `auto_compaction=true`, `context_target_tokens=16384`, `recent_messages=12`).
 - GPIO38/RMT indicator: setting `1,manual,10,ff0000,…` made status `supported=true, owned=true, result=ok, rgb=0x1A0000` (10% brightness), proving the driver acquired GPIO38 and refreshed; restoring `1,off,…` returned `owned=false, result=off` and released the driver.
