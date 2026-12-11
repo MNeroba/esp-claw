@@ -1,8 +1,8 @@
 # Hardware validation — 2026-12-11
 
 Board: ESP32-S3 N16R8, `/dev/cu.usbmodem5D010888401`, WiFi `192.168.8.207`.
-Firmware: final `v0.1.0-442-g0eb903e6`, clean git commit, IDF 5.5.3, app
-2,615,296 B, SHA-256 `9906db5a2172b734ac05fa9d74c4c10c5259569f5bde19ce2cf4d1b3e794bdd2`
+Firmware: final `v0.1.0-446-g63c7494b`, clean git commit, IDF 5.5.3, app
+2,616,064 B, SHA-256 `d1b8269f03aff0ea1c52faf9ad27634d57098b96e18de595a87079ff43a0e7b0`
 (earlier clean `v0.1.0-425-g398d3625` used for the first smoke).
 Both `ota_0` and `ota_1` were written with this image; otadata reports the active
 entry valid.
@@ -28,6 +28,7 @@ entry valid.
   `/api/webim/sessions`, `/api/files`, `/api/skills`, `/api/lua-modules`,
   `/api/capabilities` return 200.
 - `hash=1` listing returns SHA-256 per regular file and `hash_complete=true`; `/memory/identity.md` matched the downloaded digest exactly (7e1cf620…f990).
+- Duplicate-key rejection: POST /api/config with a duplicated `led_indicator` returned HTTP 400 `Invalid JSON body`; status still reported `owned=false, result=off`, proving no mutation.
 - Manifest self-protection: uploading `/attachment_manifest.txt` returns
   HTTP 409 `attachment_manifest_conflict` and creates no file.
 - Internal heap ≈184.6 KiB free, PSRAM ≈5.39 MiB free after boot.

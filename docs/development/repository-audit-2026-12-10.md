@@ -1287,3 +1287,10 @@ Remaining risk: the helper deliberately has a transient absent target between th
 
 - BKP-01/PARTIAL: export listings now request SHA-256 and report `hash_complete`; any file outside the 1 MiB/file or 8 MiB/page budget makes export fail closed instead of publishing unverified bytes. Beyond-budget trees are rejected, not silently exported; post-relist race remains.
 - HW-01/PARTIAL: final clean `v0.1.0-442-g0eb903e6` on both slots; `/memory` hash listing is complete and matches downloads, UI gzip 230,744 B byte-identical, DATA/config stable. BLE/Wi-Fi stress, Telegram and FATFS power loss remain.
+
+### Round 16 implementation slices
+
+- SEC-01/PARTIAL: HTTP JSON bodies reject recursive duplicate keys, trailing documents, NULs and malformed input before mutation; device duplicate-key POST returns 400 without changing config. Handler schemas/root types remain per-endpoint.
+- CORE-06/07/PARTIAL: stop is terminal, start-after-stop rejected, mailbox lost-wakeup fixed, pending runs swept; allocation/queue/task-counted lifecycle suite PASS. Manager state machine and device remain.
+- STO-03/PARTIAL: manifest capacity 48 (≈20.1 KiB loaded, 28.9 KiB worst-case file), temporary-first eviction, unknown/referenced retention, fail-closed full table; consumer/fence tests PASS.
+- HW-01: final clean v0.1.0-446-g63c7494b on both slots; duplicate-key rejection, hash_complete and UI byte identity verified; BLE/Wi-Fi/Telegram/FATFS gates remain.

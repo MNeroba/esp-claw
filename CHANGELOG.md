@@ -45,6 +45,18 @@
 
 ## 2026-12-10
 
+### Strict JSON bodies, core lifecycle and a 48-record attachment window
+
+* Reject duplicate keys, trailing documents and NULs in HTTP JSON bodies before
+  any mutation; device POST with duplicate config keys returns 400 and leaves
+  state unchanged.
+* Make core stop terminal, re-check stop after clearing the mailbox ready bit
+  and sweep residual pending runs; host lifecycle/fault suite passes.
+* Expand the durable attachment manifest to 48 records under explicit RAM/file
+  bounds with temporary-first eviction and fail-closed full tables.
+* Final clean v0.1.0-446-g63c7494b flashed to both slots; hash listing, UI,
+  DATA and duplicate-key device checks pass.
+
 ### Fail-closed export hashing and final board build
 
 * Report `hash_complete=false` when any regular file exceeds the per-file or
