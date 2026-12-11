@@ -1282,3 +1282,8 @@ Remaining risk: the helper deliberately has a transient absent target between th
 
 - BKP-01/PARTIAL: opt-in `/api/files?hash=1` hashes regular files (1 MiB/file, 8 MiB/page) and export requests it; same-size content changes are detected within budget. Beyond-budget entries remain size/ETag-only; post-relist race remains.
 - HW-01/PARTIAL: final clean `v0.1.0-439-gf1b27039` on both slots; device listing SHA-256 matches downloaded digests, UI gzip 230,701 B byte-identical, DATA/config stable. BLE/Wi-Fi stress, Telegram and FATFS power loss remain.
+
+### Round 15 implementation slices
+
+- BKP-01/PARTIAL: export listings now request SHA-256 and report `hash_complete`; any file outside the 1 MiB/file or 8 MiB/page budget makes export fail closed instead of publishing unverified bytes. Beyond-budget trees are rejected, not silently exported; post-relist race remains.
+- HW-01/PARTIAL: final clean `v0.1.0-442-g0eb903e6` on both slots; `/memory` hash listing is complete and matches downloads, UI gzip 230,744 B byte-identical, DATA/config stable. BLE/Wi-Fi stress, Telegram and FATFS power loss remain.

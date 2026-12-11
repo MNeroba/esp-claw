@@ -23,6 +23,15 @@
 
 ## 2026-12-10
 
+### Fail-closed export hashing and final board build
+
+* Report `hash_complete=false` when any regular file exceeds the per-file or
+  per-page export hash budget; folder export now refuses rather than publishing
+  entries with unknown identity.
+* Final clean `v0.1.0-442-g0eb903e6` flashed to both slots; device hash listing
+  is complete for /memory and matches downloaded digests, UI 230,744 B remains
+  byte-identical, DATA/config unchanged.
+
 ### Export content hashes and final board build
 
 * Add opt-in `hash=1` listing SHA-256 for regular files (1 MiB per file,
