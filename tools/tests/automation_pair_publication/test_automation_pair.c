@@ -40,6 +40,7 @@ esp_err_t test_publish_pair(const char *id, const char *json, const char *instru
 esp_err_t test_recover_pending(void);
 esp_err_t test_read_instruction(const char *id, char **out);
 esp_err_t test_recover_legacy_dir(const char *dir);
+bool test_recovery_name_is_safe(const char *name);
 struct dirent *test_readdir(DIR *dir);
 
 static const char s_old_json[] = "{\"id\":\"pairtest\",\"revision\":1}";
@@ -1169,6 +1170,19 @@ static void test_concurrent_update_execution(void)
     puts("PASS: concurrent definition publication and execution reads never mix members");
 }
 
+static void test_recovery_name_filter(void)
+{
+    assert(test_recovery_name_is_safe("def-1.json"));
+    assert(test_recovery_name_is_safe("automation_2026"));
+    assert(!test_recovery_name_is_safe("?"));
+    assert(!test_recovery_name_is_safe("a?b"));
+    assert(!test_recovery_name_is_safe("a:b"));
+    assert(!test_recovery_name_is_safe("a\\b"));
+    assert(!test_recovery_name_is_safe("a/b"));
+    assert(!test_recovery_name_is_safe(""));
+    puts("PASS: recovery skips names that cannot be used as a path");
+}
+
 int main(void)
 {
     char template[] = "/tmp/claw-automation-pair-XXXXXX";
@@ -1184,6 +1198,7 @@ int main(void)
     test_save_def_path();
     test_save_def_faults();
     test_readdir_failure_fails_closed();
+    test_recovery_name_filter();
     test_boot_pair_and_txn_recovery();
     test_legacy_instruction_upgrade();
     test_concurrent_update_execution();
