@@ -6,10 +6,15 @@
  * Automation persistence: definitions, instructions, baseline state,
  * execution history and drafts under DATA/automations.
  *
- * Definitions and instructions use the shared staged publication helper
- * (journaled same-directory replacement). Instructions are kept in a separate
- * file so scheduler entries stay small. History is pruned to 20 entries per
- * automation and 512 KiB in total.
+ * A definition and its instruction are one logical document. Both are staged
+ * and published through the shared two-file pair helper: the definition is the
+ * first target and the instruction is the second target, so an interrupted
+ * publication is restored to the prior pair (or kept as a verified new pair)
+ * at boot. The instruction lives next to the definition because the pair
+ * helper owns same-directory transaction artifacts. The pre-pair
+ * `instructions/<id>.txt` layout is still read and is removed after the next
+ * successful pair publication. History is pruned to 20 entries per automation
+ * and 512 KiB in total.
  */
 #include "claw_automation_internal.h"
 
@@ -36,6 +41,10 @@ static void json_set_bool(cJSON *root, const char *name, bool value);
 static void json_set_string(cJSON *root, const char *name, const char *value);
 static void json_set_number(cJSON *root, const char *name, double value);
 
+/* Resolve interrupted definition/instruction pair transactions before any
+ * definition is read. Defined with the path helpers below. */
+static esp_err_t recover_pending_pairs(void);
+
 claw_automation_runtime_t s_automation;
 
 const char *claw_automation_root(void)
@@ -55,6 +64,20 @@ static void path_join3(char *dst, size_t size, const char *a, const char *b, con
     path_join(dst, size, a, b);
     strlcat(dst, "/", size);
     strlcat(dst, c, size);
+}
+
+static bool name_has_suffix(const char *name, const char *suffix)
+{
+    size_t name_len;
+    size_t suffix_len;
+
+    if (!name || !suffix) {
+        return false;
+    }
+    name_len = strlen(name);
+    suffix_len = strlen(suffix);
+    return name_len > suffix_len &&
+           strcmp(name + name_len - suffix_len, suffix) == 0;
 }
 
 static esp_err_t ensure_dir(const char *path)
@@ -84,8 +107,9 @@ static esp_err_t write_atomic(const char *path, const char *data, size_t len)
     return err;
 }
 
-/* Restore unfinished writes left by the former direct .new/.bak writer. New
- * publications use the shared claw-txn journal and are not handled here. */
+/* Restore unfinished writes left by the former direct .new/.bak writer. Pair
+ * publications use the shared skippable `<target>.claw-pair` directory and are
+ * resolved separately before the manager reads a definition. */
 static void recover_atomic_dir(const char *dir)
 {
     DIR *handle = opendir(dir);
@@ -100,12 +124,17 @@ static void recover_atomic_dir(const char *dir)
         char from[CLAW_AUTOMATION_PATH_MAX];
         char to[CLAW_AUTOMATION_PATH_MAX];
 
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+            continue;
+        }
+        /* Pair helper artifacts are owned by claw_utils_file_pair_recovery.c;
+         * this legacy walker must never inspect or reinterpret them. */
+        if (name_has_suffix(entry->d_name, CLAW_UTILS_FILE_PAIR_TXN_SUFFIX)) {
+            continue;
+        }
         if (entry->d_type == DT_DIR) {
             char child[CLAW_AUTOMATION_PATH_MAX];
 
-            if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
-                continue;
-            }
             strlcpy(child, dir, sizeof(child));
             strlcat(child, "/", sizeof(child));
             strlcat(child, entry->d_name, sizeof(child));
@@ -226,6 +255,11 @@ esp_err_t claw_automation_store_init(const char *root_dir)
             path_join(path, sizeof(path), s_automation.root_dir, sub[i]);
             recover_atomic_dir(path);
         }
+        /* Fail the whole store instead of exposing a possibly mixed
+         * definition/instruction pair to listings, runs or the authorizer. */
+        err = recover_pending_pairs();
+    }
+    if (err == ESP_OK) {
         s_automation.initialized = true;
     }
     return err;
@@ -628,7 +662,21 @@ static void def_path(char *dst, size_t size, const char *id)
     strlcat(dst, name, size);
 }
 
+/* Pair member 2: the instruction lives beside the definition so the shared
+ * same-directory pair helper can stage, journal and recover both names. */
 static void instruction_path(char *dst, size_t size, const char *id)
+{
+    char name[CLAW_AUTOMATION_ID_LEN + 8];
+
+    snprintf(name, sizeof(name), "%s.txt", id);
+    path_join(dst, size, s_automation.root_dir, "defs");
+    strlcat(dst, "/", size);
+    strlcat(dst, name, size);
+}
+
+/* Pre-pair layout, still read for upgrades and removed after a successful
+ * pair publication or a delete. */
+static void legacy_instruction_path(char *dst, size_t size, const char *id)
 {
     char name[CLAW_AUTOMATION_ID_LEN + 8];
 
@@ -646,6 +694,124 @@ static void txn_path(char *dst, size_t size, const char *id)
     path_join(dst, size, s_automation.root_dir, "txn");
     strlcat(dst, "/", size);
     strlcat(dst, name, size);
+}
+
+/* Resolve every helper-owned pair transaction directory under defs/. The
+ * directory name always derives from the first target, `<id>.json`. Any
+ * directory that cannot be proved to belong to exactly that pair is a hard
+ * error: the caller must not start with possibly mixed old/new bytes. */
+static esp_err_t recover_pending_pairs(void)
+{
+    char dir[CLAW_AUTOMATION_PATH_MAX];
+    DIR *handle;
+    struct dirent *entry;
+    esp_err_t result = ESP_OK;
+
+    path_join(dir, sizeof(dir), s_automation.root_dir, "defs");
+    handle = opendir(dir);
+    if (!handle) {
+        return errno == ENOENT ? ESP_OK : ESP_FAIL;
+    }
+    while ((entry = readdir(handle)) != NULL) {
+        const char *name = entry->d_name;
+        const size_t suffix_len = sizeof(CLAW_UTILS_FILE_PAIR_TXN_SUFFIX) - 1;
+        const size_t json_len = sizeof(".json") - 1;
+        const size_t name_len = strlen(name);
+        size_t base_len;
+        char id[CLAW_AUTOMATION_ID_LEN];
+        char first[CLAW_AUTOMATION_PATH_MAX];
+        char second[CLAW_AUTOMATION_PATH_MAX];
+        claw_utils_file_pair_recovery_t action = CLAW_UTILS_FILE_PAIR_RETAINED;
+        esp_err_t err;
+
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+            continue;
+        }
+        if (!name_has_suffix(name, CLAW_UTILS_FILE_PAIR_TXN_SUFFIX)) {
+            continue;
+        }
+        base_len = name_len - suffix_len;
+        if (base_len <= json_len ||
+            strncmp(name + base_len - json_len, ".json", json_len) != 0 ||
+            base_len - json_len >= sizeof(id)) {
+            ESP_LOGE(TAG, "foreign pair transaction directory in defs: %s", name);
+            result = ESP_ERR_INVALID_STATE;
+            break;
+        }
+        memcpy(id, name, base_len - json_len);
+        id[base_len - json_len] = '\0';
+        def_path(first, sizeof(first), id);
+        instruction_path(second, sizeof(second), id);
+        err = claw_utils_file_pair_txn_recover(first, second, &action);
+        if (err == ESP_ERR_NOT_FOUND) {
+            continue; /* Removed concurrently after readdir. */
+        }
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "pair recovery for %s did not resolve (action=%d): %s",
+                     id, (int)action, esp_err_to_name(err));
+            result = err;
+            break;
+        }
+        ESP_LOGW(TAG, "recovered automation pair %s action=%d", id, (int)action);
+    }
+    closedir(handle);
+    return result;
+}
+
+/* Current instruction text: pair member first, then the legacy directory.
+ * A missing instruction is an empty string, matching the load contract. */
+static esp_err_t read_instruction_alloc(const char *id, char **out)
+{
+    char path[CLAW_AUTOMATION_PATH_MAX];
+    esp_err_t err;
+
+    if (!id || !id[0] || !out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out = NULL;
+    instruction_path(path, sizeof(path), id);
+    err = read_file_alloc(path, CLAW_AUTOMATION_INSTRUCTION_MAX, out);
+    if (err == ESP_ERR_NOT_FOUND) {
+        legacy_instruction_path(path, sizeof(path), id);
+        err = read_file_alloc(path, CLAW_AUTOMATION_INSTRUCTION_MAX, out);
+    }
+    if (err == ESP_ERR_NOT_FOUND) {
+        *out = strdup("");
+        return *out ? ESP_OK : ESP_ERR_NO_MEM;
+    }
+    return err;
+}
+
+/* Publish the definition JSON and instruction as one recoverable pair. The
+ * definition is first so its transaction directory and revision stay the
+ * canonical anchor named by txn/<id>.json; the instruction is second. */
+static esp_err_t publish_def_pair(const char *id, const char *json,
+                                  const char *instruction)
+{
+    char first[CLAW_AUTOMATION_PATH_MAX];
+    char second[CLAW_AUTOMATION_PATH_MAX];
+    char legacy[CLAW_AUTOMATION_PATH_MAX];
+    const size_t instruction_len = instruction ? strlen(instruction) : 0;
+    esp_err_t err;
+
+    if (!id || !id[0] || !json) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    def_path(first, sizeof(first), id);
+    instruction_path(second, sizeof(second), id);
+    err = claw_utils_file_pair_publish(first, json, strlen(json),
+                                       second, instruction, instruction_len);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "pair publication for %s failed: %s", id, esp_err_to_name(err));
+        return err;
+    }
+    /* Best-effort upgrade cleanup; the new pair is already verified. */
+    legacy_instruction_path(legacy, sizeof(legacy), id);
+    if (remove(legacy) != 0 && errno != ENOENT) {
+        ESP_LOGW(TAG, "published pair for %s but could not remove legacy instruction %s: errno=%d",
+                 id, legacy, errno);
+    }
+    return ESP_OK;
 }
 
 esp_err_t claw_automation_store_begin_txn(const char *id, cJSON *def,
@@ -831,14 +997,7 @@ static esp_err_t load_def_impl(const char *id,
         return ESP_ERR_INVALID_RESPONSE;
     }
     if (out_instruction) {
-        char ipath[CLAW_AUTOMATION_PATH_MAX];
-
-        instruction_path(ipath, sizeof(ipath), id);
-        err = read_file_alloc(ipath, CLAW_AUTOMATION_INSTRUCTION_MAX, out_instruction);
-        if (err == ESP_ERR_NOT_FOUND) {
-            *out_instruction = strdup("");
-            err = ESP_OK;
-        }
+        err = read_instruction_alloc(id, out_instruction);
     }
     return err;
 }
@@ -860,9 +1019,9 @@ esp_err_t claw_automation_store_load_def_checked(const char *id,
 esp_err_t claw_automation_store_save_def(const claw_automation_def_t *def,
                                          const char *instruction)
 {
-    char path[CLAW_AUTOMATION_PATH_MAX];
     cJSON *root;
     char *json;
+    char *current_instruction = NULL;
     esp_err_t err;
 
     if (!def || !def->id[0]) {
@@ -877,16 +1036,21 @@ esp_err_t claw_automation_store_save_def(const claw_automation_def_t *def,
     if (!json) {
         return ESP_ERR_NO_MEM;
     }
-    def_path(path, sizeof(path), def->id);
-    err = write_atomic(path, json, strlen(json));
+    if (!instruction) {
+        /* NULL means "do not change the instruction". Read the current text
+         * (pair member or legacy file) and republish it in the same pair so a
+         * definition-only update cannot split the document. Every production
+         * caller already supplies the text explicitly. */
+        err = read_instruction_alloc(def->id, &current_instruction);
+        if (err != ESP_OK) {
+            free(json);
+            return err;
+        }
+    }
+    err = publish_def_pair(def->id, json,
+                           instruction ? instruction : current_instruction);
+    free(current_instruction);
     free(json);
-    if (err != ESP_OK) {
-        return err;
-    }
-    if (instruction) {
-        instruction_path(path, sizeof(path), def->id);
-        err = write_atomic(path, instruction, strlen(instruction));
-    }
     return err;
 }
 
@@ -907,6 +1071,8 @@ esp_err_t claw_automation_store_delete_def(const char *id)
     def_path(path, sizeof(path), id);
     ok = remove_optional_file(path) && ok;
     instruction_path(path, sizeof(path), id);
+    ok = remove_optional_file(path) && ok;
+    legacy_instruction_path(path, sizeof(path), id);
     ok = remove_optional_file(path) && ok;
     path_join3(path, sizeof(path), s_automation.root_dir, "state", id);
     strlcat(path, ".json", sizeof(path));
@@ -1796,7 +1962,7 @@ esp_err_t claw_automation_store_list_json(size_t offset,
         char *json;
         cJSON *root;
 
-        if (entry->d_name[0] == '.' || strstr(entry->d_name, ".json") == NULL) {
+        if (entry->d_name[0] == '.' || !name_has_suffix(entry->d_name, ".json")) {
             continue;
         }
         strlcpy(id, entry->d_name, sizeof(id));
@@ -1886,6 +2052,11 @@ static size_t directory_size(const char *path)
         if (entry->d_name[0] == '.') {
             continue;
         }
+        /* Recovery artifacts are transient; report only live definition,
+         * instruction and history bytes. */
+        if (name_has_suffix(entry->d_name, CLAW_UTILS_FILE_PAIR_TXN_SUFFIX)) {
+            continue;
+        }
         strlcpy(full, path, sizeof(full));
         strlcat(full, "/", sizeof(full));
         strlcat(full, entry->d_name, sizeof(full));
@@ -1935,7 +2106,7 @@ esp_err_t claw_automation_store_summary_json(char **out_json)
             char *json;
             cJSON *item;
 
-            if (entry->d_name[0] == '.' || strstr(entry->d_name, ".json") == NULL) {
+            if (entry->d_name[0] == '.' || !name_has_suffix(entry->d_name, ".json")) {
                 continue;
             }
             strlcpy(id, entry->d_name, sizeof(id));

@@ -52,20 +52,33 @@ Do not put secrets in instructions, definitions or tool inputs. Telegram uses th
 ## Storage layout (DATA/automations)
 
 ```
-defs/<id>.json              definition (no instruction)
-instructions/<id>.txt       instruction, max 16 KiB
+defs/<id>.json              definition (first pair member, no instruction)
+defs/<id>.txt               instruction, max 16 KiB (second pair member)
 state/<id>.json             last successful baseline (hash, summary, dedup key, data)
 history/<id>/<exec>.json    execution records, newest first by mtime
 drafts/<id>.json            natural-language drafts awaiting confirmation
 txn/<id>.json               definition/instruction/scheduler transaction journal
 ```
 
-Writes use a journaled replace: the complete new content is flushed to
-`<file>.new`, the previous file is renamed to `<file>.bak`, `.new` is renamed into
-place, and `.bak` is removed. On boot the store scans `defs/`, `instructions/`,
-`state/`, `drafts/` and per-task history directories and restores a valid `.bak`
-when the main file is missing, discards an unpublished `.new`, and removes stale
-`.used` draft claims. This is a recovery mechanism, not a verified power-loss atomicity guarantee. Multi-file definition/scheduler state and individual write/error boundaries still require STO-01, AUTO-01 and AUTO-02 acceptance tests.
+The definition and instruction are staged and published as one recoverable
+pair: `<id>.json` is backed up and renamed first, then `<id>.txt`, with a
+`.claw-pair` journal recording both names, prior/new sizes and new CRCs between
+each step. A boot-time recovery restores the prior pair or keeps a fully
+verified new pair; a corrupt/foreign/mismatched pair journal fails automation
+startup closed and leaves the old bytes in place. The existing
+`txn/<id>.json` journal still brackets the definition/instruction/scheduler
+mutation and is replayed after pair recovery.
+
+The pre-pair `instructions/<id>.txt` layout is still read; it is removed after
+the next successful pair publication or delete. Individual writes use a
+journaled replace (`<file>.new` staging and `<file>.bak` backup), and the boot
+walker still restores a valid `.bak` when the main file is missing, discards an
+unpublished `.new`, and removes stale `.used` draft claims. Drafts themselves
+remain single files; confirming a draft materializes the definition and
+instruction through the pair path. This is a recovery mechanism, not a verified
+power-loss atomicity guarantee. Multi-file scheduler state and individual
+write/error boundaries still require STO-01, AUTO-01 and AUTO-02 acceptance
+tests.
 
 History is bounded to **20 executions per automation** and **512 KiB total**; the
 oldest files are removed first. Instructions and results are never all loaded at

@@ -62,6 +62,12 @@ esp_err_t claw_utils_file_write_atomic(const char *path, const void *data, size_
  * renames in sequence. */
 typedef struct claw_utils_file_pair_txn *claw_utils_file_pair_txn_t;
 
+/* Owned transaction-directory suffix. The helper creates exactly
+ * "<first_path><suffix>" in the first target's directory; callers that scan
+ * for interrupted pairs use this suffix and then pass both live paths to
+ * claw_utils_file_pair_txn_recover(). */
+#define CLAW_UTILS_FILE_PAIR_TXN_SUFFIX ".claw-pair"
+
 esp_err_t claw_utils_file_pair_txn_begin(const char *first_path,
                                          const char *second_path,
                                          claw_utils_file_pair_txn_t *out);

@@ -24,13 +24,14 @@
 #include <string.h>
 
 #include "esp_err.h"
+#include "claw_utils_file.h"
 #include "claw_utils_file_txn_journal.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define CLAW_UTILS_PAIR_TXN_DIR_SUFFIX   ".claw-pair"
+#define CLAW_UTILS_PAIR_TXN_DIR_SUFFIX   CLAW_UTILS_FILE_PAIR_TXN_SUFFIX
 #define CLAW_UTILS_PAIR_TXN_JOURNAL_NAME "journal"
 #define CLAW_UTILS_PAIR_TXN_STAGE0_NAME  "new.0"
 #define CLAW_UTILS_PAIR_TXN_STAGE1_NAME  "new.1"
