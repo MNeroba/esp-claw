@@ -31,7 +31,19 @@ static esp_err_t recover_session_files(const char *directory)
     char *backup = malloc(CLAW_SESSION_MGR_PATH_SIZE + 5);
     esp_err_t err = path && backup ? ESP_OK : ESP_ERR_NO_MEM;
     struct dirent *entry;
-    while (err == ESP_OK && (entry = readdir(dir))) {
+    while (err == ESP_OK) {
+        errno = 0;
+        entry = readdir(dir);
+        if (!entry) {
+            /* A failed enumeration is not EOF: the skipped names may still
+             * contain the only copy of a session or mapping file. */
+            if (errno != 0) {
+                ESP_LOGE(TAG, "Session recovery readdir %s failed: errno=%d",
+                         directory, errno);
+                err = ESP_FAIL;
+            }
+            break;
+        }
         size_t n = strlen(entry->d_name);
         if (n < 9 || strcmp(entry->d_name + n - 9, ".json.bak") != 0) continue;
         int length = snprintf(backup, CLAW_SESSION_MGR_PATH_SIZE + 5, "%s/%s", directory, entry->d_name);
@@ -41,7 +53,13 @@ static esp_err_t recover_session_files(const char *directory)
         if (file) { fclose(file); if (remove(backup) != 0) err = ESP_FAIL; }
         else if (errno != ENOENT || rename(backup, path) != 0) err = ESP_FAIL;
     }
-    free(path); free(backup); closedir(dir);
+    int close_err = closedir(dir);
+    if (err == ESP_OK && close_err != 0) {
+        ESP_LOGE(TAG, "Session recovery closedir %s failed: errno=%d",
+                 directory, errno);
+        err = ESP_FAIL;
+    }
+    free(path); free(backup);
     if (err != ESP_OK) ESP_LOGE(TAG, "Session file recovery failed");
     return err;
 }
@@ -1401,8 +1419,16 @@ esp_err_t claw_session_mgr_visit(claw_session_visit_fn visit, void *ctx)
     xSemaphoreTakeRecursive(s_session_mgr.mutex, portMAX_DELAY);
     DIR *dir = opendir(s_session_mgr.mapping_root_dir);
     if (!dir) err = ESP_FAIL;
-    struct dirent *entry;
-    while (dir && (entry = readdir(dir)) != NULL && err == ESP_OK) {
+    while (dir && err == ESP_OK) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+
+        if (!entry) {
+            /* An enumeration failure would silently produce a partial
+             * catalog, so report it instead of treating it as clean EOF. */
+            if (errno != 0) err = ESP_FAIL;
+            break;
+        }
         if (strncmp(entry->d_name, "chat_", 5) != 0 || strlen(entry->d_name) < 6 || strcmp(entry->d_name + strlen(entry->d_name) - 5, ".json") != 0) continue;
         int n = snprintf(path, CLAW_SESSION_MGR_PATH_SIZE, "%s/%s", s_session_mgr.mapping_root_dir, entry->d_name);
         if (n < 0 || n >= CLAW_SESSION_MGR_PATH_SIZE) { err = ESP_ERR_INVALID_SIZE; break; }
@@ -1421,7 +1447,7 @@ esp_err_t claw_session_mgr_visit(claw_session_visit_fn visit, void *ctx)
         cJSON_Delete(json);
         if (err == ESP_OK) err = visit(map, ctx);
     }
-    if (dir) closedir(dir);
+    if (dir && closedir(dir) != 0 && err == ESP_OK) err = ESP_FAIL;
     xSemaphoreGiveRecursive(s_session_mgr.mutex);
     free(path); free(map);
     return err;

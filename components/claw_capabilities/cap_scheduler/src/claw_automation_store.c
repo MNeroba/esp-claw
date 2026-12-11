@@ -33,8 +33,49 @@
 #include "claw_paths.h"
 #include "claw_utils_file.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 static const char *TAG = "claw_automation_store";
+
+/* Serialize pair publication with definition+instruction readers. The pair
+ * helper makes an interrupted publication recoverable at the next boot, but a
+ * live reader can otherwise observe the two renames in sequence (new
+ * definition with the old instruction). The manager mutex alone does not cover
+ * direct HTTP readers, so the store owns a small recursive lock. All writes
+ * and instruction-bearing reads go through it. */
+static SemaphoreHandle_t s_store_lock;
+static bool s_store_lock_failed;
+
+static esp_err_t store_lock_init(void)
+{
+    if (s_store_lock) {
+        return ESP_OK;
+    }
+    if (s_store_lock_failed) {
+        return ESP_ERR_NO_MEM;
+    }
+    s_store_lock = xSemaphoreCreateRecursiveMutex();
+    if (!s_store_lock) {
+        s_store_lock_failed = true;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+static void store_lock(void)
+{
+    if (s_store_lock) {
+        (void)xSemaphoreTakeRecursive(s_store_lock, portMAX_DELAY);
+    }
+}
+
+static void store_unlock(void)
+{
+    if (s_store_lock) {
+        (void)xSemaphoreGiveRecursive(s_store_lock);
+    }
+}
 
 /* Late JSON setters used by delivery reconciliation and the explicit retry. */
 static void json_set_bool(cJSON *root, const char *name, bool value);
@@ -109,16 +150,37 @@ static esp_err_t write_atomic(const char *path, const char *data, size_t len)
 
 /* Restore unfinished writes left by the former direct .new/.bak writer. Pair
  * publications use the shared skippable `<target>.claw-pair` directory and are
- * resolved separately before the manager reads a definition. */
-static void recover_atomic_dir(const char *dir)
+ * resolved separately before the manager reads a definition.
+ *
+ * Any enumeration or close failure makes the recovery incomplete, so the
+ * caller fails store initialization closed. Independent entries are still
+ * visited to preserve as much user data as possible, and the first error is
+ * returned. */
+static esp_err_t recover_atomic_dir(const char *dir)
 {
     DIR *handle = opendir(dir);
     struct dirent *entry;
+    esp_err_t result = ESP_OK;
 
     if (!handle) {
-        return;
+        if (errno == ENOENT) {
+            return ESP_OK;
+        }
+        ESP_LOGE(TAG, "opendir %s failed: errno=%d", dir, errno);
+        return ESP_FAIL;
     }
-    while ((entry = readdir(handle)) != NULL) {
+    for (;;) {
+        errno = 0;
+        entry = readdir(handle);
+        if (!entry) {
+            if (errno != 0) {
+                ESP_LOGE(TAG, "readdir %s failed: errno=%d", dir, errno);
+                if (result == ESP_OK) {
+                    result = ESP_FAIL;
+                }
+            }
+            break;
+        }
         size_t len = strlen(entry->d_name);
         char base[CLAW_AUTOMATION_PATH_MAX];
         char from[CLAW_AUTOMATION_PATH_MAX];
@@ -138,7 +200,10 @@ static void recover_atomic_dir(const char *dir)
             strlcpy(child, dir, sizeof(child));
             strlcat(child, "/", sizeof(child));
             strlcat(child, entry->d_name, sizeof(child));
-            recover_atomic_dir(child);
+            esp_err_t child_err = recover_atomic_dir(child);
+            if (child_err != ESP_OK && result == ESP_OK) {
+                result = child_err;
+            }
             continue;
         }
         if (len > 4 && strcmp(entry->d_name + len - 5, ".used") == 0) {
@@ -168,23 +233,37 @@ static void recover_atomic_dir(const char *dir)
             if (stat(base, &base_st) != 0) {
                 if (rename(from, to) == 0) {
                     ESP_LOGW(TAG, "recovered %s from journal", base);
+                } else if (result == ESP_OK) {
+                    ESP_LOGE(TAG, "rename %s -> %s failed: errno=%d", from, to, errno);
+                    result = ESP_FAIL;
                 }
-            } else {
-                remove(from);
+            } else if (remove(from) != 0 && errno != ENOENT && result == ESP_OK) {
+                ESP_LOGE(TAG, "remove %s failed: errno=%d", from, errno);
+                result = ESP_FAIL;
             }
         } else {
             struct stat base_st;
 
             if (stat(base, &base_st) == 0) {
-                remove(from); /* old file is valid; discard the unpublished one */
-            } else {
-                if (rename(from, to) == 0) {
-                    ESP_LOGW(TAG, "recovered %s from staged write", base);
+                if (remove(from) != 0 && errno != ENOENT && result == ESP_OK) {
+                    ESP_LOGE(TAG, "remove %s failed: errno=%d", from, errno);
+                    result = ESP_FAIL;
                 }
+            } else if (rename(from, to) == 0) {
+                ESP_LOGW(TAG, "recovered %s from staged write", base);
+            } else if (result == ESP_OK) {
+                ESP_LOGE(TAG, "rename %s -> %s failed: errno=%d", from, to, errno);
+                result = ESP_FAIL;
             }
         }
     }
-    closedir(handle);
+    if (closedir(handle) != 0) {
+        ESP_LOGE(TAG, "closedir %s failed: errno=%d", dir, errno);
+        if (result == ESP_OK) {
+            result = ESP_FAIL;
+        }
+    }
+    return result;
 }
 
 static esp_err_t read_file_alloc(const char *path, size_t max_size, char **out)
@@ -245,6 +324,10 @@ esp_err_t claw_automation_store_init(const char *root_dir)
     if (err != ESP_OK) {
         return err;
     }
+    err = store_lock_init();
+    if (err != ESP_OK) {
+        return err;
+    }
     err = ensure_layout();
     if (err == ESP_OK) {
         const char *sub[] = { "defs", "instructions", "state", "drafts", "history", "txn" };
@@ -253,11 +336,21 @@ esp_err_t claw_automation_store_init(const char *root_dir)
             char path[CLAW_AUTOMATION_PATH_MAX];
 
             path_join(path, sizeof(path), s_automation.root_dir, sub[i]);
-            recover_atomic_dir(path);
+            esp_err_t recovery_err = recover_atomic_dir(path);
+
+            if (err == ESP_OK) {
+                err = recovery_err;
+            }
         }
         /* Fail the whole store instead of exposing a possibly mixed
-         * definition/instruction pair to listings, runs or the authorizer. */
-        err = recover_pending_pairs();
+         * definition/instruction pair to listings, runs or the authorizer.
+         * Pair recovery is attempted even after a legacy-walker error so the
+         * first failure is reported without skipping provable repairs. */
+        esp_err_t pair_err = recover_pending_pairs();
+
+        if (err == ESP_OK) {
+            err = pair_err;
+        }
     }
     if (err == ESP_OK) {
         s_automation.initialized = true;
@@ -712,7 +805,20 @@ static esp_err_t recover_pending_pairs(void)
     if (!handle) {
         return errno == ENOENT ? ESP_OK : ESP_FAIL;
     }
-    while ((entry = readdir(handle)) != NULL) {
+    for (;;) {
+        errno = 0;
+        entry = readdir(handle);
+        if (!entry) {
+            /* A NULL entry is EOF only when errno stayed zero. A failed
+             * enumeration proves nothing about the directories that were not
+             * visited, so the store must fail closed instead of reporting a
+             * normal recovery. */
+            if (errno != 0) {
+                ESP_LOGE(TAG, "readdir %s failed: errno=%d", dir, errno);
+                result = ESP_FAIL;
+            }
+            break;
+        }
         const char *name = entry->d_name;
         const size_t suffix_len = sizeof(CLAW_UTILS_FILE_PAIR_TXN_SUFFIX) - 1;
         const size_t json_len = sizeof(".json") - 1;
@@ -754,7 +860,12 @@ static esp_err_t recover_pending_pairs(void)
         }
         ESP_LOGW(TAG, "recovered automation pair %s action=%d", id, (int)action);
     }
-    closedir(handle);
+    if (closedir(handle) != 0) {
+        ESP_LOGE(TAG, "closedir %s failed: errno=%d", dir, errno);
+        if (result == ESP_OK) {
+            result = ESP_FAIL;
+        }
+    }
     return result;
 }
 
@@ -952,10 +1063,10 @@ static esp_err_t validate_tools_json(const cJSON *root)
     return ESP_OK;
 }
 
-static esp_err_t load_def_impl(const char *id,
-                               claw_automation_def_t *out_def,
-                               char **out_instruction,
-                               bool strict)
+static esp_err_t load_def_impl_locked(const char *id,
+                                      claw_automation_def_t *out_def,
+                                      char **out_instruction,
+                                      bool strict)
 {
     char path[CLAW_AUTOMATION_PATH_MAX];
     char *json = NULL;
@@ -1002,6 +1113,21 @@ static esp_err_t load_def_impl(const char *id,
     return err;
 }
 
+/* Serialize the definition read with pair publication: both members are read
+ * under the same lock that protects the two renames, so a live reader cannot
+ * return a new definition with the previous instruction. */
+static esp_err_t load_def_impl(const char *id,
+                               claw_automation_def_t *out_def,
+                               char **out_instruction,
+                               bool strict)
+{
+    store_lock();
+    esp_err_t err = load_def_impl_locked(id, out_def, out_instruction, strict);
+
+    store_unlock();
+    return err;
+}
+
 esp_err_t claw_automation_store_load_def(const char *id,
                                          claw_automation_def_t *out_def,
                                          char **out_instruction)
@@ -1016,8 +1142,8 @@ esp_err_t claw_automation_store_load_def_checked(const char *id,
     return load_def_impl(id, out_def, out_instruction, true);
 }
 
-esp_err_t claw_automation_store_save_def(const claw_automation_def_t *def,
-                                         const char *instruction)
+static esp_err_t save_def_locked(const claw_automation_def_t *def,
+                                 const char *instruction)
 {
     cJSON *root;
     char *json;
@@ -1054,6 +1180,16 @@ esp_err_t claw_automation_store_save_def(const claw_automation_def_t *def,
     return err;
 }
 
+esp_err_t claw_automation_store_save_def(const claw_automation_def_t *def,
+                                         const char *instruction)
+{
+    store_lock();
+    esp_err_t err = save_def_locked(def, instruction);
+
+    store_unlock();
+    return err;
+}
+
 static bool remove_optional_file(const char *path)
 {
     if (remove(path) == 0 || errno == ENOENT) {
@@ -1063,7 +1199,7 @@ static bool remove_optional_file(const char *path)
     return false;
 }
 
-esp_err_t claw_automation_store_delete_def(const char *id)
+static esp_err_t delete_def_locked(const char *id)
 {
     char path[CLAW_AUTOMATION_PATH_MAX];
     bool ok = true;
@@ -1078,6 +1214,15 @@ esp_err_t claw_automation_store_delete_def(const char *id)
     strlcat(path, ".json", sizeof(path));
     ok = remove_optional_file(path) && ok;
     return ok ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t claw_automation_store_delete_def(const char *id)
+{
+    store_lock();
+    esp_err_t err = delete_def_locked(id);
+
+    store_unlock();
+    return err;
 }
 
 /* ---------------------------------------------------------------------- */

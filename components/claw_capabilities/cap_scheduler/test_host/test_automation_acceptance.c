@@ -127,6 +127,19 @@ static int test_boot_reconciliation(void)
           CLAW_AUTOMATION_ACCEPT_DISPATCHED);
     CHECK(claw_automation_accept_reconcile_boot(CLAW_AUTOMATION_ACCEPT_UNCERTAIN) ==
           CLAW_AUTOMATION_ACCEPT_UNCERTAIN);
+
+    /* Full recovery sequence for one accepted scheduled occurrence: after the
+     * restart the same planned time is a duplicate, so it is never published
+     * or counted as a successful one-shot again. */
+    const int64_t planned = 1767225600000LL;
+    claw_automation_accept_state_t recovered =
+        claw_automation_accept_reconcile_boot(CLAW_AUTOMATION_ACCEPT_PUBLISHED);
+
+    CHECK(recovered == CLAW_AUTOMATION_ACCEPT_UNCERTAIN);
+    CHECK(claw_automation_accept_duplicate(recovered, planned, planned));
+    CHECK(!claw_automation_accept_api_success(recovered));
+    CHECK(!claw_automation_accept_once_completed(recovered, true));
+    CHECK(claw_automation_accept_counts_run(recovered));
     return 0;
 }
 

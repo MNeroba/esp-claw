@@ -64,6 +64,16 @@ the derived `<id>.json` + `<id>.txt` pair makes initialization fail closed:
 the old bytes are left in place and no listing, run or authorizer sees a
 possibly mixed pair.
 
+Both recovery walkers (`recover_pending_pairs()` and the legacy
+`.new`/`.bak`/`.used` walker) distinguish a `readdir()` EOF from an
+enumeration error. A failed `opendir()`, `readdir()` or `closedir()` is
+returned as an error, so store initialization fails closed instead of
+reporting an incomplete scan as a normal recovery. The store also serializes
+pair publication with definition+instruction readers through a recursive
+mutex: a live reader cannot observe the new definition with the previous
+instruction between the two renames. Direct HTTP readers use the same store
+API, and execution takes the manager mutation lock for its definition read.
+
 ## Tests
 
 ```bash
@@ -72,10 +82,11 @@ python3 tools/tests/automation_pair_publication/run_tests.py --sanitize
 ```
 
 The harness compiles the production pair helper, its recovery source and the
-production `save_def`/recovery seams from
+production `save_def`/`load_def`/recovery seams from
 `components/claw_capabilities/cap_scheduler/src/claw_automation_store.c`.
-Only libc `open`/`rename`/`unlink`/`fsync`/`fwrite` are redirected for fault
-injection. Covered cases:
+Only libc `open`/`rename`/`unlink`/`fsync`/`fwrite`/`readdir` are redirected
+for fault injection. The host mutex is a recursive pthread mutex with the same
+serialization contract as the firmware. Covered cases:
 
 - publication lifecycle, zero-length instruction, create-from-absent, legacy
   fallback and oversized-member rejection;
@@ -87,6 +98,17 @@ injection. Covered cases:
   `SECOND_BACKED_UP`/`COMMITTED` journal states;
 - corrupt/foreign/mismatched pair directories fail closed with old bytes
   untouched;
+- `readdir()` error in pair recovery, the legacy walker and whole-store init
+  reports failure and leaves the transaction unresolved;
+- boot pair recovery alongside an AUTO-02 `txn/<id>.json` journal: the old or
+  verified-new pair is consistent and the transaction is left for the manager;
+- an interrupted `FIRST_PUBLISHED` state loads as the old definition with the
+  old instruction (never new definition + old instruction), and a verified
+  published pair loads as the new revision with the new instruction;
+- the legacy `instructions/<id>.txt` path loads at boot and migrates into the
+  pair on the next definition save;
+- concurrent pair publication and execution-style reads are serialized and
+  always return matching definition revision and instruction;
 - legacy `.new`/`.bak`/`.used` recovery and pair-directory skipping;
 - `save_def` success, `NULL` instruction preservation, rename fault
   propagation, retained committed metadata and recovery.
@@ -95,8 +117,10 @@ injection. Covered cases:
 
 - FATFS itself does not provide host-grade power-loss atomicity; this is the
   journaled best effort used by the rest of STO-01.
-- Live readers can observe new definition + old instruction (or the reverse)
-  between the two renames; recovery repairs the pair on the next start.
+- Cooperating readers are serialized with publication by the store mutex.
+  Non-cooperating writers (Lua storage, another firmware version or direct
+  filesystem access) can still change one member outside the contract; the
+  next boot recovery is the boundary for those writers.
 - If cleanup fails after a verified commit, the retained transaction makes the
   next `save_def()` return `ESP_ERR_INVALID_STATE` until boot recovery (or an
   explicit recovery call) resolves it. This mirrors the shared helper contract.

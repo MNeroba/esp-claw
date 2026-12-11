@@ -7,6 +7,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -30,11 +31,16 @@
 #define AUTOMATION_TXT AUTOMATION_ID ".txt"
 
 void test_store_set_root(const char *root);
+esp_err_t test_store_init(const char *root);
+bool test_store_initialized(void);
+esp_err_t test_store_load_def(const char *id, claw_automation_def_t *out,
+                              char **instruction);
 esp_err_t test_store_save_def(const claw_automation_def_t *def, const char *instruction);
 esp_err_t test_publish_pair(const char *id, const char *json, const char *instruction);
 esp_err_t test_recover_pending(void);
 esp_err_t test_read_instruction(const char *id, char **out);
-void test_recover_legacy_dir(const char *dir);
+esp_err_t test_recover_legacy_dir(const char *dir);
+struct dirent *test_readdir(DIR *dir);
 
 static const char s_old_json[] = "{\"id\":\"pairtest\",\"revision\":1}";
 static const char s_new_json[] = "{\"id\":\"pairtest\",\"revision\":2}";
@@ -67,10 +73,23 @@ static uint32_t s_fail_open_mask, s_fail_rename_mask, s_fail_unlink_mask;
 static uint32_t s_fail_fsync_mask, s_fail_fwrite_mask;
 static uint32_t s_exit_before_rename_mask, s_exit_after_rename_mask;
 static unsigned s_open_calls, s_rename_calls, s_unlink_calls, s_fsync_calls, s_fwrite_calls;
+static bool s_fail_readdir;
+static bool s_slow_publish;
+static unsigned s_readdir_calls;
 
 static bool mask_hit(uint32_t mask, unsigned call)
 {
     return call > 0 && call <= 32 && (mask & (1u << (call - 1))) != 0;
+}
+
+struct dirent *test_readdir(DIR *dir)
+{
+    ++s_readdir_calls;
+    if (s_fail_readdir) {
+        errno = EIO;
+        return NULL;
+    }
+    return readdir(dir);
 }
 
 int claw_test_open(const char *path, int flags, ...)
@@ -98,6 +117,9 @@ int claw_test_rename(const char *oldpath, const char *newpath)
         return -1;
     }
     const int result = rename(oldpath, newpath);
+    if (s_slow_publish && result == 0) {
+        usleep(2000);
+    }
     if (mask_hit(s_exit_after_rename_mask, s_rename_calls)) _exit(0);
     return result;
 }
@@ -138,6 +160,9 @@ static void fault_reset(void)
     s_fail_fsync_mask = s_fail_fwrite_mask = 0;
     s_exit_before_rename_mask = s_exit_after_rename_mask = 0;
     s_open_calls = s_rename_calls = s_unlink_calls = s_fsync_calls = s_fwrite_calls = 0;
+    s_fail_readdir = false;
+    s_slow_publish = false;
+    s_readdir_calls = 0;
 }
 
 static char s_base[PATH_CAP];
@@ -296,10 +321,15 @@ static void put_journal(const fixture_t *fixture, uint8_t phase, uint8_t flags,
                         uint64_t old1, const void *new1, size_t new1_size)
 {
     uint8_t record[CLAW_UTILS_PAIR_JOURNAL_RECORD_SIZE];
+    const uint32_t old0_crc = old0 ?
+        claw_utils_pair_crc32(s_old_json, sizeof(s_old_json) - 1) : 0;
+    const uint32_t old1_crc = old1 ?
+        claw_utils_pair_crc32(s_old_instr, sizeof(s_old_instr) - 1) : 0;
+
     assert(claw_utils_file_pair_journal_encode(
         phase, flags, AUTOMATION_JSON, AUTOMATION_TXT,
-        old0, new0_size, claw_utils_pair_crc32(new0, new0_size),
-        old1, new1_size, claw_utils_pair_crc32(new1, new1_size),
+        old0, old0_crc, new0_size, claw_utils_pair_crc32(new0, new0_size),
+        old1, old1_crc, new1_size, claw_utils_pair_crc32(new1, new1_size),
         record, sizeof(record)));
     write_bytes(fixture->journal, record, sizeof(record));
 }
@@ -667,10 +697,10 @@ static void test_recovery_retains(void)
     assert(claw_utils_file_pair_journal_encode(
         CLAW_UTILS_PAIR_PHASE_PREPARED, s_flags_both,
         "other.json", "other.txt",
-        sizeof(s_old_json) - 1, sizeof(s_new_json) - 1,
-        claw_utils_pair_crc32(s_new_json, sizeof(s_new_json) - 1),
-        sizeof(s_old_instr) - 1, sizeof(s_new_instr) - 1,
-        claw_utils_pair_crc32(s_new_instr, sizeof(s_new_instr) - 1),
+        sizeof(s_old_json) - 1, claw_utils_pair_crc32(s_old_json, sizeof(s_old_json) - 1),
+        sizeof(s_new_json) - 1, claw_utils_pair_crc32(s_new_json, sizeof(s_new_json) - 1),
+        sizeof(s_old_instr) - 1, claw_utils_pair_crc32(s_old_instr, sizeof(s_old_instr) - 1),
+        sizeof(s_new_instr) - 1, claw_utils_pair_crc32(s_new_instr, sizeof(s_new_instr) - 1),
         record, sizeof(record)));
     write_bytes(fixture.journal, record, sizeof(record));
     write_bytes(fixture.stage[0], s_new_json, sizeof(s_new_json) - 1);
@@ -886,6 +916,259 @@ static void test_save_def_faults(void)
     puts("PASS: save_def propagates rename faults, retains committed cleanup, then recovers");
 }
 
+static void prepare_publish0(fixture_t *fixture, const char *name)
+{
+    prepare_pair(fixture, name);
+    assert(mkdir(fixture->dir, 0775) == 0);
+    write_bytes(fixture->backup[0], s_old_json, sizeof(s_old_json) - 1);
+    write_bytes(fixture->stage[1], s_new_instr, sizeof(s_new_instr) - 1);
+    put_journal(fixture, CLAW_UTILS_PAIR_PHASE_FIRST_PUBLISHED, s_flags_both,
+                sizeof(s_old_json) - 1, s_new_json, sizeof(s_new_json) - 1,
+                sizeof(s_old_instr) - 1, s_new_instr, sizeof(s_new_instr) - 1);
+}
+
+static void write_txn_json(const fixture_t *fixture, uint32_t revision,
+                           const char *instruction)
+{
+    char dir[PATH_CAP];
+    char path[PATH_CAP];
+    char def_text[128];
+    cJSON *root = cJSON_CreateObject();
+
+    assert(root);
+    join(dir, sizeof(dir), fixture->root, "txn");
+    make_dir(dir);
+    join(path, sizeof(path), dir, AUTOMATION_JSON);
+    snprintf(def_text, sizeof(def_text), "{\"id\":\"%s\",\"revision\":%u}",
+             AUTOMATION_ID, revision);
+    cJSON *def = cJSON_Parse(def_text);
+
+    assert(cJSON_IsObject(def));
+    assert(cJSON_AddStringToObject(root, "id", AUTOMATION_ID));
+    assert(cJSON_AddItemToObject(root, "def", def));
+    assert(cJSON_AddStringToObject(root, "instruction",
+                                   instruction ? instruction : ""));
+    char *text = cJSON_PrintUnformatted(root);
+
+    assert(text);
+    write_bytes(path, text, strlen(text));
+    free(text);
+    cJSON_Delete(root);
+}
+
+static uint32_t read_txn_revision(const fixture_t *fixture)
+{
+    char dir[PATH_CAP];
+    char path[PATH_CAP];
+    char buffer[4096];
+    size_t size = 0;
+
+    join(dir, sizeof(dir), fixture->root, "txn");
+    join(path, sizeof(path), dir, AUTOMATION_JSON);
+    assert(read_bytes(path, buffer, sizeof(buffer) - 1, &size));
+    buffer[size] = '\0';
+    cJSON *root = cJSON_Parse(buffer);
+
+    assert(cJSON_IsObject(root));
+    cJSON *def = cJSON_GetObjectItem(root, "def");
+    cJSON *revision = cJSON_GetObjectItem(def, "revision");
+
+    assert(cJSON_IsNumber(revision));
+    const uint32_t value = (uint32_t)revision->valuedouble;
+
+    cJSON_Delete(root);
+    return value;
+}
+
+static void expect_loaded_pair(uint32_t revision, const char *instruction)
+{
+    claw_automation_def_t def;
+    char *loaded = NULL;
+
+    assert(test_store_load_def(AUTOMATION_ID, &def, &loaded) == ESP_OK);
+    if (def.revision != revision || !loaded || strcmp(loaded, instruction) != 0) {
+        fprintf(stderr, "mixed definition/instruction: revision=%u want=%u "
+                "instruction=%s want=%s\n", (unsigned)def.revision,
+                (unsigned)revision, loaded ? loaded : "(null)", instruction);
+        assert(0);
+    }
+    free(loaded);
+}
+
+static void test_readdir_failure_fails_closed(void)
+{
+    fixture_t fixture;
+    char path[PATH_CAP];
+
+    /* Pair recovery: a failed enumeration must not look like clean EOF. */
+    prepare_publish0(&fixture, "readdir-pair");
+    fault_reset();
+    s_fail_readdir = true;
+    assert(test_recover_pending() != ESP_OK);
+    expect_directory(fixture.dir);
+    s_fail_readdir = false;
+    assert(test_recover_pending() == ESP_OK);
+    expect_old_pair(&fixture);
+    expect_absent(fixture.dir);
+
+    /* Legacy .new/.bak walker: the unpublished sibling is left in place and
+     * the error is propagated instead of silently completing. */
+    fixture_init(&fixture, "readdir-legacy");
+    join(path, sizeof(path), fixture.defs, "one.json.new");
+    write_bytes(path, "recovered-new", 13);
+    fault_reset();
+    s_fail_readdir = true;
+    assert(test_recover_legacy_dir(fixture.defs) != ESP_OK);
+    expect_regular(path);
+    s_fail_readdir = false;
+    assert(test_recover_legacy_dir(fixture.defs) == ESP_OK);
+    expect_absent(path);
+    join(path, sizeof(path), fixture.defs, "one.json");
+    expect_bytes(path, "recovered-new", 13);
+
+    /* Whole store init: an enumeration error fails closed and leaves the
+     * unresolved pair transaction for the next boot. */
+    prepare_publish0(&fixture, "readdir-init");
+    fault_reset();
+    s_fail_readdir = true;
+    assert(test_store_init(fixture.root) != ESP_OK);
+    assert(!test_store_initialized());
+    expect_directory(fixture.dir);
+    s_fail_readdir = false;
+    assert(test_store_init(fixture.root) == ESP_OK);
+    assert(test_store_initialized());
+    expect_old_pair(&fixture);
+    expect_absent(fixture.dir);
+
+    puts("PASS: readdir failure fails pair/legacy/store recovery closed");
+}
+
+static void test_boot_pair_and_txn_recovery(void)
+{
+    fixture_t fixture;
+
+    /* An interrupted definition publication leaves a mixed pair and the
+     * AUTO-02 scheduler journal. Boot restores the old pair and keeps the
+     * transaction for reconciliation; it does not commit the journal. */
+    prepare_pair(&fixture, "boot-pair-txn");
+    write_txn_json(&fixture, 2, s_new_instr);
+    prepare_publish0(&fixture, "boot-pair-txn");
+    assert(test_store_init(fixture.root) == ESP_OK);
+    expect_old_pair(&fixture);
+    expect_absent(fixture.dir);
+    expect_loaded_pair(1, s_old_instr);
+    assert(read_txn_revision(&fixture) == 2);
+
+    /* Both pair members were published before the journal commit: the
+     * verified new pair is kept, and the transaction is still present. */
+    prepare_pair(&fixture, "boot-new-txn");
+    write_txn_json(&fixture, 2, s_new_instr);
+    assert(mkdir(fixture.dir, 0775) == 0);
+    write_bytes(fixture.first, s_new_json, sizeof(s_new_json) - 1);
+    write_bytes(fixture.second, s_new_instr, sizeof(s_new_instr) - 1);
+    write_bytes(fixture.backup[0], s_old_json, sizeof(s_old_json) - 1);
+    write_bytes(fixture.backup[1], s_old_instr, sizeof(s_old_instr) - 1);
+    put_journal(&fixture, CLAW_UTILS_PAIR_PHASE_SECOND_BACKED_UP, s_flags_both,
+                sizeof(s_old_json) - 1, s_new_json, sizeof(s_new_json) - 1,
+                sizeof(s_old_instr) - 1, s_new_instr, sizeof(s_new_instr) - 1);
+    assert(test_store_init(fixture.root) == ESP_OK);
+    expect_new_pair(&fixture);
+    expect_absent(fixture.dir);
+    expect_loaded_pair(2, s_new_instr);
+    assert(read_txn_revision(&fixture) == 2);
+
+    puts("PASS: pair recovery and AUTO-02 txn journal coexist without committing each other");
+}
+
+static void test_legacy_instruction_upgrade(void)
+{
+    fixture_t fixture;
+    claw_automation_def_t def;
+
+    fixture_init(&fixture, "legacy-upgrade");
+    write_bytes(fixture.first, "{\"id\":\"pairtest\",\"revision\":2}",
+                sizeof("{\"id\":\"pairtest\",\"revision\":2}") - 1);
+    write_bytes(fixture.legacy, "legacy instruction\n",
+                sizeof("legacy instruction\n") - 1);
+    assert(test_store_init(fixture.root) == ESP_OK);
+    expect_loaded_pair(2, "legacy instruction\n");
+
+    /* A definition-only save republishes the legacy text inside the pair and
+     * removes the old location only after the new pair is verified. */
+    init_def(&def, 2);
+    assert(test_store_save_def(&def, NULL) == ESP_OK);
+    expect_bytes(fixture.second, "legacy instruction\n",
+                 sizeof("legacy instruction\n") - 1);
+    expect_absent(fixture.legacy);
+    expect_absent(fixture.dir);
+    expect_loaded_pair(2, "legacy instruction\n");
+
+    puts("PASS: legacy instruction is read at boot and migrated into the pair");
+}
+
+static void *concurrent_writer(void *arg)
+{
+    (void)arg;
+    claw_automation_def_t def;
+
+    init_def(&def, 1);
+    for (unsigned i = 0; i < 40; ++i) {
+        def.revision = 2 + (i % 2);
+        char instruction[32];
+
+        snprintf(instruction, sizeof(instruction), "revision-%u", def.revision);
+        assert(test_store_save_def(&def, instruction) == ESP_OK);
+    }
+    return NULL;
+}
+
+static void *concurrent_reader(void *arg)
+{
+    (void)arg;
+    for (unsigned i = 0; i < 400; ++i) {
+        claw_automation_def_t def;
+        char *instruction = NULL;
+
+        assert(test_store_load_def(AUTOMATION_ID, &def, &instruction) == ESP_OK);
+        char expected[32];
+
+        snprintf(expected, sizeof(expected), "revision-%u", def.revision);
+        if (!instruction || strcmp(instruction, expected) != 0) {
+            fprintf(stderr, "concurrent read returned definition rev %u with "
+                    "instruction %s\n", (unsigned)def.revision,
+                    instruction ? instruction : "(null)");
+            assert(0);
+        }
+        free(instruction);
+    }
+    return NULL;
+}
+
+static void test_concurrent_update_execution(void)
+{
+    fixture_t fixture;
+    claw_automation_def_t def;
+    pthread_t writer;
+    pthread_t reader;
+
+    fixture_init(&fixture, "concurrent");
+    assert(test_store_init(fixture.root) == ESP_OK);
+    init_def(&def, 1);
+    assert(test_store_save_def(&def, "revision-1") == ESP_OK);
+    fault_reset();
+    /* Widen the publish window between the two renames so an unsynchronized
+     * reader would observe a new definition with the old instruction. */
+    s_slow_publish = true;
+    assert(pthread_create(&writer, NULL, concurrent_writer, NULL) == 0);
+    assert(pthread_create(&reader, NULL, concurrent_reader, NULL) == 0);
+    assert(pthread_join(writer, NULL) == 0);
+    assert(pthread_join(reader, NULL) == 0);
+    s_slow_publish = false;
+    expect_loaded_pair(2 + ((40 - 1) % 2), "revision-3");
+
+    puts("PASS: concurrent definition publication and execution reads never mix members");
+}
+
 int main(void)
 {
     char template[] = "/tmp/claw-automation-pair-XXXXXX";
@@ -900,6 +1183,10 @@ int main(void)
     test_legacy_recovery();
     test_save_def_path();
     test_save_def_faults();
+    test_readdir_failure_fails_closed();
+    test_boot_pair_and_txn_recovery();
+    test_legacy_instruction_upgrade();
+    test_concurrent_update_execution();
 
     puts("ALL PASS: automation definition/instruction pair publication and fail-closed recovery");
     return 0;

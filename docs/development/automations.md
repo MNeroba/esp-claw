@@ -73,12 +73,18 @@ The pre-pair `instructions/<id>.txt` layout is still read; it is removed after
 the next successful pair publication or delete. Individual writes use a
 journaled replace (`<file>.new` staging and `<file>.bak` backup), and the boot
 walker still restores a valid `.bak` when the main file is missing, discards an
-unpublished `.new`, and removes stale `.used` draft claims. Drafts themselves
-remain single files; confirming a draft materializes the definition and
-instruction through the pair path. This is a recovery mechanism, not a verified
-power-loss atomicity guarantee. Multi-file scheduler state and individual
-write/error boundaries still require STO-01, AUTO-01 and AUTO-02 acceptance
-tests.
+unpublished `.new`, and removes stale `.used` draft claims. Both the pair and
+legacy recovery walkers treat a `readdir()`/`closedir()` failure as an
+incomplete scan and fail store initialization closed; a NULL entry is EOF only
+when `errno` stayed zero. Definition+instruction reads and pair publication are
+serialized by a store mutex, and an executing occurrence holds the manager
+mutation lock for its definition read, so it cannot observe a new definition
+with the old instruction or a link state still being rolled back. Drafts
+themselves remain single files; confirming a draft materializes the definition
+and instruction through the pair path. This is a recovery mechanism, not a
+verified power-loss atomicity guarantee. Multi-file scheduler state and
+individual write/error boundaries still require STO-01, AUTO-01 and AUTO-02
+acceptance tests.
 
 History is bounded to **20 executions per automation** and **512 KiB total**; the
 oldest files are removed first. Instructions and results are never all loaded at

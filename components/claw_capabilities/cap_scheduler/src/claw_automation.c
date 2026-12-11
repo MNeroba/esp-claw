@@ -1302,7 +1302,15 @@ static void execute_item(const automation_queue_item_t *item)
     int64_t started_mono = automation_monotonic_ms();
     exec.state = CLAW_AUTOMATION_STATE_RUNNING;
 
-    esp_err_t err = claw_automation_store_load_def(item->automation_id, &def, &instruction);
+    esp_err_t err;
+    /* Hold the mutation lock across the definition+instruction read. A
+     * concurrent update/enable/pause/delete then either completes before this
+     * snapshot or waits for it; the execution never observes a definition and
+     * instruction from different revisions, nor a link state that a still
+     * running mutation is about to roll back. */
+    automation_lock();
+    err = claw_automation_store_load_def(item->automation_id, &def, &instruction);
+    automation_unlock();
 
     if (err != ESP_OK) {
         exec.state = CLAW_AUTOMATION_STATE_SKIPPED;
