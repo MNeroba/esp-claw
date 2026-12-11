@@ -142,6 +142,45 @@ static void expect_manifest_empty(claw_attachment_manifest_handle_t handle)
     assert(claw_attachment_manifest_count(handle) == 0);
 }
 
+/* Build a unique, schema-safe DATA-relative path at the exact maximum length. */
+static void make_max_record_path(char out[CLAW_ATTACHMENT_MANIFEST_PATH_MAX],
+                                 size_t index)
+{
+    static const char prefix[] = "/inbox/webim/";
+    char tag[16];
+    size_t length = sizeof(prefix) - 1U;
+    int tag_length = snprintf(tag, sizeof(tag), "%02u-", (unsigned)index);
+
+    assert(tag_length > 0 && (size_t)tag_length < sizeof(tag));
+    memcpy(out, prefix, length);
+    memcpy(out + length, tag, (size_t)tag_length);
+    length += (size_t)tag_length;
+    while (length < CLAW_ATTACHMENT_MANIFEST_PATH_MAX - 1U) {
+        out[length++] = (char)('a' + (char)(index % 26U));
+    }
+    out[length] = '\0';
+}
+
+/* Largest record the schema can serialize: maximum-length strings, maximum
+ * object size and maximum timestamps. Used to prove the file-size bound. */
+static void make_max_record(claw_attachment_manifest_record_t *record,
+                            size_t index)
+{
+    memset(record, 0, sizeof(*record));
+    make_max_record_path(record->path, index);
+    record->size = CLAW_ATTACHMENT_MANIFEST_MAX_OBJECT_BYTES;
+    for (size_t i = 0; i < sizeof(record->sha256); i++) {
+        record->sha256[i] = (uint8_t)(index + i);
+    }
+    memset(record->owner, 'o', sizeof(record->owner) - 1U);
+    memset(record->owner_ref, 'r', sizeof(record->owner_ref) - 1U);
+    memset(record->message_ref, 'm', sizeof(record->message_ref) - 1U);
+    record->created_at_ms = INT64_MAX;
+    record->last_seen_ms = INT64_MAX;
+    record->temporary = true;
+    record->referenced = false;
+}
+
 static void test_atomic_save_load(void)
 {
     claw_attachment_manifest_handle_t handle = new_handle();
@@ -541,11 +580,24 @@ static void test_cleanup_limits(int64_t now_ms)
     puts("PASS: cleanup honors bounded preview and deletion limits");
 }
 
-static void test_record_limit_and_owner_conflict(void)
+static void test_capacity_and_unknown_retention(void)
 {
     claw_attachment_manifest_handle_t handle = new_handle();
     claw_attachment_manifest_record_t record;
     char name[32];
+    size_t record_bytes = sizeof(claw_attachment_manifest_record_t);
+    size_t table_bytes = record_bytes * CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS;
+
+    printf("INFO: manifest capacity=%u records, record=%zu B, table=%zu B\n",
+           (unsigned)CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS, record_bytes,
+           table_bytes);
+    assert(CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS == 48U);
+    /* Explicit RAM budget: a row has no pointers, so the host measurement also
+     * bounds the target table. 448 B is a conservative per-row ceiling and
+     * 21 KiB the ceiling for the whole table. */
+    assert(record_bytes <= 448U);
+    assert(table_bytes <= 21U * 1024U);
+    assert(CLAW_ATTACHMENT_MANIFEST_MAX_FILE_BYTES == 32U * 1024U);
 
     /* Unknown owners are never evicted, so a table full of them fails the new
      * positive record explicitly instead of silently discarding ownership. */
@@ -561,6 +613,8 @@ static void test_record_limit_and_owner_conflict(void)
     make_record(&record, "bound-overflow.png", "x", 1,
                 CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM, false, true, 2000);
     assert(claw_attachment_manifest_add(handle, &record) == ESP_ERR_NO_MEM);
+    assert(claw_attachment_manifest_count(handle) ==
+           CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS);
 
     /* Refreshing an identical record does not consume another slot. */
     make_record(&record, "bound-0.png", "bound-0.png", strlen("bound-0.png"),
@@ -570,12 +624,46 @@ static void test_record_limit_and_owner_conflict(void)
            CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS);
 
     assert(claw_attachment_manifest_save(handle) == ESP_OK);
+    assert(file_contains(s_manifest, "records=48"));
     assert(claw_attachment_manifest_load(handle) == ESP_OK);
     assert(claw_attachment_manifest_count(handle) ==
            CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS);
 
     claw_attachment_manifest_delete(handle);
-    puts("PASS: bounded record capacity, unknown-owner retention and owner conflicts");
+    puts("PASS: 48-record capacity budget, unknown-owner retention and conflicts");
+}
+
+static void test_ineligible_temporary_fail_closed(void)
+{
+    claw_attachment_manifest_handle_t handle = new_handle();
+    claw_attachment_manifest_record_t record;
+    char name[40];
+
+    /* A full table made only of ineligible temporaries plus an unknown owner
+     * must not discard any of them: there is no tier-1/tier-2 candidate. */
+    reset_manifest(handle);
+    for (size_t i = 0; i + 1 < CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS; i++) {
+        snprintf(name, sizeof(name), "ineligible-%u.png", (unsigned)i);
+        make_record(&record, name, name, strlen(name),
+                    CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM, true, true, 1000);
+        assert(claw_attachment_manifest_add(handle, &record) == ESP_OK);
+    }
+    make_record(&record, "ineligible-unknown.png", "u", 1, "mystery",
+                false, true, 1);
+    assert(claw_attachment_manifest_add(handle, &record) == ESP_OK);
+    assert(claw_attachment_manifest_count(handle) ==
+           CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS);
+
+    make_record(&record, "ineligible-new.png", "n", 1,
+                CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM, false, true, 20000);
+    assert(claw_attachment_manifest_add(handle, &record) == ESP_ERR_NO_MEM);
+    assert(claw_attachment_manifest_count(handle) ==
+           CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS);
+    assert(claw_attachment_manifest_find(handle, "/inbox/webim/ineligible-0.png"));
+    assert(claw_attachment_manifest_find(handle, "/inbox/webim/ineligible-unknown.png"));
+
+    claw_attachment_manifest_delete(handle);
+    puts("PASS: full table with only ineligible temporaries/unknown owner fails closed");
 }
 
 static void test_capacity_eviction_keeps_file(void)
@@ -615,6 +703,167 @@ static void test_capacity_eviction_keeps_file(void)
     puts("PASS: full manifest evicts oldest accepted metadata but keeps the file");
 }
 
+static void test_eviction_order_and_reload(void)
+{
+    claw_attachment_manifest_handle_t handle = new_handle();
+    claw_attachment_manifest_handle_t reloaded = new_handle();
+    claw_attachment_manifest_reconcile_report_t report;
+    claw_attachment_manifest_status_t status;
+    char name[40];
+    char path[512];
+    int64_t timestamp = 1000;
+
+    reset_manifest(handle);
+
+    /* The oldest row overall is an unknown owner: it must never be evicted. */
+    add_file_record(handle, "evict-unknown.png", "u", 1, "mystery",
+                    false, true, 1);
+
+    /* Accepted known-owner records with increasing last_seen_ms. */
+    for (size_t i = 0; i < 30; i++) {
+        snprintf(name, sizeof(name), "evict-accepted-%02u.png", (unsigned)i);
+        add_file_record(handle, name, "a", 1, CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM,
+                        false, true, timestamp);
+        timestamp += 10;
+    }
+    /* Tier 1 candidates: the older one is inserted last to prove age rather
+     * than table position decides. */
+    add_file_record(handle, "evict-temp-newer.png", "t", 1,
+                    CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM, true, false, 5000);
+    add_file_record(handle, "evict-temp-older.png", "t", 1,
+                    CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM, true, false, 4000);
+    /* Not tier 1: referenced temporary, non-WebIM temporary (even though both
+     * are older than every accepted record) are retained. */
+    add_file_record(handle, "evict-temp-referenced.png", "r", 1,
+                    CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM, true, true, 1);
+    add_file_record(handle, "evict-telegram.png", "g", 1,
+                    CLAW_ATTACHMENT_MANIFEST_OWNER_TELEGRAM, true, true, 1);
+    add_file_record(handle, "evict-telegram-unreferenced.png", "g", 1,
+                    CLAW_ATTACHMENT_MANIFEST_OWNER_TELEGRAM, true, false, 1);
+    /* Fill the remaining slots with accepted records. */
+    for (size_t i = 0; i < 12; i++) {
+        snprintf(name, sizeof(name), "evict-tail-%02u.png", (unsigned)i);
+        add_file_record(handle, name, "a", 1, CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM,
+                        false, true, 9000 + (int64_t)i);
+    }
+    assert(claw_attachment_manifest_count(handle) ==
+           CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS);
+
+    /* Tier 1: unreferenced temporary WebIM metadata, oldest last_seen first. */
+    add_file_record(handle, "evict-new-1.png", "n", 1,
+                    CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM, false, true, 20000);
+    assert(!claw_attachment_manifest_find(handle, "/inbox/webim/evict-temp-older.png"));
+    assert(claw_attachment_manifest_find(handle, "/inbox/webim/evict-temp-newer.png"));
+    assert(claw_attachment_manifest_find(handle, "/inbox/webim/evict-telegram-unreferenced.png"));
+    join_webim(path, sizeof(path), "evict-temp-older.png");
+    assert(file_exists(path));
+
+    add_file_record(handle, "evict-new-2.png", "n", 1,
+                    CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM, false, true, 20010);
+    assert(!claw_attachment_manifest_find(handle, "/inbox/webim/evict-temp-newer.png"));
+
+    /* Tier 2: no eligible temporary remains, so evict the oldest accepted
+     * known-owner record, not the older unknown/referenced-temporary rows. */
+    add_file_record(handle, "evict-new-3.png", "n", 1,
+                    CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM, false, true, 20020);
+    assert(!claw_attachment_manifest_find(handle, "/inbox/webim/evict-accepted-00.png"));
+    assert(claw_attachment_manifest_find(handle, "/inbox/webim/evict-unknown.png"));
+    assert(claw_attachment_manifest_find(handle, "/inbox/webim/evict-temp-referenced.png"));
+    assert(claw_attachment_manifest_find(handle, "/inbox/webim/evict-telegram.png"));
+    assert(claw_attachment_manifest_find(handle, "/inbox/webim/evict-telegram-unreferenced.png"));
+    join_webim(path, sizeof(path), "evict-accepted-00.png");
+    assert(file_exists(path));
+
+    add_file_record(handle, "evict-new-4.png", "n", 1,
+                    CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM, false, true, 20030);
+    assert(!claw_attachment_manifest_find(handle, "/inbox/webim/evict-accepted-01.png"));
+    assert(claw_attachment_manifest_count(handle) ==
+           CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS);
+
+    /* Reload must preserve the post-eviction window exactly. */
+    assert(claw_attachment_manifest_save(handle) == ESP_OK);
+    assert(claw_attachment_manifest_load(reloaded) == ESP_OK);
+    assert(claw_attachment_manifest_count(reloaded) ==
+           CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS);
+    assert(!claw_attachment_manifest_find(reloaded, "/inbox/webim/evict-temp-older.png"));
+    assert(!claw_attachment_manifest_find(reloaded, "/inbox/webim/evict-accepted-00.png"));
+    assert(claw_attachment_manifest_find(reloaded, "/inbox/webim/evict-unknown.png"));
+    assert(claw_attachment_manifest_find(reloaded, "/inbox/webim/evict-new-4.png"));
+    assert(claw_attachment_manifest_find(reloaded, "/inbox/webim/evict-telegram-unreferenced.png"));
+
+    /* Eviction loses ownership evidence but keeps the bytes: the path becomes
+     * untracked rather than missing/changed. */
+    assert(claw_attachment_manifest_verify_path(
+               reloaded, "/inbox/webim/evict-accepted-00.png",
+               &status, NULL) == ESP_OK);
+    assert(status == CLAW_ATTACHMENT_MANIFEST_NOT_TRACKED);
+    assert(claw_attachment_manifest_verify_path(
+               reloaded, "/inbox/webim/evict-temp-older.png",
+               &status, NULL) == ESP_OK);
+    assert(status == CLAW_ATTACHMENT_MANIFEST_NOT_TRACKED);
+
+    memset(&report, 0, sizeof(report));
+    assert(claw_attachment_manifest_reconcile(reloaded, &report) == ESP_OK);
+    assert(report.found == CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS);
+    assert(report.available == CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS);
+    assert(report.missing == 0);
+    assert(report.changed == 0);
+    assert(report.invalid == 0);
+    assert(report.owner_unknown == 1);
+
+    claw_attachment_manifest_delete(reloaded);
+    claw_attachment_manifest_delete(handle);
+    puts("PASS: eviction order is temporary-WebIM, accepted, never unknown; reload retains window");
+}
+
+static void test_manifest_file_size_bound(void)
+{
+    claw_attachment_manifest_handle_t handle = new_handle();
+    claw_attachment_manifest_record_t record;
+    struct stat st = {0};
+    const uint64_t serialized_bound =
+        (uint64_t)CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS * 600U + 76U;
+
+    reset_manifest(handle);
+    for (size_t i = 0; i < CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS; i++) {
+        make_max_record(&record, i);
+        assert(claw_attachment_manifest_add(handle, &record) == ESP_OK);
+    }
+    assert(claw_attachment_manifest_count(handle) ==
+           CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS);
+    assert(claw_attachment_manifest_save(handle) == ESP_OK);
+    assert(stat(s_manifest, &st) == 0 && S_ISREG(st.st_mode));
+    printf("INFO: worst-case %u-record manifest = %lld bytes (bound %llu, cap %u)\n",
+           (unsigned)CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS,
+           (long long)st.st_size, (unsigned long long)serialized_bound,
+           (unsigned)CLAW_ATTACHMENT_MANIFEST_MAX_FILE_BYTES);
+    assert(st.st_size > 0);
+    assert((uint64_t)st.st_size <= serialized_bound);
+    assert((uint64_t)st.st_size <= CLAW_ATTACHMENT_MANIFEST_MAX_FILE_BYTES);
+
+    /* The maximum serialized form must also be accepted by load(), not just
+     * written by save(): a capacity increase cannot exceed the load bound. */
+    assert(claw_attachment_manifest_load(handle) == ESP_OK);
+    assert(claw_attachment_manifest_count(handle) ==
+           CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS);
+    for (size_t i = 0; i < CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS; i++) {
+        const claw_attachment_manifest_record_t *loaded =
+            claw_attachment_manifest_get(handle, i);
+
+        assert(loaded);
+        assert(strlen(loaded->path) == CLAW_ATTACHMENT_MANIFEST_PATH_MAX - 1U);
+        assert(strlen(loaded->owner) == CLAW_ATTACHMENT_MANIFEST_OWNER_MAX - 1U);
+        assert(strlen(loaded->owner_ref) == CLAW_ATTACHMENT_MANIFEST_REF_MAX - 1U);
+        assert(strlen(loaded->message_ref) == CLAW_ATTACHMENT_MANIFEST_MESSAGE_MAX - 1U);
+        assert(loaded->size == CLAW_ATTACHMENT_MANIFEST_MAX_OBJECT_BYTES);
+        assert(loaded->created_at_ms == INT64_MAX);
+        assert(loaded->last_seen_ms == INT64_MAX);
+    }
+
+    claw_attachment_manifest_delete(handle);
+    puts("PASS: 48 worst-case records fit the 32 KiB manifest file bound and reload");
+}
+
 int main(void)
 {
     char template[] = "/tmp/claw-attachment-manifest-XXXXXX";
@@ -640,8 +889,11 @@ int main(void)
     test_unknown_owner_retention(now_ms);
     test_ttl_only_owned_unreferenced(now_ms);
     test_cleanup_limits(now_ms);
-    test_record_limit_and_owner_conflict();
+    test_capacity_and_unknown_retention();
+    test_ineligible_temporary_fail_closed();
     test_capacity_eviction_keeps_file();
+    test_eviction_order_and_reload();
+    test_manifest_file_size_bound();
 
     puts("PASS: attachment manifest save/load, quarantine, reconcile, TTL and limits");
     return 0;

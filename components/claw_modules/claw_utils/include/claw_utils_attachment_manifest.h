@@ -35,10 +35,24 @@ extern "C" {
  *   reports. Only cleanup() may remove a record for age, and only for a record
  *   that is positively owned, explicitly temporary, unreferenced, old enough
  *   and whose current bytes still match the recorded identity.
- * - The table is a bounded recent window. When it is full, metadata for the
- *   oldest positively owned accepted record (or an unreferenced temporary) may
- *   be evicted so acceptance keeps working; the file is never touched and an
- *   unknown/ambiguous owner is never evicted.
+ * - The table is a bounded recent window. When it is full, metadata is
+ *   released in a fixed order: first the oldest unreferenced temporary WebIM
+ *   record (owner "webim" under /inbox/webim/), then the oldest accepted
+ *   (non-temporary) known-owner record. The file is never touched and an
+ *   unknown/ambiguous owner is never evicted, so a table containing only
+ *   unknown owners (or only temporary records that are not eligible) fails
+ *   the new add with ESP_ERR_NO_MEM instead of discarding evidence.
+ * - Eviction is loss of ownership evidence, not deletion: the file remains,
+ *   but read-time verification reports NOT_TRACKED, the mutation fence no
+ *   longer protects the path, and cleanup will not consider it. A later add
+ *   for the same path can only measure the then-current bytes, so a
+ *   replacement that happened while the record was absent is no longer
+ *   detectable. Evicting an unreferenced temporary also removes its only
+ *   cleanup candidate, so its file may remain as an untracked orphan; eviction
+ *   is not cleanup. The same evidence loss applies to a quarantined/missing
+ *   manifest and to an explicit remove; replacing tracked bytes keeps the
+ *   record and is reported as CHANGED at read time. Raw history references
+ *   are never rewritten.
  * - Manifest entries describe paths relative to the configured DATA root
  *   (leading '/'), so a root move between boots does not silently re-point an
  *   absolute path at different bytes.
@@ -48,7 +62,12 @@ extern "C" {
  * (claw_utils_attachment_store.h) serializes handle access across tasks.
  */
 
-#define CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS    24U
+/* Capacity budget: 48 records, 424 bytes per row on the host (no pointers) =
+ * a 20,352-byte table, about 20.1 KiB of internal heap with the handle. The
+ * production source asserts a 448-byte per-row and 21 KiB loaded-structure
+ * ceiling. Worst-case serialization is 48 x 600 + 76 = 28,876 bytes, below the
+ * 32 KiB load bound; no file-format or flash growth is required. */
+#define CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS    48U
 #define CLAW_ATTACHMENT_MANIFEST_PATH_MAX       208U
 #define CLAW_ATTACHMENT_MANIFEST_OWNER_MAX      24U
 #define CLAW_ATTACHMENT_MANIFEST_REF_MAX        48U
@@ -152,6 +171,8 @@ esp_err_t claw_attachment_manifest_reconcile(
  *        A same-path record with different size/SHA-256 conflicts and is not
  *        adopted. A different positive owner for the same path conflicts. An
  *        existing unknown owner is retained as unknown rather than re-claimed.
+ *        A path whose record was evicted from the bounded window has no prior
+ *        identity, so a later add can only accept its then-current bytes.
  */
 esp_err_t claw_attachment_manifest_add(
     claw_attachment_manifest_handle_t handle,

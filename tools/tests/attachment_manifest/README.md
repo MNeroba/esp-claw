@@ -34,13 +34,34 @@ OpenSSL's implementation.
   identity-matching files and retains referenced, permanent, changed, missing
   and unknown-owner records;
 - dry-run preview and bounded deletion limits;
-- bounded record capacity, metadata-only eviction that keeps the file, and
-  positive-owner conflicts fail explicitly.
+- the 48-record capacity budget: host-measured record/table size (424 B per
+  row, 20,352 B for the table), explicit refusal to evict unknown owners, and
+  the `ESP_ERR_NO_MEM` fail-closed result for a full unknown-owner table or a
+  table containing only ineligible temporaries;
+- eviction order: oldest unreferenced temporary WebIM metadata first, then the
+  oldest accepted known-owner record, while older unknown-owner, referenced
+  temporary and non-WebIM temporary rows are retained; every eviction keeps
+  the file and a save/reload preserves the post-eviction window and reconcile
+  counts;
+- manifest file-size bound: 48 maximum-length records serialize to 28,235 B,
+  below the 28,876 B derived bound and the unchanged 32 KiB load cap, and the
+  worst-case manifest loads back with every field intact;
+- positive-owner conflicts fail explicitly.
 
 ## Residual risks / boundaries
 
-- The manifest is a bounded recent window (24 records); metadata for older
-  accepted records may be evicted while the file and raw history remain.
+- The manifest is a bounded recent window (48 records); metadata for older
+  accepted records may be evicted while the file and raw history remain. Once
+  evicted, the path is `NOT_TRACKED`: read-time verification, mutation fencing
+  and cleanup no longer see it, and a later add can only measure the
+  then-current bytes, so a replacement made while the record was absent cannot
+  be detected. Unknown owners are never evicted; a full table of them fails
+  closed instead. Evicting an unreferenced temporary also removes its only
+  cleanup candidate, so the file can remain as an untracked orphan; metadata
+  eviction is not cleanup.
+- The capacity/RAM numbers are host measurements of the real header type. The
+  production source independently asserts a 448 B per-row and 21 KiB loaded
+  structure ceiling, but no ESP-IDF/board heap measurement was run.
 - Read-time verification is wired to the Files download endpoint and to core
   media preparation/history reads through
   `tools/tests/attachment_consumers/run_tests.py`. Mutation fencing is a

@@ -123,7 +123,7 @@ rest is a line-oriented schema:
 
 ```
 generation=<u32>
-records=<u32, <= 24>
+records=<u32, <= 48>
 record
 path=/inbox/webim/<leaf>        (DATA-relative, leading '/')
 size=<u64, 1 .. 1 MiB>
@@ -140,11 +140,48 @@ endrecord
 endmanifest
 ```
 
-Bounds: 24 records, 208-byte relative path, 32 KiB manifest, 24-byte owner and
-80-byte message reference. A full table evicts **metadata only** for the oldest
-positively owned accepted record (or an unreferenced temporary first); the
-attachment file and raw history are never touched. Unknown/ambiguous owners are
-never evicted and make a full table fail closed instead.
+Bounds: 48 records, 208-byte relative path, 32 KiB manifest, 24-byte owner and
+80-byte message reference. Capacity was raised from 24 to 48 to widen the
+recent window; the on-device budget is one loaded handle, with a
+`claw_attachment_manifest_record_t` measured at 424 bytes on the host (no
+pointers): 48 x 424 = 20,352 B of record table plus the roughly 180-byte
+root/path/counter handle, about 20.1 KiB of internal heap. The production
+source asserts a 448-byte per-row and 21 KiB loaded-structure ceiling, so a
+target layout change cannot silently exceed the budget. The
+worst-case serialized form is 48 x 600 + 76 = 28,876 B, below the unchanged
+32 KiB load cap, so no file-format, flash or Kconfig growth is involved. A
+host `_Static_assert` in the manifest source ties the record cap to that file
+bound, and the focused test writes and reloads a worst-case 48-record manifest
+(28,235 B) to prove both directions.
+
+A full table evicts **metadata only**, in this order:
+
+1. the oldest unreferenced temporary WebIM record (`owner=webim`, path below
+   `/inbox/webim/`, `temporary=1`, `referenced=0`, oldest `last_seen_ms`);
+2. otherwise the oldest accepted (non-temporary) known-owner record.
+
+The attachment file and raw history are never touched. Unknown/ambiguous
+owners are never evicted. Every other temporary record (referenced, or a
+non-WebIM path) is also retained, so a full table containing only those rows
+fails a new add closed with `ESP_ERR_NO_MEM` instead of discarding evidence.
+Evicting an unreferenced temporary also removes its only durable cleanup
+candidate: the file then stays on DATA as an untracked orphan, because cleanup
+never deletes by name or age. Metadata eviction is not cleanup and does not
+substitute for the bounded startup TTL pass.
+
+Eviction is loss of ownership evidence, not deletion. The file stays on DATA,
+but read-time verification returns `NOT_TRACKED`, the mutation fence no longer
+protects the path, cleanup will not consider it, and a later add for that path
+can only measure the then-current bytes: a replacement that happened while the
+record was absent is no longer detectable. Raw history keeps its path
+reference, and a consumer cannot distinguish that file from any other untracked
+legacy file. The same evidence loss applies when the manifest is missing or is
+quarantined as corrupt, and when a record is explicitly removed by path or
+owner reference (for example deleting a Web Chat session). A non-cooperating
+writer that replaces tracked bytes does not drop the record: read-time
+verification still finds it and reports `CHANGED`. This window behavior is the
+reason cleanup never deletes by filename or age and why an unknown owner is
+never dropped.
 
 Publication uses the shared staged file transaction helper
 (`claw_utils_file_txn_*`) and a generation number. A stale unresolved
@@ -370,9 +407,11 @@ FATFS power-loss test was performed.
   processing different bytes. Recursive-delete tree checks and the
   upload-check/commit window are best-effort conflicts, not a global writer
   lock.
-- **Durable manifest scope.** The manifest is bounded to 24 Web Chat records and
-  is metadata, not an archive. Older accepted records can have their metadata
-  evicted when full; the files and raw history remain. Web Chat, Telegram
+- **Durable manifest scope.** The manifest is bounded to 48 Web Chat/Telegram
+  records and is metadata, not an archive. Older accepted records can have their
+  metadata evicted when full; the files and raw history remain, but those paths
+  become `NOT_TRACKED` and are no longer identity-checked or mutation-fenced
+  (see the eviction/evidence-loss rules above). Web Chat, Telegram
   photos/documents, core media and history reads use it; retry receipts, voice
   and other producers do not. There is still no bulk cleanup UI and no cleanup
   outside the startup trigger. If the manifest itself is corrupt and

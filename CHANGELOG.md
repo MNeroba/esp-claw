@@ -2,6 +2,28 @@
 
 ## 2026-12-11
 
+### Attachment manifest window: 48 records and evidence-aware eviction (STO-03)
+
+* Raise the durable attachment manifest from 24 to 48 records: 48 x 424 B =
+  20,352 B record table (about 20.1 KiB internal heap per loaded handle) and a
+  worst-case 28,876 B serialization, below the unchanged 32 KiB load cap. Add
+  compile-time assertions tying capacity, per-record serialization and the
+  file bound together.
+* Evict metadata in a fixed order when full: oldest unreferenced temporary
+  WebIM record first, then oldest accepted (non-temporary) known-owner record.
+  Unknown owners and all other temporaries are retained, so such a full table
+  fails closed with `ESP_ERR_NO_MEM`. Eviction never deletes files; the path
+  becomes untracked and loses identity/fence/cleanup coverage, so an evicted
+  temporary can remain as an untracked orphan. No migration, new task or
+  destructive DATA action.
+* Keep the 48-record mutation fence complete by evaluating the manifest path
+  set in bounded 16-entry chunks, so the stack snapshot and the per-call fence
+  bound stay small while every record is checked.
+* Extend `tools/tests/attachment_manifest/run_tests.py` with capacity/RAM
+  budget, eviction-order, unknown-retention, reload-after-eviction and
+  worst-case file-size tests. Manifest, consumers, mutation-fence and pins
+  host suites pass; no ESP-IDF build, FATFS power-loss or board run.
+
 ### Lua storage relative path resolution (STO-03 follow-up)
 
 * Anchor relative mutating Lua storage paths at the configured DATA root,

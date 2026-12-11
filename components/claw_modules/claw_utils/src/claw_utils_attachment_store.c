@@ -15,6 +15,14 @@
 
 static const char *TAG = "attachment_store";
 
+/* The fence is a pure predicate over a caller-owned pointer list. Keep the
+ * stack snapshot small while still checking every manifest record: the full
+ * 48-record table is evaluated in bounded chunks. */
+#define STORE_FENCE_PATHS_PER_CALL 16U
+
+_Static_assert(STORE_FENCE_PATHS_PER_CALL <= CLAW_UTILS_ATTACHMENT_FENCE_MAX_PATHS,
+               "mutation-fence chunk exceeds the per-call path bound");
+
 typedef struct {
     SemaphoreHandle_t lock;
     claw_attachment_manifest_handle_t manifest;
@@ -449,9 +457,8 @@ esp_err_t claw_attachment_store_mark_unreferenced_relative_batch(
 esp_err_t claw_attachment_store_check_mutation_absolute(
     const char *absolute_path, bool include_descendants)
 {
-    const char *paths[CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS];
     claw_attachment_mutation_t mutation = CLAW_ATTACHMENT_MUTATION_ALLOWED;
-    size_t count = 0;
+    size_t total = 0;
     bool open = false;
 
     if (!absolute_path || absolute_path[0] != '/') return ESP_ERR_INVALID_ARG;
@@ -460,20 +467,33 @@ esp_err_t claw_attachment_store_check_mutation_absolute(
     store_lock();
     if (s_store.manifest) {
         open = true;
-        count = claw_attachment_manifest_count(s_store.manifest);
-        if (count > CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS) {
-            count = CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS;
+        total = claw_attachment_manifest_count(s_store.manifest);
+        if (total > CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS) {
+            total = CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS;
         }
-        for (size_t i = 0; i < count; i++) {
-            const claw_attachment_manifest_record_t *record =
-                claw_attachment_manifest_get(s_store.manifest, i);
+        /* Evaluate the pure fence while the manifest lock is held so the path
+         * pointers stay stable. The call runs even with zero records because
+         * the fence also reserves the manifest self-paths. A conflict in any
+         * chunk is final. */
+        size_t start = 0;
+        do {
+            const char *paths[STORE_FENCE_PATHS_PER_CALL];
+            size_t count = total - start;
 
-            paths[i] = record ? record->path : NULL;
-        }
-        /* The fence is pure and allocation-free; evaluating it while the
-         * manifest lock is held keeps the path pointers stable. */
-        mutation = claw_utils_attachment_fence_check_paths(
-            s_store.root, paths, count, absolute_path, include_descendants);
+            if (count > STORE_FENCE_PATHS_PER_CALL) {
+                count = STORE_FENCE_PATHS_PER_CALL;
+            }
+            for (size_t i = 0; i < count; i++) {
+                const claw_attachment_manifest_record_t *record =
+                    claw_attachment_manifest_get(s_store.manifest, start + i);
+
+                paths[i] = record ? record->path : NULL;
+            }
+            mutation = claw_utils_attachment_fence_check_paths(
+                s_store.root, paths, count, absolute_path, include_descendants);
+            start += STORE_FENCE_PATHS_PER_CALL;
+        } while (start < total &&
+                 mutation == CLAW_ATTACHMENT_MUTATION_ALLOWED);
     }
     store_unlock();
 

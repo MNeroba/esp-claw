@@ -21,7 +21,12 @@ Covered behavior:
 - TTL cleanup deletes only positively owned temporary unreferenced files whose
   bytes still match, and retains referenced/permanent/changed/missing ones;
 - dry-run preview and bounded deletion limits;
-- bounded record capacity and positive-owner conflicts fail explicitly.
+- the 48-record capacity budget and measured table size, unknown-owner
+  retention and fail-closed overflow;
+- eviction order (unreferenced temporary WebIM, then oldest accepted
+  known-owner), metadata-only file retention and reload after eviction;
+- worst-case manifest file size below both the derived bound and the 32 KiB
+  load cap.
 
 No ESP-IDF build, NVS, board or real DATA is involved.
 """

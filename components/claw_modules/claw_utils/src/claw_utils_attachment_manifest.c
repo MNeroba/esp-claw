@@ -29,6 +29,42 @@ static const char *TAG = "attachment_manifest";
 #define MANIFEST_READ_CHUNK         4096U
 #define MANIFEST_QUARANTINE_TRIES   4U
 
+/* Largest serialized form of one record. Kept next to the schema so a future
+ * bound/capacity increase cannot silently produce a manifest that load()
+ * rejects as oversized after a successful save(). */
+#define MANIFEST_U64_DIGITS_MAX     20U
+#define MANIFEST_I64_DIGITS_MAX     19U
+#define MANIFEST_RECORD_MAX_BYTES ( \
+    (sizeof("record\n") - 1U) + \
+    (sizeof("path=") - 1U + (CLAW_ATTACHMENT_MANIFEST_PATH_MAX - 1U) + 1U) + \
+    (sizeof("size=") - 1U + MANIFEST_U64_DIGITS_MAX + 1U) + \
+    (sizeof("sha256=") - 1U + 64U + 1U) + \
+    (sizeof("owner=") - 1U + (CLAW_ATTACHMENT_MANIFEST_OWNER_MAX - 1U) + 1U) + \
+    (sizeof("owner_ref=") - 1U + (CLAW_ATTACHMENT_MANIFEST_REF_MAX - 1U) + 1U) + \
+    (sizeof("message_ref=") - 1U + \
+     (CLAW_ATTACHMENT_MANIFEST_MESSAGE_MAX - 1U) + 1U) + \
+    (sizeof("created_at_ms=") - 1U + MANIFEST_I64_DIGITS_MAX + 1U) + \
+    (sizeof("last_seen_ms=") - 1U + MANIFEST_I64_DIGITS_MAX + 1U) + \
+    (sizeof("temporary=") - 1U + 1U + 1U) + \
+    (sizeof("referenced=") - 1U + 1U + 1U) + \
+    (sizeof("endrecord\n") - 1U))
+#define MANIFEST_HEADER_MAX_BYTES ( \
+    (sizeof(MANIFEST_HEADER "\n") - 1U) + \
+    (sizeof("generation=") - 1U + 10U + 1U) + \
+    (sizeof("records=") - 1U + 10U + 1U) + \
+    (sizeof("endmanifest\n") - 1U))
+
+_Static_assert(MANIFEST_HEADER_MAX_BYTES +
+               CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS * MANIFEST_RECORD_MAX_BYTES
+               <= CLAW_ATTACHMENT_MANIFEST_MAX_FILE_BYTES,
+               "manifest capacity must fit CONFIG/load file bound");
+_Static_assert(sizeof("path=") - 1U + CLAW_ATTACHMENT_MANIFEST_PATH_MAX
+               <= MANIFEST_LINE_MAX,
+               "path line must fit the line reader");
+_Static_assert(sizeof("message_ref=") - 1U +
+               CLAW_ATTACHMENT_MANIFEST_MESSAGE_MAX <= MANIFEST_LINE_MAX,
+               "message reference line must fit the line reader");
+
 struct claw_attachment_manifest {
     char root[CLAW_ATTACHMENT_MANIFEST_ROOT_MAX];
     char path[MANIFEST_FULL_PATH_MAX];
@@ -40,6 +76,13 @@ struct claw_attachment_manifest {
     bool blocked;
     claw_attachment_manifest_record_t records[CLAW_ATTACHMENT_MANIFEST_MAX_RECORDS];
 };
+
+/* Capacity/RAM budget: 48 rows of at most 448 B each and a loaded handle of at
+ * most 21 KiB (measured host structure is about 20.1 KiB). */
+_Static_assert(sizeof(claw_attachment_manifest_record_t) <= 448U,
+               "attachment record exceeds the per-row RAM budget");
+_Static_assert(sizeof(struct claw_attachment_manifest) <= 21U * 1024U,
+               "loaded manifest table exceeds the RAM budget");
 
 static void manifest_copy(char *destination, size_t destination_size, const char *source)
 {
@@ -601,9 +644,18 @@ static int manifest_find_index(claw_attachment_manifest_handle_t handle, const c
 }
 
 /* The manifest is a bounded recent window, not an unbounded archive. When the
- * table is full, evict metadata only for a positively owned record: first an
- * unreferenced temporary, otherwise the oldest accepted record. The attachment
- * file is never touched and unknown/ambiguous owners are never evicted. */
+ * table is full, release metadata only, in this order:
+ *
+ * 1. the oldest unreferenced temporary WebIM record: owner "webim", path under
+ *    /inbox/webim/, temporary=1 and referenced=0. This is the same shape TTL
+ *    cleanup is allowed to delete, so losing its metadata cannot hide an
+ *    accepted file;
+ * 2. otherwise the oldest accepted (non-temporary) known-owner record.
+ *
+ * Unknown/ambiguous owners are never evicted. Every other temporary record
+ * (referenced, or not a WebIM path) is also retained. If neither tier has a
+ * candidate, add() fails closed with ESP_ERR_NO_MEM. The attachment file is
+ * never touched; only the durable identity is lost. */
 static int manifest_find_evictable(claw_attachment_manifest_handle_t handle)
 {
     int temporary = -1;
@@ -614,7 +666,11 @@ static int manifest_find_evictable(claw_attachment_manifest_handle_t handle)
 
         if (!manifest_owner_is_known(record->owner)) continue;
         if (record->temporary) {
-            if (record->referenced) continue;
+            if (record->referenced ||
+                    strcmp(record->owner, CLAW_ATTACHMENT_MANIFEST_OWNER_WEBIM) != 0 ||
+                    !manifest_webim_path(record->path)) {
+                continue;
+            }
             if (temporary < 0 ||
                     record->last_seen_ms < handle->records[temporary].last_seen_ms) {
                 temporary = (int)i;
