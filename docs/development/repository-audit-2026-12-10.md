@@ -1294,3 +1294,10 @@ Remaining risk: the helper deliberately has a transient absent target between th
 - CORE-06/07/PARTIAL: stop is terminal, start-after-stop rejected, mailbox lost-wakeup fixed, pending runs swept; allocation/queue/task-counted lifecycle suite PASS. Manager state machine and device remain.
 - STO-03/PARTIAL: manifest capacity 48 (≈20.1 KiB loaded, 28.9 KiB worst-case file), temporary-first eviction, unknown/referenced retention, fail-closed full table; consumer/fence tests PASS.
 - HW-01: final clean v0.1.0-446-g63c7494b on both slots; duplicate-key rejection, hash_complete and UI byte identity verified; BLE/Wi-Fi/Telegram/FATFS gates remain.
+
+### Round 17 implementation slices
+
+- STO-01/PARTIAL: 8 remaining user-data publication paths (automation/scheduler/session/memory/Lua image) use `claw_utils_file_write_atomic`; append-only, generation, marker, 0600 Telegram sidecar, audio streaming, directory rename and LVGL callbacks are explicitly excluded. Host stage/replace/rollback tests PASS; multi-file consistency and FATFS power loss remain.
+- SEC-02/PARTIAL: single 45-field validation table drives load/save/HTTP/runtime; atomic candidate POST rejects unknown/invalid/\\u0000/mixed bodies before save. Device valid partial save 200 and unknown key 400. Dynamic backend existence and legacy invalid snapshots remain fail-closed.
+- CORE-01/02/PARTIAL: per-round cancel gate, preserved dispatched/uncertain evidence, no retry after effects, incomplete history never persisted. 7 host scenarios PASS; device task coverage remains.
+- HW-01: final clean v0.1.0-450-ge0dda782 on both slots; config validation, UI byte identity, hash listing and DATA checks pass. BLE/Wi-Fi/Telegram/FATFS gates remain.

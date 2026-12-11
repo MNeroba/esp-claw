@@ -45,6 +45,19 @@
 
 ## 2026-12-10
 
+### Atomic direct writers, strict config and truthful tool rounds
+
+* Convert automation/scheduler definitions, session catalog/mapping/title/
+  subagent files, memory index/MEMORY.md and Lua image output to atomic
+  publication; retain legacy recovery and list append/streaming exceptions.
+* Validate all 45 config fields through one table and atomic HTTP candidate;
+  unknown keys, invalid UTF-8/domains/\u0000 and mixed bodies are rejected
+  before NVS. Device valid-save 200 / unknown-key 400 checks pass.
+* Gate each tool round on cancellation, preserve dispatched/uncertain evidence
+  and deny retry after effects; 7 host scenarios and lifecycle suite pass.
+* Final clean v0.1.0-450-ge0dda782 flashed to both slots; UI/DATA/hash listing
+  unchanged. Multi-file consistency, FATFS power loss and hardware gates remain.
+
 ### Strict JSON bodies, core lifecycle and a 48-record attachment window
 
 * Reject duplicate keys, trailing documents and NULs in HTTP JSON bodies before

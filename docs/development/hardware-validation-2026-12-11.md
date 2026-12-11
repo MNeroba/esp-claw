@@ -1,8 +1,8 @@
 # Hardware validation — 2026-12-11
 
 Board: ESP32-S3 N16R8, `/dev/cu.usbmodem5D010888401`, WiFi `192.168.8.207`.
-Firmware: final `v0.1.0-446-g63c7494b`, clean git commit, IDF 5.5.3, app
-2,616,064 B, SHA-256 `d1b8269f03aff0ea1c52faf9ad27634d57098b96e18de595a87079ff43a0e7b0`
+Firmware: final `v0.1.0-450-ge0dda782`, clean git commit, IDF 5.5.3, app
+2,620,192 B, SHA-256 `5948ac4f159e45d89e077613aaa272dd0d528f6c69d6b8f4f81f331afe738376`
 (earlier clean `v0.1.0-425-g398d3625` used for the first smoke).
 Both `ota_0` and `ota_1` were written with this image; otadata reports the active
 entry valid.
@@ -28,6 +28,7 @@ entry valid.
   `/api/webim/sessions`, `/api/files`, `/api/skills`, `/api/lua-modules`,
   `/api/capabilities` return 200.
 - `hash=1` listing returns SHA-256 per regular file and `hash_complete=true`; `/memory/identity.md` matched the downloaded digest exactly (7e1cf620…f990).
+- Config validation: a valid partial `led_indicator` save returns 200; an unknown field returns 400 without changing status/config.
 - Duplicate-key rejection: POST /api/config with a duplicated `led_indicator` returned HTTP 400 `Invalid JSON body`; status still reported `owned=false, result=off`, proving no mutation.
 - Manifest self-protection: uploading `/attachment_manifest.txt` returns
   HTTP 409 `attachment_manifest_conflict` and creates no file.
