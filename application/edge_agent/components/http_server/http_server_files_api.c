@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "esp_log.h"
 
@@ -152,6 +153,35 @@ static void add_stat_fields(cJSON *item, const char *storage_root, const char *r
     }
 }
 
+/* Weak identity is enough for the folder-export change detector. It is not a
+ * content hash: same-size same-second replacement is not distinguishable. */
+static void files_add_listing_identity(cJSON *item, const struct stat *st)
+{
+    char etag[48];
+
+    cJSON_AddNumberToObject(item, "mtime", (double)st->st_mtime);
+    snprintf(etag, sizeof(etag), "W/\"%llx-%llx\"",
+             (unsigned long long)st->st_size,
+             (unsigned long long)st->st_mtime);
+    http_server_json_add_string(item, "etag", etag);
+}
+
+static void files_set_download_validators(httpd_req_t *req, const struct stat *st)
+{
+    char etag[48];
+    char date[48];
+    struct tm tm_utc;
+
+    snprintf(etag, sizeof(etag), "W/\"%llx-%llx\"",
+             (unsigned long long)st->st_size,
+             (unsigned long long)st->st_mtime);
+    httpd_resp_set_hdr(req, "ETag", etag);
+    if (gmtime_r(&st->st_mtime, &tm_utc) &&
+            strftime(date, sizeof(date), "%a, %d %b %Y %H:%M:%S GMT", &tm_utc) > 0) {
+        httpd_resp_set_hdr(req, "Last-Modified", date);
+    }
+}
+
 static cJSON *invalid_entry_json(const char *name, bool lossy, const char *storage_root)
 {
     cJSON *item = cJSON_CreateObject();
@@ -266,6 +296,7 @@ static esp_err_t files_list_handler_impl(httpd_req_t *req)
         http_server_json_add_string(item, "path", child_relative);
         cJSON_AddBoolToObject(item, "is_dir", S_ISDIR(st.st_mode));
         cJSON_AddNumberToObject(item, "size", (double)st.st_size);
+        files_add_listing_identity(item, &st);
         cJSON_AddBoolToObject(item, "accessible", true);
         cJSON_AddBoolToObject(item, "invalid_name", false);
         cJSON_AddItemToArray(entries, item);
@@ -443,6 +474,7 @@ static esp_err_t file_download_handler(httpd_req_t *req)
     httpd_resp_set_type(req, mime ? mime : "application/octet-stream");
     httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store, max-age=0");
+    files_set_download_validators(req, &st);
     while (!feof(file)) {
         size_t read_bytes = fread(scratch, 1, HTTP_SERVER_SCRATCH_SIZE, file);
         if (read_bytes == 0) {
