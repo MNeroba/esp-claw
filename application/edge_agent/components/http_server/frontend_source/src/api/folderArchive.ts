@@ -13,7 +13,27 @@
  * cannot be represented safely (path too long, newline/NUL, backslash, or a
  * collision after Unicode/case folding) fail before any archive bytes are
  * produced.
+ *
+ * Snapshot policy: the browser never receives a server-side snapshot. Instead
+ * it captures the complete listing before downloading, re-lists the same tree
+ * after all bodies are assembled, and aborts with a `changed` error if a path
+ * was removed or added, or if an entry's type, size, ETag, modification time or
+ * SHA-256 identity changed. Any optional identity exposed by the server is
+ * compared as well: a listing ETag against the download response ETag and a
+ * listing modification time against `Last-Modified`, then both against the
+ * final listing. Downloaded bytes are hashed in memory (SHA-256) up to a
+ * bounded total so a server-provided content hash can be verified without a
+ * second download or a server snapshot.
+ *
+ * This is change detection, not an atomic snapshot. The server listing has no
+ * version identity today, so a same-size, same-path content replacement that
+ * keeps the reported size is only detected when the server (or a future
+ * manifest) exposes ETag, mtime or SHA-256 identity. A mutation that happens
+ * after a directory's final page has been re-listed is outside the guarantee.
  */
+
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 
 const TAR_BLOCK = 512;
 const TAR_NAME_MAX = 100;
@@ -22,6 +42,8 @@ const TAR_FILE_MODE = 0o644;
 const TAR_DIR_MODE = 0o755;
 const PAX_HEADER_NAME = '././@PaxHeader';
 const MAX_LIST_PAGE_SIZE = 200;
+const DEFAULT_MAX_HASH_BYTES = 32 * 1024 * 1024;
+const SHA256_HEX = /^[0-9a-f]{64}$/i;
 
 const TEXT_ENCODER = new TextEncoder();
 
@@ -34,7 +56,8 @@ export type FolderArchiveErrorCode =
   | 'name-collision'
   | 'name-unsupported'
   | 'size-mismatch'
-  | 'download-failed';
+  | 'download-failed'
+  | 'changed';
 
 /** Error that always means "no archive was published". `code` is stable for
  * tests and callers; `message` is suitable for a user-facing toast. */
@@ -59,6 +82,10 @@ export type FolderArchiveLimits = {
   maxPathBytes: number;
   /** Listing page size; the firmware clamps this to FILES_LIST_MAX_LIMIT. */
   pageSize: number;
+  /** Maximum sum of downloaded bytes hashed for change detection. Files above
+   * the remaining budget are not hashed; an expected hash for such a file
+   * fails the export explicitly instead of being skipped silently. */
+  maxHashBytes: number;
 };
 
 export const DEFAULT_FOLDER_ARCHIVE_LIMITS: Readonly<FolderArchiveLimits> = Object.freeze({
@@ -67,6 +94,7 @@ export const DEFAULT_FOLDER_ARCHIVE_LIMITS: Readonly<FolderArchiveLimits> = Obje
   maxDepth: 64,
   maxPathBytes: 4096,
   pageSize: MAX_LIST_PAGE_SIZE,
+  maxHashBytes: DEFAULT_MAX_HASH_BYTES,
 });
 
 /** Structural subset of the firmware `/api/files` listing contract. */
@@ -79,6 +107,15 @@ export type FolderArchiveListingEntry = {
   invalid_name?: boolean;
   encoding_lossy?: boolean;
   error?: string;
+  /** Optional server version token. Compared with the download response ETag
+   * and the final listing when both sides expose it. */
+  etag?: string;
+  /** Optional POSIX modification time in seconds. Compared with the download
+   * response `Last-Modified` and the final listing when both sides expose it. */
+  mtime?: number;
+  /** Optional lowercase SHA-256 hex digest of the file content. A bounded
+   * amount of downloaded bytes is hashed and compared against it. */
+  sha256?: string;
 };
 
 export type FolderArchiveListingPage = {
@@ -112,9 +149,24 @@ export type FolderArchiveSource = {
   fetch?: typeof fetch;
 };
 
-type ArchiveEntry =
+type EntryIdentity = {
+  etag?: string;
+  mtime?: number;
+  sha256?: string;
+};
+
+type ArchiveEntry = (
   | { kind: 'dir'; path: string; relativeName: string; size: 0 }
-  | { kind: 'file'; path: string; relativeName: string; size: number };
+  | { kind: 'file'; path: string; relativeName: string; size: number }
+) & { identity: EntryIdentity };
+
+/** Version information observed while downloading one file. `contentSha256` is
+ * present only when the file's bytes fit inside the hash budget. */
+type DownloadRecord = {
+  etag?: string;
+  lastModified?: string;
+  contentSha256?: string;
+};
 
 type ReservedName = { name: string; path: string };
 
@@ -166,6 +218,7 @@ function resolveLimits(overrides: Partial<FolderArchiveLimits> = {}): FolderArch
     'maxDepth',
     'maxPathBytes',
     'pageSize',
+    'maxHashBytes',
   ];
   for (const key of keys) {
     const value = limits[key];
@@ -224,7 +277,46 @@ function validateListingName(name: string, path: string): void {
   }
 }
 
-function validateListingEntry(entry: FolderArchiveListingEntry, parentPath: string): string {
+function readListingIdentity(
+  entry: FolderArchiveListingEntry,
+  path: string,
+  isDirectory: boolean,
+): EntryIdentity {
+  const identity: EntryIdentity = {};
+  if (entry.etag !== undefined) {
+    if (typeof entry.etag !== 'string' || entry.etag.trim().length === 0) {
+      throw new FolderArchiveError(
+        'invalid-entry',
+        `Folder export stopped: ${path} has an invalid version token.`,
+      );
+    }
+    identity.etag = entry.etag.trim();
+  }
+  if (entry.mtime !== undefined) {
+    if (!Number.isSafeInteger(entry.mtime) || entry.mtime < 0) {
+      throw new FolderArchiveError(
+        'invalid-entry',
+        `Folder export stopped: ${path} has an invalid modification time.`,
+      );
+    }
+    identity.mtime = entry.mtime;
+  }
+  if (!isDirectory && entry.sha256 !== undefined) {
+    if (typeof entry.sha256 !== 'string' || !SHA256_HEX.test(entry.sha256)) {
+      throw new FolderArchiveError(
+        'invalid-entry',
+        `Folder export stopped: ${path} has an invalid content hash.`,
+      );
+    }
+    identity.sha256 = entry.sha256.toLowerCase();
+  }
+  return identity;
+}
+
+function validateListingEntry(
+  entry: FolderArchiveListingEntry,
+  parentPath: string,
+): { name: string; identity: EntryIdentity } {
   if (!entry || typeof entry !== 'object') {
     throw new FolderArchiveError(
       'invalid-entry',
@@ -264,7 +356,10 @@ function validateListingEntry(entry: FolderArchiveListingEntry, parentPath: stri
       `Folder export stopped: ${expectedPath} has an invalid size.`,
     );
   }
-  return name;
+  return {
+    name,
+    identity: readListingIdentity(entry, expectedPath, entry.is_dir),
+  };
 }
 
 function readProblemCount(value: unknown, label: string, path: string): number {
@@ -467,7 +562,7 @@ async function collectDirectory(
 
   for (const child of children) {
     signal?.throwIfAborted();
-    const name = validateListingEntry(child, directoryPath);
+    const { name, identity } = validateListingEntry(child, directoryPath);
     const relativeName = relativePrefix ? `${relativePrefix}/${name}` : name;
     const isDirectory = child.is_dir;
     const archiveName = isDirectory ? `${relativeName}/` : relativeName;
@@ -488,7 +583,7 @@ async function collectDirectory(
             'directory nesting safety limit.',
         );
       }
-      pushEntry(state, { kind: 'dir', path: child.path, relativeName, size: 0 }, limits);
+      pushEntry(state, { kind: 'dir', path: child.path, relativeName, size: 0, identity }, limits);
       await collectDirectory(child.path, relativeName, depth + 1, state, source, signal, limits);
       continue;
     }
@@ -501,7 +596,7 @@ async function collectDirectory(
           `${limits.maxBytes}-byte safety limit.`,
       );
     }
-    pushEntry(state, { kind: 'file', path: child.path, relativeName, size }, limits);
+    pushEntry(state, { kind: 'file', path: child.path, relativeName, size, identity }, limits);
     state.totalBytes += size;
   }
 }
@@ -641,12 +736,18 @@ function tarEntryParts(entry: ArchiveEntry): Uint8Array<ArrayBuffer>[] {
   return parts;
 }
 
+type DownloadedFile = {
+  bytes: Uint8Array<ArrayBuffer>;
+  etag?: string;
+  lastModified?: string;
+};
+
 async function downloadListedFile(
   entry: Extract<ArchiveEntry, { kind: 'file' }>,
   source: FolderArchiveSource,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
-): Promise<Uint8Array<ArrayBuffer>> {
+): Promise<DownloadedFile> {
   signal?.throwIfAborted();
   let response: Response;
   try {
@@ -665,6 +766,8 @@ async function downloadListedFile(
       `Failed to download ${entry.path}: HTTP ${response.status}`,
     );
   }
+  const etag = response.headers.get('etag')?.trim() || undefined;
+  const lastModified = response.headers.get('last-modified')?.trim() || undefined;
 
   const declaredLength = response.headers.get('content-length');
   if (declaredLength !== null && declaredLength.trim() !== '') {
@@ -697,16 +800,157 @@ async function downloadListedFile(
         `${entry.size}; the archive was not created.`,
     );
   }
-  return bytes;
+  return { bytes, etag, lastModified };
+}
+
+function normalizeEtag(value: string): string {
+  let token = value.trim();
+  if (token.startsWith('W/')) token = token.slice(2).trim();
+  if (token.length >= 2 && token.startsWith('"') && token.endsWith('"')) {
+    token = token.slice(1, -1);
+  }
+  return token;
+}
+
+function lastModifiedSeconds(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : undefined;
+}
+
+function contentSha256Hex(bytes: Uint8Array): string {
+  return bytesToHex(sha256(bytes));
+}
+
+function changedError(path: string, detail: string): FolderArchiveError {
+  return new FolderArchiveError(
+    'changed',
+    `Folder export stopped: the folder changed during export: ${path} ${detail}. ` +
+      'The archive was not created.',
+  );
+}
+
+/** Compare the optional identities that both passes expose. Missing identity on
+ * either side is not a change; it simply lowers the guarantee for that field. */
+function assertIdentityUnchanged(before: ArchiveEntry, after: ArchiveEntry): void {
+  const previous = before.identity;
+  const current = after.identity;
+  if (
+    previous.etag !== undefined &&
+    current.etag !== undefined &&
+    normalizeEtag(previous.etag) !== normalizeEtag(current.etag)
+  ) {
+    throw changedError(before.path, 'changed its version token');
+  }
+  if (
+    previous.mtime !== undefined &&
+    current.mtime !== undefined &&
+    previous.mtime !== current.mtime
+  ) {
+    throw changedError(before.path, 'changed its modification time');
+  }
+  if (
+    previous.sha256 !== undefined &&
+    current.sha256 !== undefined &&
+    previous.sha256 !== current.sha256
+  ) {
+    throw changedError(before.path, 'changed its content hash');
+  }
+}
+
+/** Catch a replacement that happened between the initial listing and the
+ * download response without reading the body twice. */
+function assertDownloadMetadata(
+  entry: Extract<ArchiveEntry, { kind: 'file' }>,
+  download: DownloadedFile,
+): void {
+  if (
+    entry.identity.etag !== undefined &&
+    download.etag !== undefined &&
+    normalizeEtag(entry.identity.etag) !== normalizeEtag(download.etag)
+  ) {
+    throw changedError(entry.path, 'was replaced before or during its download');
+  }
+  if (entry.identity.mtime !== undefined) {
+    const observed = lastModifiedSeconds(download.lastModified);
+    if (observed !== undefined && observed !== entry.identity.mtime) {
+      throw changedError(entry.path, 'was modified before or during its download');
+    }
+  }
+}
+
+/** Compare what the download observed with the final listing. This is the only
+ * check that can see a same-size replacement that happened after the bytes were
+ * read, and only when the server repeats its identity in the final listing. */
+function assertDownloadStillCurrent(
+  before: ArchiveEntry,
+  after: ArchiveEntry,
+  download: DownloadRecord,
+): void {
+  if (
+    download.etag !== undefined &&
+    after.identity.etag !== undefined &&
+    normalizeEtag(download.etag) !== normalizeEtag(after.identity.etag)
+  ) {
+    throw changedError(before.path, 'changed after it was downloaded');
+  }
+  if (download.lastModified !== undefined && after.identity.mtime !== undefined) {
+    const observed = lastModifiedSeconds(download.lastModified);
+    if (observed !== undefined && observed !== after.identity.mtime) {
+      throw changedError(before.path, 'changed after it was downloaded');
+    }
+  }
+  if (
+    download.contentSha256 !== undefined &&
+    after.identity.sha256 !== undefined &&
+    download.contentSha256 !== after.identity.sha256
+  ) {
+    throw changedError(before.path, 'changed after it was downloaded');
+  }
+}
+
+/** Fail before the Blob when the re-listed inventory differs from the initial
+ * one in any identity the client can observe. */
+function assertInventoryUnchanged(
+  initialEntries: ArchiveEntry[],
+  finalEntries: ArchiveEntry[],
+  downloads: Map<string, DownloadRecord>,
+): void {
+  const remaining = new Map(finalEntries.map((entry) => [entry.path, entry]));
+  for (const before of initialEntries) {
+    const after = remaining.get(before.path);
+    if (!after) throw changedError(before.path, 'was removed');
+    remaining.delete(before.path);
+    if (before.kind !== after.kind) {
+      throw changedError(before.path, 'was replaced by a different entry type');
+    }
+    if (before.kind === 'file' && after.kind === 'file' && before.size !== after.size) {
+      throw changedError(before.path, `changed size from ${before.size} to ${after.size} bytes`);
+    }
+    assertIdentityUnchanged(before, after);
+    const download = downloads.get(before.path);
+    if (download) assertDownloadStillCurrent(before, after, download);
+  }
+  if (remaining.size > 0) {
+    const added = remaining.values().next().value;
+    if (added) throw changedError(added.path, 'was added');
+  }
 }
 
 /**
  * Build a TAR for `basePath` and return it only if the complete tree was
- * listed and every file matched its listed size. The selected folder itself is
- * not added as a member; its children (including empty directories) are.
+ * listed, every file matched its listed size, and a bounded re-listing after
+ * the downloads still describes exactly the same inventory. The selected folder
+ * itself is not added as a member; its children (including empty directories)
+ * are.
  *
- * @throws FolderArchiveError for every incomplete/invalid export condition, or
- *         the original AbortError when `signal` is aborted.
+ * A changed path, type, size, ETag, modification time or content hash aborts
+ * with code `changed` before any Blob is published. Without server identity,
+ * the policy cannot see a same-size, same-path content replacement; see the
+ * module comment for the guarantee boundary.
+ *
+ * @throws FolderArchiveError for every incomplete/invalid/changed export
+ *         condition, or the original AbortError when `signal` is aborted.
  */
 export async function downloadFolderArchive(
   basePath: string,
@@ -717,6 +961,7 @@ export async function downloadFolderArchive(
     limits?: Partial<FolderArchiveLimits>;
   } = {},
 ): Promise<Blob> {
+  const limits = resolveLimits(options.limits);
   const entries = await collectFolderEntries(basePath, source, {
     signal: options.signal,
     limits: options.limits,
@@ -728,7 +973,9 @@ export async function downloadFolderArchive(
   const fileCount = entries.reduce((count, entry) => count + (entry.kind === 'file' ? 1 : 0), 0);
   const fetchImpl: typeof fetch = source.fetch ?? globalThis.fetch.bind(globalThis);
   const parts: BlobPart[] = [];
+  const downloads = new Map<string, DownloadRecord>();
   let completed = 0;
+  let hashedBytes = 0;
 
   for (const entry of entries) {
     options.signal?.throwIfAborted();
@@ -736,12 +983,56 @@ export async function downloadFolderArchive(
     parts.push(...headerParts);
     if (entry.kind === 'dir') continue;
 
-    const content = await downloadListedFile(entry, source, fetchImpl, options.signal);
-    parts.push(content);
-    appendPadding(parts, content.length);
+    const download = await downloadListedFile(entry, source, fetchImpl, options.signal);
+    assertDownloadMetadata(entry, download);
+
+    const expectedHash = entry.identity.sha256;
+    let contentSha256: string | undefined;
+    if (expectedHash !== undefined || hashedBytes + download.bytes.length <= limits.maxHashBytes) {
+      if (hashedBytes + download.bytes.length > limits.maxHashBytes) {
+        throw new FolderArchiveError(
+          'limit',
+          `Folder export stopped: ${entry.path} requires content hash verification but the ` +
+            `${limits.maxHashBytes}-byte hash budget is exhausted; the archive was not created.`,
+        );
+      }
+      contentSha256 = contentSha256Hex(download.bytes);
+      hashedBytes += download.bytes.length;
+      if (expectedHash !== undefined && contentSha256 !== expectedHash) {
+        throw changedError(entry.path, 'changed content before or during its download');
+      }
+    }
+    downloads.set(entry.path, {
+      etag: download.etag,
+      lastModified: download.lastModified,
+      contentSha256,
+    });
+
+    parts.push(download.bytes);
+    appendPadding(parts, download.bytes.length);
     completed += 1;
     options.onProgress?.(completed, fileCount);
   }
+
+  options.signal?.throwIfAborted();
+  let finalEntries: ArchiveEntry[];
+  try {
+    finalEntries = await collectFolderEntries(basePath, source, {
+      signal: options.signal,
+      limits: options.limits,
+    });
+  } catch (error) {
+    if (error instanceof FolderArchiveError && error.code === 'incomplete-list') {
+      throw new FolderArchiveError(
+        'incomplete-list',
+        `Folder export stopped: could not re-list ${basePath} after downloading, so the ` +
+          `archive cannot be confirmed unchanged: ${error.message}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  assertInventoryUnchanged(entries, finalEntries, downloads);
 
   options.signal?.throwIfAborted();
   parts.push(new Uint8Array(TAR_BLOCK * 2));

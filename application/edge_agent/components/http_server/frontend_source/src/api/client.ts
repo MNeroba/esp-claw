@@ -636,6 +636,12 @@ export type FileEntry = {
   encoding_lossy?: boolean;
   /** Raw bytes of a name that is not valid UTF-8, space-separated hex. */
   name_hex?: string;
+  /** Optional server version token used by the folder export change detector. */
+  etag?: string;
+  /** Optional POSIX modification time in seconds, when the server provides it. */
+  mtime?: number;
+  /** Optional SHA-256 hex digest used by bounded folder-export verification. */
+  sha256?: string;
   error?: 'invalid_name' | 'stat_failed' | string;
 };
 
@@ -1238,7 +1244,11 @@ export async function deletePath(path: string, options: { recursive?: boolean } 
 }
 
 /** Build a folder TAR only after the whole tree has been listed and every
- * file matched its listed size; rejects instead of returning a partial blob. */
+ * file matched its listed size. The exporter re-lists the tree after the
+ * downloads and rejects the export (code `changed`) instead of returning a
+ * mixed blob when paths, types, sizes or available identity fields changed.
+ * Without server identity, a same-size same-path content replacement cannot be
+ * observed; see folderArchive.ts for the exact guarantee boundary. */
 export async function downloadFolderTar(
   path: string,
   onProgress?: (done: number, total: number) => void,
