@@ -2,10 +2,10 @@
 
 Status: partial. Transient Web Chat pins, a bounded durable attachment
 ownership manifest with startup reconciliation, read-time identity verification,
-bounded temporary-only cleanup and cooperation-side mutation fencing are
-implemented. Core media preparation and session-history responses consume the
-manifest, and Telegram photos/documents register bounded `owner=telegram`
-records. Non-cooperating writers and device/FATFS power-loss validation remain
+bounded temporary-only cleanup and cooperation-side mutation fencing (including
+Lua relative mutation paths resolved against DATA) are implemented. Core media
+preparation and session-history responses consume the manifest, and Telegram
+photos/documents register bounded `owner=telegram` records. Non-cooperating writers and device/FATFS power-loss validation remain
 deferred.
 
 ## Web Chat Vision
@@ -94,10 +94,12 @@ Semantics:
   - `cap_files` `write_file`/`delete_file`/`copy_file` (destination) and
     `move_file` (source or destination) return an explicit error and leave the
     bytes untouched;
-  - Lua `storage.write_file`, `storage.remove`, `storage.remove_tree` and
-    `storage.rename` refuse an absolute DATA path that is pinned (or contains a
-    pinned descendant for tree/rename operations). Relative Lua paths are not
-    resolved by the pin check and remain outside this guard.
+  - Lua `storage.write_file`, `storage.remove`, `storage.remove_tree`,
+    `storage.rename` and `storage.mkdir` resolve the path against the configured
+    DATA root first, then refuse a pinned target (or a pinned descendant for
+    tree/rename operations). Relative and absolute spellings are therefore
+    fenced identically, and the resolved path is also the path used for the
+    filesystem mutation.
 - **Ownership transfer.** A successful post transfers pin ownership to the
   queued Agent Core request. That request releases the pins only at its
   terminal boundary (worker completion, cancel, shutdown/destroy); a failed
@@ -255,7 +257,21 @@ before `stat`), `POST /api/files/mkdir` (self-paths), `cap_files`
 `write_file`/`delete_file`/`copy_file` destination/`move_file` source and
 destination, and Lua `storage.write_file`, `storage.remove`,
 `storage.remove_tree`, `storage.rename` (both ends) and `storage.mkdir` for
-absolute DATA paths.
+relative and absolute DATA paths.
+
+Lua mutation paths are resolved before either guard is consulted. A relative
+path is anchored at the configured DATA root; an absolute path must already
+resolve below DATA. Repeated separators, `.`, `..` and trailing separators are
+normalized lexically, the DATA root itself is not mutable, and a path that
+resolves outside DATA (including a sibling sharing the root name prefix) is
+refused. Backslashes, embedded NULs, a missing/invalid root and input or
+resolved paths of 256 bytes or more fail closed. The resolved absolute path is used for both
+the fence and the filesystem operation, so a relative Lua mutation no longer
+runs relative to the process working directory. Read-only `exists`, `stat`,
+`read_file` and `listdir` keep the previous relative-path behavior; callers
+should pass absolute DATA paths. The manifest self-paths remain reserved while
+the store is closed (the pure predicate supplies the self-path fence); tracked
+records are unavailable in that window.
 
 Conflicts are explicit: Files returns HTTP 409 with
 `{"error":"attachment_manifest_conflict",...}`; cap_files returns
@@ -275,18 +291,21 @@ Missing or corrupt manifest policy:
   they are no longer recognized and a user write can replace them; manifest
   cleanup has no records and deletes no file. This is deliberate: no global
   `/inbox/webim/` lockout and no deletion by name alone.
-- **Store closed** (HTTP not started or already stopped). Files still fences
-  the manifest self-paths from the configured DATA root; cap_files and Lua
-  have no root and allow the mutation. No production writer runs in that
-  window today.
+- **Store closed** (HTTP not started or already stopped). Files fences the
+  manifest self-paths from the configured DATA root; Lua resolves DATA and also
+  fences those self-paths through the pure predicate, while tracked records are
+  unavailable; cap_files has no root and allows the mutation. No production
+  writer runs in that window today.
 
 Forgetting a record (session deletion, verified TTL cleanup or bounded metadata
 eviction) releases its path from the fence; the file itself is still removed
 only by the existing verified cleanup rules. The fence is a predicate before
 publication, not a global writer lock: a non-cooperating writer, an evicted
-record, a relative Lua path or an 8.3/non-ASCII alias outside ASCII folding can
-still change bytes, after which read-time verification reports the explicit
-unavailable/changed state.
+record or an 8.3/non-ASCII alias outside ASCII folding can still change bytes,
+after which read-time verification reports the explicit unavailable/changed
+state. Lua path resolution is lexical and does not follow symlinks; the device
+DATA filesystems expose none, and the host suite rejects symlinked ancestors for
+recursive deletion.
 
 ### Verified by host tests
 
@@ -303,12 +322,17 @@ pipeline and history annotator; it covers tracked/untracked/changed/missing
 media, the locked mutation predicate, batch acceptance, Telegram-owned identity
 across a store reopen and the bounded read-time history projection.
 `python3 tools/tests/attachment_mutation_fence/run_tests.py --sanitize`
-compiles the real predicate, store/manifest, pin registry and the extracted
-Files/cap_files handlers; it covers exact/descendant/boundary/case/self-path
-conflicts, release after forgetting, missing and corrupt manifest policy, and
-byte preservation for Files upload/delete/recursive-delete/mkdir and cap_files
-write/delete/copy/move. No ESP-IDF build, device run or FATFS power-loss test
-was performed.
+compiles the real predicate, store/manifest, pin registry, pinned files and the
+extracted Files/cap_files handlers; it covers exact/descendant/boundary/case/
+self-path conflicts, release after forgetting, missing and corrupt manifest
+policy, and byte preservation for Files upload/delete/recursive-delete/mkdir and
+cap_files write/delete/copy/move. The same runner now compiles the repository's
+vendored Lua 5.4 sources and executes the real `lua_module_storage.c` through a
+Lua state: relative/absolute normalization, traversal and prefix-boundary
+rejection, DATA root self-path rejection, overlong/NUL/backslash failures,
+manifest self-paths while the store is open and closed, tracked and pinned
+relative paths, and exact byte preservation. No ESP-IDF build, device run or
+FATFS power-loss test was performed.
 
 ### Remaining gates (not covered by this slice)
 
@@ -322,17 +346,15 @@ was performed.
   a core context replay) still see the original text; consuming a path through
   `inspect_image` is verified by the media pipeline, but merely rendering the
   path does not imply identity.
-- **Mutation fencing boundaries.** Cooperating Files, cap_files and absolute
-  Lua writers are fenced. Relative Lua paths, non-cooperating libc/VFS writers,
-  evicted records and 8.3/non-ASCII aliases outside ASCII folding are not. A
-  racing writer that starts before the check can still publish; read-time
-  verification then reports a conflict instead of silently accepting it.
-- **Relative Lua storage paths.** Absolute DATA paths are checked against both
-  the transient pin registry and the durable manifest store by
-  `storage.write_file`, `storage.remove`, `storage.remove_tree`,
-  `storage.rename` and `storage.mkdir`, but relative paths are not resolved and
-  can still reach a protected file. They must be routed through the same
-  canonical resolver.
+- **Mutation fencing boundaries.** Cooperating Files, cap_files and relative or
+  absolute Lua writers are fenced. Non-cooperating libc/VFS writers, evicted
+  records and 8.3/non-ASCII aliases outside ASCII folding are not. A racing
+  writer that starts before the check can still publish; read-time verification
+  then reports a conflict instead of silently accepting it. Lua path resolution
+  is lexical; read-only Lua functions still use the process working directory
+  for relative paths. The durable manifest fence folds ASCII case, but the
+  transient pin registry matches the resolved path exactly, so a FATFS
+  case-only alias is not proven for a pin outside the manifest records.
 - **Telegram attachments.** Photos and documents up to the 1 MiB manifest
   object cap are recorded and verified before photo analysis, but voice input,
   larger files and the STT reader remain untracked. Tracking is best-effort
@@ -375,7 +397,8 @@ durable-manifest slice adds
 `python3 tools/tests/attachment_manifest/run_tests.py --sanitize`; the consumer
 slice adds `python3 tools/tests/attachment_consumers/run_tests.py --sanitize`;
 the mutation-fencing slice adds
-`python3 tools/tests/attachment_mutation_fence/run_tests.py --sanitize`.
+`python3 tools/tests/attachment_mutation_fence/run_tests.py --sanitize`, which
+also executes the real Lua storage module through the vendored interpreter.
 No ESP-IDF build, FATFS power-loss test or device run was performed; IDF is not
 installed in the host environment.
 

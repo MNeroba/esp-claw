@@ -11,7 +11,7 @@ local function rejects(path, code)
     assert(type(err.path) == "string" and type(err.message) == "string")
 end
 
-for _, path in ipairs({ "/", data, data .. "/", "/system/apps", root .. "/..", root .. "/.", root .. "//child", root .. "/" }) do
+for _, path in ipairs({ "/", data, data .. "/", "/system/apps", root .. "/..", root .. "/.", root .. "/", ".", "../storage_tree_test" }) do
     rejects(path, "EINVAL")
 end
 assert(not pcall(storage.remove_tree, root .. "\0ignored"))
@@ -20,6 +20,10 @@ rejects(root .. "/" .. string.rep("x", 1024), "ENAMETOOLONG")
 rejects(data .. "_other/child", "EINVAL")
 assert(storage.remove_tree(root .. "/missing"))
 assert(storage.remove_tree(root .. "/missing/child"))
+assert(storage.remove_tree("storage_tree_test/missing"))
+assert(storage.mkdir(root .. "/child"))
+assert(storage.remove_tree(root .. "//child"))
+assert(not storage.exists(root .. "/child"))
 local info, message, err = storage.stat(root .. "/missing")
 assert(info == nil and type(message) == "string" and err.code == "ENOENT")
 
@@ -37,5 +41,6 @@ for i = 1, 16 do deep = deep .. "/d"; assert(storage.mkdir(deep)) end
 rejects(root, "ELOOP")
 assert(storage.exists(deep))
 assert(storage.remove_tree(root .. "/d"))
-assert(storage.remove_tree(root))
-print("PASS: remove_tree nested cleanup, retries, root/path guards, depth limit, structured stat errors")
+assert(storage.remove_tree("storage_tree_test"))
+assert(not storage.exists(root))
+print("PASS: remove_tree relative/absolute normalization, nested cleanup, retries, root/path guards, depth limit, structured stat errors")

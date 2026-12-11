@@ -1,5 +1,26 @@
 # ChangeLog
 
+## 2026-12-11
+
+### Lua storage relative path resolution (STO-03 follow-up)
+
+* Anchor relative mutating Lua storage paths at the configured DATA root,
+  normalize `.`/`..`/repeated separators, and use the resolved absolute path for
+  both the attachment fence and the filesystem operation. Absolute mutation
+  targets must resolve below DATA.
+* Fail closed for traversal outside DATA, the DATA root self-path, siblings that
+  share the root name prefix, backslashes, embedded NULs, overlong paths and a
+  missing/invalid DATA root. Apply to `mkdir`, `write_file`, `remove`,
+  `remove_tree` and both ends of `rename`.
+* Keep the manifest self-paths reserved while the attachment store is closed and
+  fence transient pins with the resolved path.
+* Extend `tools/tests/attachment_mutation_fence/run_tests.py` with a real
+  vendored-Lua execution test covering relative/absolute paths, traversal, root
+  self-path, manifest self-protection and byte preservation, and carry the
+  resolver helpers into the Linux-only `storage_stream_writes` extraction.
+  Read-only storage functions keep their previous relative-path behavior. No
+  new task or persistent state; no ESP-IDF build.
+
 ## 2026-12-10
 
 ### Durable attachment fencing, consumers and hardware smoke

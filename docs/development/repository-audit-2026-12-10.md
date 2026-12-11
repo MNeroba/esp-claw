@@ -1263,6 +1263,10 @@ Remaining risk: the helper deliberately has a transient absent target between th
 
 ### Round 11 implementation slices
 
-- STO-03/PARTIAL: shared attachment store + pure mutation fence; Files/cap_files/absolute Lua conflicts, manifest self-protection, tracked media read-time verification, bounded Web Chat history statuses and Telegram photo/document identity. Consumer/fence/store suites PASS. Non-cooperating writers, relative Lua paths, 24-record window, FATFS power loss and real-device attachment cycles remain.
+- STO-03/PARTIAL: shared attachment store + pure mutation fence; Files/cap_files/absolute Lua conflicts, manifest self-protection, tracked media read-time verification, bounded Web Chat history statuses and Telegram photo/document identity. Consumer/fence/store suites PASS. Non-cooperating writers, relative Lua paths (closed in Round 12), 24-record window, FATFS power loss and real-device attachment cycles remain.
 - VAL-01/PARTIAL: six previously failing host harnesses moved to PASS; Linux-only GNU-ld/Lua suites remain explicit SKIP; validation snapshot and toolchain gaps documented.
 - VAL-02/HW-01/PARTIAL: final clean firmware flashed to both OTA slots; two restarts, UI byte identity/no-store, preserved DATA/config, authenticated route smoke and manifest self-protection verified. GPIO38/RMT, BLE/Wi-Fi stress, OTA switching, Telegram and power-loss matrices remain.
+
+### Round 12 implementation slices
+
+- STO-03/PARTIAL: Lua storage mutation paths are now resolved against DATA before the pin/manifest fence and before the filesystem operation. Relative paths normalize to the same absolute target; absolute paths must resolve below DATA; `.`/`..`/repeated separators, root self-path, traversal, prefix-sharing siblings, backslashes, NULs and overlong paths fail closed. Manifest self-paths stay reserved while the store is closed. Host suite compiles the vendored Lua 5.4 sources and executes the real module: relative/absolute, traversal, root self-path, manifest self-protection and exact byte preservation PASS. Read-only storage functions keep their previous relative-path behavior. Durable identity, non-cooperating writers, FATFS power loss and real-device attachment cycles remain.

@@ -17,6 +17,7 @@
 #include "lauxlib.h"
 #include "cap_lua.h"
 #include "claw_paths.h"
+#include "claw_utils_attachment_fence.h"
 #include "claw_utils_attachment_store.h"
 #include "claw_utils_file.h"
 #include "claw_utils_file_pin.h"
@@ -30,6 +31,223 @@
 static const char *lua_module_storage_base_path(void)
 {
     return claw_paths_get(CLAW_PATH_DATA);
+}
+
+/* The fence (transient pins and the durable manifest) only accepts absolute
+ * paths shorter than 256 bytes: the pin registry stores at most 255 path bytes
+ * and the pure manifest predicate rejects longer targets. Resolve every
+ * mutating path into that same bound before consulting either guard. The root
+ * bound matches CLAW_ATTACHMENT_MANIFEST_ROOT_MAX; claw_paths itself stores at
+ * most 31 path bytes. */
+enum {
+    LUA_STORAGE_PATH_MAX = 256,
+    LUA_STORAGE_ROOT_MAX = 64,
+};
+
+typedef struct {
+    char root[LUA_STORAGE_ROOT_MAX];
+    size_t root_len;
+    char path[LUA_STORAGE_PATH_MAX];
+    size_t path_len;
+} lua_storage_path_t;
+
+/* Lexically normalize an absolute path: collapse repeated separators, drop
+ * "." segments and resolve ".." without touching the filesystem. The DATA
+ * volumes configured for this firmware expose no symlinks. Return an errno
+ * value: EINVAL for a relative path or one that escapes above '/',
+ * ENAMETOOLONG when the input or normalized result does not fit. */
+static int lua_storage_normalize_absolute(const char *path, char *out,
+                                          size_t out_size, size_t *out_len)
+{
+    size_t length = 1;
+    const char *cursor;
+
+    if (!path || !out || out_size < 2 || path[0] != '/') return EINVAL;
+    if (strlen(path) >= out_size) return ENAMETOOLONG;
+    out[0] = '/';
+
+    cursor = path;
+    while (*cursor) {
+        const char *segment;
+        size_t segment_length;
+
+        while (*cursor == '/') cursor++;
+        if (!*cursor) break;
+        segment = cursor;
+        while (*cursor && *cursor != '/') cursor++;
+        segment_length = (size_t)(cursor - segment);
+
+        if (segment_length == 1 && segment[0] == '.') continue;
+        if (segment_length == 2 && segment[0] == '.' && segment[1] == '.') {
+            if (length <= 1) return EINVAL;
+            while (length > 1 && out[length - 1] != '/') length--;
+            if (length > 1) length--;
+            continue;
+        }
+        if (length > 1) {
+            if (length + 1 >= out_size) return ENAMETOOLONG;
+            out[length++] = '/';
+        }
+        if (length + segment_length >= out_size) return ENAMETOOLONG;
+        memcpy(out + length, segment, segment_length);
+        length += segment_length;
+    }
+    out[length] = '\0';
+    if (out_len) *out_len = length;
+    return 0;
+}
+
+/* Normalize the configured DATA root. A missing or unusable root fails closed
+ * (ENODEV) instead of treating a relative path as an absolute one. */
+static int lua_storage_normalized_root(char *out, size_t out_size,
+                                       size_t *out_len)
+{
+    const char *root = lua_module_storage_base_path();
+
+    if (!root || !root[0] || strchr(root, '\\')) return ENODEV;
+    return lua_storage_normalize_absolute(root, out, out_size, out_len);
+}
+
+static bool lua_storage_path_within_root(const char *root, size_t root_len,
+                                         const char *path, size_t path_len)
+{
+    if (path_len < root_len || memcmp(root, path, root_len) != 0) return false;
+    if (path_len == root_len) return true;
+    return root_len == 1 || path[root_len] == '/';
+}
+
+/* Append a DATA-relative path to the already-normalized root. ".." may not pop
+ * the root itself, so a relative path cannot leave DATA and come back through
+ * a different spelling. */
+static int lua_storage_append_relative(const char *path, char *out,
+                                       size_t out_size, size_t start,
+                                       size_t *out_len)
+{
+    size_t length = start;
+    const char *cursor = path;
+
+    while (*cursor) {
+        const char *segment;
+        size_t segment_length;
+
+        while (*cursor == '/') cursor++;
+        if (!*cursor) break;
+        segment = cursor;
+        while (*cursor && *cursor != '/') cursor++;
+        segment_length = (size_t)(cursor - segment);
+
+        if (segment_length == 1 && segment[0] == '.') continue;
+        if (segment_length == 2 && segment[0] == '.' && segment[1] == '.') {
+            if (length <= start) return EINVAL;
+            while (length > start && out[length - 1] != '/') length--;
+            if (length > start) length--;
+            continue;
+        }
+        if (length == 0 || out[length - 1] != '/') {
+            if (length + 1 >= out_size) return ENAMETOOLONG;
+            out[length++] = '/';
+        }
+        if (length + segment_length >= out_size) return ENAMETOOLONG;
+        memcpy(out + length, segment, segment_length);
+        length += segment_length;
+    }
+    out[length] = '\0';
+    if (out_len) *out_len = length;
+    return 0;
+}
+
+/* Resolve a Lua-supplied path to the canonical absolute path the fence and the
+ * filesystem operation must share. Relative paths are anchored at DATA;
+ * absolute paths must already resolve below DATA. The DATA root itself is not
+ * a mutable target. Backslashes are rejected because some FAT path layers
+ * accept them as separators. */
+static int lua_storage_resolve_path(const char *path, lua_storage_path_t *out)
+{
+    char root[LUA_STORAGE_ROOT_MAX];
+    size_t root_len = 0;
+    size_t length = 0;
+    int error;
+
+    if (!path || !out) return EINVAL;
+    if (strlen(path) >= sizeof(out->path)) return ENAMETOOLONG;
+    if (strchr(path, '\\')) return EINVAL;
+    error = lua_storage_normalized_root(root, sizeof(root), &root_len);
+    if (error) return error;
+
+    if (path[0] == '/') {
+        error = lua_storage_normalize_absolute(path, out->path,
+                                               sizeof(out->path), &length);
+        if (error) return error;
+        if (!lua_storage_path_within_root(root, root_len, out->path, length)) {
+            return EINVAL;
+        }
+    } else {
+        if (root_len + 1 > sizeof(out->path)) return ENAMETOOLONG;
+        memcpy(out->path, root, root_len + 1);
+        length = root_len;
+        error = lua_storage_append_relative(path, out->path,
+                                            sizeof(out->path), root_len,
+                                            &length);
+        if (error) return error;
+    }
+    if (length == root_len) return EINVAL;
+    memcpy(out->root, root, root_len + 1);
+    out->root_len = root_len;
+    out->path_len = length;
+    return 0;
+}
+
+static const char *lua_storage_resolve_reason(int error)
+{
+    switch (error) {
+    case ENODEV: return "storage root is not configured";
+    case ENAMETOOLONG: return "path is too long";
+    case EINVAL: return "path must resolve to a DATA descendant";
+    default: return strerror(error);
+    }
+}
+
+static int lua_storage_refuse(lua_State *L, const char *operation,
+                              const char *path, int error)
+{
+    return luaL_error(L, "%s refused: %s: %s", operation,
+                      lua_storage_resolve_reason(error), path);
+}
+
+/* Validate a path argument as a Lua string of the exact length. The explicit
+ * length check rejects an embedded NUL instead of silently truncating. */
+static const char *lua_storage_check_path_arg(lua_State *L, int index)
+{
+    size_t length = 0;
+    const char *path = luaL_checklstring(L, index, &length);
+
+    luaL_argcheck(L, strlen(path) == length, index, "path contains a NUL byte");
+    return path;
+}
+
+/* Absolute DATA paths can be checked against the transient attachment pin
+ * registry. Callers must resolve the path first: a relative path is not a
+ * fence input. */
+static bool lua_storage_path_pinned(const lua_storage_path_t *path,
+                                    bool descendants)
+{
+    return claw_utils_file_pin_check_mutation(path->path, descendants) != ESP_OK;
+}
+
+/* Durable manifest records and the manifest self-paths are fenced through the
+ * process-wide attachment store. The pure predicate also protects the manifest
+ * file/quarantine/transaction names while the store is closed, which is why a
+ * resolved root is required even when no manifest is open. */
+static bool lua_storage_path_is_manifest_protected(
+    const lua_storage_path_t *path, bool descendants)
+{
+    if (claw_attachment_store_check_mutation_absolute(path->path, descendants) !=
+            ESP_OK) {
+        return true;
+    }
+    return claw_utils_attachment_fence_check_paths(
+               path->root, NULL, 0, path->path, descendants) !=
+           CLAW_ATTACHMENT_MUTATION_ALLOWED;
 }
 
 static int lua_module_storage_get_root_dir(lua_State *L)
@@ -139,6 +357,7 @@ static const char *storage_error_code(int error)
     case EINVAL: return "EINVAL";
     case ELOOP: return "ELOOP";
     case ENAMETOOLONG: return "ENAMETOOLONG";
+    case ENODEV: return "ENODEV";
     case EROFS: return "EROFS";
     case EBUSY: return "EBUSY";
     default: return "UNKNOWN";
@@ -177,36 +396,22 @@ static int lua_module_storage_stat(lua_State *L)
     return 1;
 }
 
-/* Absolute DATA paths can be checked against the transient attachment pin
- * registry. Relative paths are not resolved here and remain a documented
- * STO-03 gap; do not pretend an unprovable path is safe. */
-static bool lua_storage_path_pinned(const char *path, bool descendants)
-{
-    if (!path || path[0] != '/') return false;
-    return claw_utils_file_pin_check_mutation(path, descendants) != ESP_OK;
-}
-
-/* Durable manifest records and the manifest self-paths are fenced through the
- * process-wide attachment store. Relative Lua paths cannot be matched without
- * resolving them, so they remain outside this guard (same documented gap as
- * the transient pins). */
-static bool lua_storage_path_is_manifest_protected(const char *path,
-                                                   bool descendants)
-{
-    if (!path || path[0] != '/') return false;
-    return claw_attachment_store_check_mutation_absolute(path, descendants) !=
-           ESP_OK;
-}
-
 static int lua_module_storage_mkdir(lua_State *L)
 {
-    const char *path = luaL_checkstring(L, 1);
-    if (lua_storage_path_is_manifest_protected(path, false)) {
+    const char *path = lua_storage_check_path_arg(L, 1);
+    lua_storage_path_t *resolved = lua_newuserdata(L, sizeof(*resolved));
+    int error = lua_storage_resolve_path(path, resolved);
+
+    if (error) return lua_storage_refuse(L, "mkdir", path, error);
+    if (lua_storage_path_pinned(resolved, false)) {
+        return luaL_error(L, "mkdir refused for pinned path: %s", path);
+    }
+    if (lua_storage_path_is_manifest_protected(resolved, false)) {
         return luaL_error(L,
                           "mkdir refused: path conflicts with the attachment manifest: %s",
                           path);
     }
-    if (mkdir(path, 0755) != 0 && errno != EEXIST) {
+    if (mkdir(resolved->path, 0755) != 0 && errno != EEXIST) {
         return luaL_error(L, "mkdir failed for %s", path);
     }
 
@@ -216,20 +421,23 @@ static int lua_module_storage_mkdir(lua_State *L)
 
 static int lua_module_storage_write_file(lua_State *L)
 {
-    size_t path_len = 0;
-    const char *path = luaL_checklstring(L, 1, &path_len);
-    luaL_argcheck(L, strlen(path) == path_len, 1, "path contains a NUL byte");
+    const char *path = lua_storage_check_path_arg(L, 1);
     size_t content_len = 0;
     const char *content = luaL_checklstring(L, 2, &content_len);
-    if (lua_storage_path_pinned(path, false)) {
+    lua_storage_path_t *resolved = lua_newuserdata(L, sizeof(*resolved));
+    int error = lua_storage_resolve_path(path, resolved);
+
+    if (error) return lua_storage_refuse(L, "write", path, error);
+    if (lua_storage_path_pinned(resolved, false)) {
         return luaL_error(L, "write refused for pinned path: %s", path);
     }
-    if (lua_storage_path_is_manifest_protected(path, false)) {
+    if (lua_storage_path_is_manifest_protected(resolved, false)) {
         return luaL_error(L,
                           "write refused: path conflicts with the attachment manifest: %s",
                           path);
     }
-    esp_err_t err = claw_utils_file_write_atomic(path, content, content_len);
+    esp_err_t err = claw_utils_file_write_atomic(resolved->path, content,
+                                                 content_len);
     if (err != ESP_OK) {
         return luaL_error(L, "write not confirmed for %s (%s); check destination and recovery files before retrying",
                           path, esp_err_to_name(err));
@@ -340,37 +548,35 @@ static int lua_module_storage_listdir(lua_State *L)
 
 static int lua_module_storage_remove(lua_State *L)
 {
-    size_t path_len = 0;
-    const char *path = luaL_checklstring(L, 1, &path_len);
-    luaL_argcheck(L, strlen(path) == path_len, 1, "path contains a NUL byte");
+    const char *path = lua_storage_check_path_arg(L, 1);
+    lua_storage_path_t *resolved = lua_newuserdata(L, sizeof(*resolved));
+    int error = lua_storage_resolve_path(path, resolved);
 
-    if (lua_storage_path_pinned(path, true)) {
+    if (error) return lua_storage_refuse(L, "remove", path, error);
+    if (lua_storage_path_pinned(resolved, true)) {
         return luaL_error(L, "remove refused for pinned path: %s", path);
     }
-    if (lua_storage_path_is_manifest_protected(path, true)) {
+    if (lua_storage_path_is_manifest_protected(resolved, true)) {
         return luaL_error(L,
                           "remove refused: path conflicts with the attachment manifest: %s",
                           path);
     }
     /* ESP-IDF remove() may only unlink; directories require rmdir(). */
-    int result = unlink(path);
+    int result = unlink(resolved->path);
     if (result != 0 && errno == EISDIR) {
-        result = rmdir(path);
+        result = rmdir(resolved->path);
     }
     if (result != 0) {
-        const int error = errno;
-        return luaL_error(L, "remove failed for %s: %s", path, strerror(error));
+        const int remove_error = errno;
+        return luaL_error(L, "remove failed for %s: %s", path,
+                          strerror(remove_error));
     }
 
     lua_pushboolean(L, 1);
     return 1;
 }
 
-enum { STORAGE_TREE_PATH_MAX = 1024, STORAGE_TREE_DEPTH_MAX = 16 };
-
-typedef struct {
-    char path[STORAGE_TREE_PATH_MAX];
-} storage_tree_t;
+enum { STORAGE_TREE_DEPTH_MAX = 16 };
 
 static int storage_tree_stat(const char *path, struct stat *st)
 {
@@ -382,7 +588,7 @@ static int storage_tree_stat(const char *path, struct stat *st)
 #endif
 }
 
-static int storage_remove_tree(storage_tree_t *tree, unsigned depth)
+static int storage_remove_tree(lua_storage_path_t *tree, unsigned depth)
 {
     struct stat st;
     if (storage_tree_stat(tree->path, &st) != 0) return errno == ENOENT ? 0 : errno;
@@ -413,34 +619,21 @@ static int storage_remove_tree(storage_tree_t *tree, unsigned depth)
 
 static int lua_module_storage_remove_tree(lua_State *L)
 {
-    size_t len = 0;
-    const char *path = luaL_checklstring(L, 1, &len);
-    luaL_argcheck(L, strlen(path) == len, 1, "path contains a NUL byte");
-    const char *root = lua_module_storage_base_path();
-    size_t root_len = root ? strlen(root) : 0;
-    while (root_len > 1 && root[root_len - 1] == '/') root_len--;
-    int error = 0;
-    /* Only canonical descendants of DATA are eligible for recursive deletion. */
-    if (!root_len || root[0] != '/' || len <= root_len + 1 || strncmp(path, root, root_len) || path[root_len] != '/') error = EINVAL;
-    for (const char *part = path; !error && *part;) {
-        if (*part == '/') part++;
-        size_t n = strcspn(part, "/");
-        if (!n || (n == 1 && part[0] == '.') || (n == 2 && !strncmp(part, "..", 2))) { error = EINVAL; break; }
-        part += n;
-        if (*part && !part[1]) error = EINVAL;
-    }
-    if (!error && len >= STORAGE_TREE_PATH_MAX) error = ENAMETOOLONG;
+    const char *path = lua_storage_check_path_arg(L, 1);
+    /* Lua owns the recursively mutated buffer even if an error table raises. */
+    lua_storage_path_t *tree = lua_newuserdata(L, sizeof(*tree));
+    int error = lua_storage_resolve_path(path, tree);
+
     if (error) {
         lua_pushnil(L);
         storage_push_error(L, "remove_tree", path, error);
         return 2;
     }
-    /* Lua owns the buffer even if allocating an error table raises an exception. */
-    storage_tree_t *tree = lua_newuserdata(L, sizeof(*tree));
     bool missing_parent = false;
-    memcpy(tree->path, path, len + 1);
-    /* Reject symlink ancestors before walking; callers must own the tree exclusively. */
-    for (size_t i = root_len + 1; i < len; i++) {
+    /* Reject symlink ancestors before walking; callers must own the tree
+     * exclusively. The resolved path is normalized, so only real ancestor
+     * components are inspected. */
+    for (size_t i = tree->root_len + 1; i < tree->path_len; i++) {
         if (tree->path[i] != '/') continue;
         tree->path[i] = '\0';
         struct stat st;
@@ -451,10 +644,10 @@ static int lua_module_storage_remove_tree(lua_State *L)
         if (error) break;
         tree->path[i] = '/';
     }
-    if (!error && lua_storage_path_pinned(tree->path, true)) {
+    if (!error && lua_storage_path_pinned(tree, true)) {
         return luaL_error(L, "remove_tree refused for pinned path: %s", tree->path);
     }
-    if (!error && lua_storage_path_is_manifest_protected(tree->path, true)) {
+    if (!error && lua_storage_path_is_manifest_protected(tree, true)) {
         return luaL_error(L,
                           "remove_tree refused: path conflicts with the attachment manifest: %s",
                           tree->path);
@@ -471,20 +664,29 @@ static int lua_module_storage_remove_tree(lua_State *L)
 
 static int lua_module_storage_rename(lua_State *L)
 {
-    const char *old_path = luaL_checkstring(L, 1);
-    const char *new_path = luaL_checkstring(L, 2);
+    const char *old_path = lua_storage_check_path_arg(L, 1);
+    const char *new_path = lua_storage_check_path_arg(L, 2);
+    lua_storage_path_t *old_resolved = lua_newuserdata(L, sizeof(*old_resolved));
+    lua_storage_path_t *new_resolved = lua_newuserdata(L, sizeof(*new_resolved));
+    int error = lua_storage_resolve_path(old_path, old_resolved);
 
-    if (lua_storage_path_pinned(old_path, true) || lua_storage_path_pinned(new_path, true)) {
+    if (error) return lua_storage_refuse(L, "rename", old_path, error);
+    error = lua_storage_resolve_path(new_path, new_resolved);
+    if (error) return lua_storage_refuse(L, "rename", new_path, error);
+
+    if (lua_storage_path_pinned(old_resolved, true) ||
+            lua_storage_path_pinned(new_resolved, true)) {
         return luaL_error(L, "rename refused for pinned path: %s -> %s", old_path, new_path);
     }
-    if (lua_storage_path_is_manifest_protected(old_path, true) ||
-            lua_storage_path_is_manifest_protected(new_path, true)) {
+    if (lua_storage_path_is_manifest_protected(old_resolved, true) ||
+            lua_storage_path_is_manifest_protected(new_resolved, true)) {
         return luaL_error(L,
                           "rename refused: path conflicts with the attachment manifest: %s -> %s",
                           old_path, new_path);
     }
-    if (rename(old_path, new_path) != 0) {
-        return luaL_error(L, "rename failed from %s to %s: %s", old_path, new_path, strerror(errno));
+    if (rename(old_resolved->path, new_resolved->path) != 0) {
+        return luaL_error(L, "rename failed from %s to %s: %s", old_path,
+                          new_path, strerror(errno));
     }
 
     lua_pushboolean(L, 1);

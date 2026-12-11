@@ -13,11 +13,14 @@ The runner compiles:
 - the real transient pin registry (`claw_utils_file_pin.c`);
 - the real Files API upload/delete/mkdir handlers and the real cap_files
   write/delete/copy/move handlers, extracted verbatim from their production
-  translation units.
+  translation units;
+- the real `lua_module_storage.c` and the repository's vendored Lua 5.4 sources,
+  driven by a host `lua_State` fixture for relative-path resolution, traversal,
+  root self-path, manifest self-protection and byte preservation.
 
-Only ESP-IDF error/log shims, FreeRTOS recursive mutexes and the mbedtls
-SHA-256 surface are host adapters. SHA-256 is OpenSSL's implementation, so the
-production streaming digest path is exercised for real.
+Only ESP-IDF error/log shims, FreeRTOS recursive mutexes, NVS/cap_lua stubs and
+the mbedtls SHA-256 surface are host adapters. SHA-256 is OpenSSL's
+implementation, so the production streaming digest path is exercised for real.
 
 Covered behavior:
 - pure predicate: exact, descendant, component-boundary, case-insensitive and
@@ -56,6 +59,15 @@ MANIFEST_SOURCE = UTILS / "src/claw_utils_attachment_manifest.c"
 STORE_SOURCE = UTILS / "src/claw_utils_attachment_store.c"
 FILE_SOURCE = UTILS / "src/claw_utils_file.c"
 PIN_SOURCE = UTILS / "src/claw_utils_file_pin.c"
+
+LUA_DIR = (ROOT / "application/edge_agent/managed_components/"
+           "espressif__lua/lua")
+LUA_STORAGE_SOURCE = (ROOT / "components/lua_modules/lua_module_storage/src/"
+                      "lua_module_storage.c")
+LUA_PATH_TEST = HERE / "test_lua_storage_paths.c"
+# The Lua interpreter (lua.c), compiler, single-file distribution and upstream
+# test driver are not part of the library used by this firmware.
+LUA_EXCLUDED_SOURCES = {"lua.c", "luac.c", "onelua.c", "ltests.c"}
 
 FILES_FUNCTIONS = (
     "files_mutation_conflicts",
@@ -135,6 +147,16 @@ def openssl_flags() -> list[str]:
     return flags
 
 
+def lua_library_sources() -> list[str]:
+    if not (LUA_DIR / "lua.h").is_file():
+        raise SystemExit(f"Missing vendored Lua headers at {LUA_DIR}")
+    sources = [str(path) for path in sorted(LUA_DIR.glob("*.c"))
+               if path.name not in LUA_EXCLUDED_SOURCES]
+    if not sources:
+        raise SystemExit(f"Missing vendored Lua sources at {LUA_DIR}")
+    return sources
+
+
 def main() -> None:
     if not (CJSON / "cJSON.c").is_file():
         raise SystemExit(f"Missing bundled cJSON at {CJSON}")
@@ -175,26 +197,44 @@ def main() -> None:
             env.setdefault("UBSAN_OPTIONS", "halt_on_error=1")
         subprocess.run([str(binary)], check=True, timeout=90, env=env)
 
-        # The Lua storage writer and rename/remove paths call the same store
-        # predicate. ESP-IDF and NVS are unavailable on the host, so check the
-        # edited translation unit against the vendored Lua headers and the
-        # minimal cap_lua/NVS stubs used by this suite.
-        lua_headers = (ROOT / "application/edge_agent/managed_components/"
-                       "espressif__lua/lua")
-        lua_source = (ROOT / "components/lua_modules/lua_module_storage/src/"
-                      "lua_module_storage.c")
-        if not (lua_headers / "lua.h").is_file():
-            raise SystemExit(f"Missing vendored Lua headers at {lua_headers}")
+        # Run the real Lua storage module through the repository's vendored Lua
+        # interpreter so relative/absolute resolution, traversal, the DATA root
+        # self-path, manifest self-protection and byte preservation are exercised
+        # end to end rather than only syntax-checked.
+        lua_binary = build / "test_lua_storage_paths"
+        lua_sources = lua_library_sources()
+        lua_link = ["-lm"] + (["-ldl"] if sys.platform.startswith("linux") else [])
+        subprocess.run(flags + [
+            "-Wno-unused-function",
+            "-DLUA_32BITS=1",
+            "-I", str(HERE / "include"),
+            "-I", str(LUA_DIR),
+            "-I", str(ROOT / "components/lua_modules/lua_module_storage/src"),
+            "-I", str(UTILS / "include"),
+            "-I", str(UTILS / "src"),
+            str(LUA_PATH_TEST),
+            str(LUA_STORAGE_SOURCE),
+            str(FENCE_SOURCE),
+            str(STORE_SOURCE),
+            str(MANIFEST_SOURCE),
+            str(FILE_SOURCE),
+            str(PIN_SOURCE),
+        ] + lua_sources + openssl_flags() + [
+            "-lcrypto",
+        ] + lua_link + ["-o", str(lua_binary)], check=True)
+        subprocess.run([str(lua_binary)], check=True, timeout=120, env=env)
+
         subprocess.run(flags + [
             "-fsyntax-only",
             "-I", str(HERE / "include"),
-            "-I", str(lua_headers),
+            "-I", str(LUA_DIR),
             "-I", str(ROOT / "components/lua_modules/lua_module_storage/src"),
             "-I", str(UTILS / "include"),
-            str(lua_source),
+            str(LUA_STORAGE_SOURCE),
         ], check=True)
 
         print("PASS: attachment mutation fence and Files/cap_files byte preservation")
+        print("PASS: Lua storage relative path resolution, fencing and byte preservation")
         print("PASS: firmware syntax check of Lua storage manifest fencing")
 
 

@@ -27,6 +27,12 @@ def main():
     functions = re.findall(r"^static int lua_module_storage_write_file\(lua_State \*L\)\n\{.*?^\}\n", lua, re.M | re.S)
     if len(functions) != 1:
         raise RuntimeError("Expected exactly one storage.write_file implementation")
+    # The writer now resolves relative paths and consults the attachment fence,
+    # so carry the real base-path/resolver/fence helper block with it. The test
+    # stubs below the HTTP include supply a permissive DATA root and no pins.
+    helpers_start = lua.index("static const char *lua_module_storage_base_path(void)")
+    helpers_end = lua.index("static int lua_module_storage_get_root_dir")
+    write_helpers = lua[helpers_start:helpers_end]
     lua_lib = ctypes.util.find_library("lua5.4")
     if not lua_lib or not re.fullmatch(r"liblua5\.4\.so(?:\.\d+)*", lua_lib):
         parser.error("Linux Lua 5.4 shared library required")
@@ -36,7 +42,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="claw-storage-stream-") as directory:
         work = Path(directory)
         (work / "http.inc").write_text(http[start:end])
-        (work / "lua.inc").write_text(functions[0])
+        (work / "lua.inc").write_text(write_helpers + functions[0])
         (work / "esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n"
             "enum { ESP_OK=0, ESP_FAIL=-1, ESP_ERR_NO_MEM=0x101, ESP_ERR_INVALID_ARG=0x102, "
             "ESP_ERR_INVALID_STATE=0x103, ESP_ERR_INVALID_SIZE=0x104 };\n"

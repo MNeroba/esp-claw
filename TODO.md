@@ -64,7 +64,7 @@
 
 | ID | Статус | P | Ожидаемый результат | Критерий приёмки | Зависимости / блокер | Уровень |
 | --- | --- | --- | --- | --- | --- | --- |
-| STO-03 | PARTIAL | P1 | Durable ownership и защищённая идентичность вложений | Queued/active/history/retry и same-path replacement: исходные байты либо явный конфликт. Preview/save/TTL только positively owned временных файлов; unknown не удалять. | STO-01; writer inventory; LEG-047 | H+I+D |
+| STO-03 | PARTIAL | P1 | Durable ownership и защищённая идентичность вложений | Queued/active/history/retry и same-path replacement: исходные байты либо явный конфликт. Preview/save/TTL только positively owned временных файлов; unknown не удалять. Lua storage mutation paths resolved to DATA и fenced (Round 12 host PASS); durable identity/TTL и non-cooperating writers остаются. | STO-01; writer inventory; LEG-047 | H+I+D |
 | STO-04 | PARTIAL | P1 | Recoverable Router rule publication | Fault injection при rename/close/reboot; старые или новые проверенные правила и корректный reload без потери пользовательских правил. | STO-01 | H+I+D |
 | BKP-01 | PARTIAL | P1 | Полный или явно ошибочный Web TAR export | 51+ файлов, глубина >3, empty dirs, Unicode/long names, collisions, pagination, short/failed download; нет ложного success. | BKP-02; UI-03 | H+B+I |
 | BKP-02 | PARTIAL | P1 | Отличать readdir error от EOF | Внедрить ошибки перечисления и stat; экспорт не объявляет неполный inventory полным, корректно сообщает invalid entries. | STO-01; реальные FATFS/VFS | H+I+D |

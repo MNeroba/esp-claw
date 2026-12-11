@@ -138,6 +138,26 @@ static esp_err_t esp_http_client_perform(esp_http_client_handle_t c) {
 }
 #include "http.inc"
 
+/* Minimal storage-root and attachment-fence surface for the extracted
+ * storage.write_file implementation. This suite tests staged publication, not
+ * fence policy; the root is "/" and nothing is pinned/tracked, so resolution
+ * leaves the absolute target unchanged. */
+#define CLAW_PATH_DATA 0
+static const char *claw_paths_get(int root) { (void)root; return "/"; }
+static esp_err_t claw_utils_file_pin_check_mutation(const char *path, bool descendants) {
+    (void)path; (void)descendants; return ESP_OK;
+}
+static esp_err_t claw_attachment_store_check_mutation_absolute(const char *path, bool descendants) {
+    (void)path; (void)descendants; return ESP_OK;
+}
+typedef enum { CLAW_ATTACHMENT_MUTATION_ALLOWED = 0 } claw_attachment_mutation_t;
+static claw_attachment_mutation_t claw_utils_attachment_fence_check_paths(
+        const char *root, const char *const *paths, size_t count,
+        const char *path, bool descendants) {
+    (void)root; (void)paths; (void)count; (void)path; (void)descendants;
+    return CLAW_ATTACHMENT_MUTATION_ALLOWED;
+}
+
 /* Public Lua 5.4 API declarations for the installed host shared library. */
 typedef struct lua_State lua_State;
 typedef int (*lua_CFunction)(lua_State *);
@@ -154,6 +174,8 @@ extern const char *luaL_checklstring(lua_State *, int, size_t *);
 extern int luaL_argerror(lua_State *, int, const char *);
 extern int luaL_error(lua_State *, const char *, ...);
 extern void lua_pushboolean(lua_State *, int);
+extern void *lua_newuserdatauv(lua_State *, size_t, int);
+#define lua_newuserdata(L, size) lua_newuserdatauv((L), (size), 1)
 #define luaL_argcheck(L, cond, arg, msg) ((void)((cond) || luaL_argerror((L), (arg), (msg))))
 #include "lua.inc"
 

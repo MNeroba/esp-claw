@@ -69,3 +69,18 @@ no firmware code was changed.
 
 The GNU `--wrap`/`-no-pie`/`--gc-sections` suites listed under "Not executable
 on this host" were not changed and remain documented as Linux/GNU-only.
+
+## Lua storage path resolution follow-up — 2026-12-11
+
+`python3 tools/tests/attachment_mutation_fence/run_tests.py --sanitize` now
+compiles the repository's vendored Lua 5.4 sources and executes the real
+`lua_module_storage.c` through a `lua_State`, in addition to the existing
+Files/cap_files fence binary and Lua syntax check. It covers relative and
+absolute DATA paths, `.`/`..`/repeated-separator normalization, traversal and
+prefix-boundary rejection, the DATA root self-path, NUL/backslash/overlong
+failure, manifest self-protection while the store is open and closed, tracked
+and pinned relative paths, and exact byte preservation. The sanitized run
+**PASS**. The Linux-only `storage_stream_writes` extraction was updated to carry
+the resolver helpers and was syntax-checked on this host; it was not executed
+because it requires a Linux Lua 5.4 shared library and GNU linker wrapping. No
+ESP-IDF build, device run or FATFS power-loss test was performed.
