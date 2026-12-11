@@ -45,6 +45,18 @@
 
 ## 2026-12-10
 
+### Stabilization round 4 — event truth, status health and device evidence
+
+* `agent/out_message` payloads now carry an additive `incomplete` flag so
+  consumers can distinguish a truncated final answer from a complete one.
+* `/api/status` exposes `agent.memory_health`; the Status page shows a degraded
+  card with the retained error, and `claw_memory_get_health()` snapshots under
+  the recursive write lock.
+* Device pass: firmware `v0.1.0-484-g92b22f06` booted from both OTA slots;
+  memory index revision matched an independent FNV-1a 64 of the records file;
+  automation list/history initialized despite one unreadable `/automations/state`
+  entry; idle internal/PSRAM figures recorded.
+
 ### Stabilization round 3 — automation recovery and device evidence
 
 * Automation recovery now skips FATFS directory entries whose names cannot be
